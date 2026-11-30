@@ -16,6 +16,11 @@ class Client(PyXavi, MicroserviceBase):
     ENDPOINT_ASK_CHATBOT: str = "ask_chatbot"
     ENDPOINT_SYNTHESIZE: str = "synthesize"
 
+    DEFAULT_REQUEST_TIMEOUT_SECONDS: float = 10
+    DEFAULT_TURN_WAIT_MARGIN_SECONDS: float = 15
+    DEFAULT_TRANSCRIPTION_WAIT_SECONDS: float = 30
+    DEFAULT_ANSWER_WAIT_SECONDS: float = 60
+
     VERBOSE_DEBUG: bool = False
     URLLIB3_LIB_LOG_LEVEL: int = logging.INFO
 
@@ -36,9 +41,64 @@ class Client(PyXavi, MicroserviceBase):
         logging.getLogger("urllib3").setLevel(self.URLLIB3_LIB_LOG_LEVEL)
 
         self._prepare_dump_audio_files()
-    
+
+        # Who this device is for Main: the id and the token that `bin/pitxu generate_token <id>` gave (in the `.env`).
+        self._client_id = (os.getenv("PITXU_CLIENT_ID") or "").strip() or None
+        self._token = (os.getenv("PITXU_SERVER_TOKEN") or "").strip() or None
+
     def initialize(self):
         pass
+
+    # ------------- The turns (see docs/client_turns.md) -------------
+    # None of them raises: the result is the dict of the server, or {"status": "error", "error": <what>} if there was
+    # no way to talk to it. The token goes only in the header and it is never logged.
+
+    @property
+    def client_id(self) -> str | None:
+        return self._client_id
+
+    def has_credentials(self) -> bool:
+        return self._client_id is not None and self._token is not None
+
+    def _auth_headers(self) -> dict | None:
+        return {"Authorization": f"Bearer {self._token}"} if self._token else None
+
+    def _request_timeout(self) -> float:
+        return float(self._xconfig.get("client.request_timeout_seconds", self.DEFAULT_REQUEST_TIMEOUT_SECONDS))
+
+    def _wait_timeout(self, key: str, default: float) -> float:
+        """ For the calls where Main waits (the transcription, the answer): longer than what Main waits, or the Client would give up first. """
+        margin = float(self._xconfig.get("client.turn_wait_margin_seconds", self.DEFAULT_TURN_WAIT_MARGIN_SECONDS))
+        return float(self._xconfig.get(key, default)) + margin
+
+    def _turn_request(self, method: str, endpoint: str, data: dict = None, timeout: float = None) -> dict:
+        if not self.has_credentials():
+            return {"status": "error", "error": "no_credentials"}
+        return self._request_json(method=method, endpoint=endpoint, data=data, headers=self._auth_headers(),
+                                  timeout=timeout if timeout is not None else self._request_timeout())
+
+    def start_turn(self) -> dict:
+        """ Asks Main for the turn. `ok` with `turn_id` and `audio`, or `busy` with `reason` and `retry_after_seconds`. """
+        return self._turn_request("POST", "turn/start", {"kind": "voice"})
+
+    def send_audio(self, turn_id: str, seq: int, data: bytes) -> dict:
+        """ One chunk of audio (raw PCM bytes), numbered from 0. `ok` with the `partial` transcription. """
+        return self._turn_request("POST", f"turn/{turn_id}/audio",
+                                  {"seq": seq, "data_b64": base64.b64encode(data).decode("utf-8")})
+
+    def end_turn(self, turn_id: str, last_seq: int) -> dict:
+        """ The audio is over. It waits for the transcription: `ok` with `transcription`, or `empty`. """
+        return self._turn_request("POST", f"turn/{turn_id}/end", {"last_seq": last_seq},
+                                  timeout=self._wait_timeout("client.transcription_wait_seconds", self.DEFAULT_TRANSCRIPTION_WAIT_SECONDS))
+
+    def answer(self, turn_id: str) -> dict:
+        """ The answer of the chatbot: `ok` with `text`, `emotion`, `function_calls` and `end_of_conversation`. """
+        return self._turn_request("GET", f"turn/{turn_id}/answer",
+                                  timeout=self._wait_timeout("client.answer_wait_seconds", self.DEFAULT_ANSWER_WAIT_SECONDS))
+
+    def cancel(self, turn_id: str) -> dict:
+        """ Gives the turn back. Safe to call at any time and twice. """
+        return self._turn_request("POST", f"turn/{turn_id}/cancel", {}, timeout=min(self._request_timeout(), 5))
 
     def status(self):
         return self._do_get_request(endpoint=self.ENDPOINT_STATUS)
@@ -101,7 +161,9 @@ class Client(PyXavi, MicroserviceBase):
         })
 
     def synthesize(self, text: str) -> dict:
-        server_response = self._do_post_request(endpoint=self.ENDPOINT_SYNTHESIZE, data={"text": text})
+        # In `public` mode the server wants the token here too.
+        server_response = self._do_post_request(endpoint=self.ENDPOINT_SYNTHESIZE, data={"text": text},
+                                                headers=self._auth_headers())
         if server_response.get("status", "ko") == "ok":
             audio_bytes = base64.b64decode(server_response.get("audio_bytes", ""))
             sample_rate = server_response.get("sample_rate", 22050)
