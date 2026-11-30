@@ -35,13 +35,7 @@ from datetime import datetime, timedelta
 
 class Main(BaseMain):
 
-    _last_processed_minute: int = -1
-    _last_processed_second: int = -1
-    _last_processed_interaction_percentage: int = -1
-    _last_interaction_datetime: datetime = None
-    _last_interaction_paused_seconds: int = 0
     _last_stt_processing_time: int = 0
-    _seconds_to_hold_interaction_answer: int = 15
 
     _server: Server = None
     _fan_control_iterated_seconds: int = -1
@@ -933,156 +927,6 @@ class Main(BaseMain):
 
     # ------------- End of the main method run() -------------
 
-    def get_seconds_since_last_interaction(self) -> int:
-        if self._last_interaction_datetime is None:
-            return None
-        
-        # This is:
-        #   Current time
-        #       minus last interaction time
-        #       minus the amount of seconds that VAD detection paused the counter.
-        #
-        # - The self._last_interaction_paused_seconds is maintained in the on_every_second_tasks(), 
-        #       in the block of the holding interaction time.
-        secs = (datetime.now() \
-                - self._last_interaction_datetime).total_seconds() \
-                - self._last_interaction_paused_seconds
-        return secs if secs >= 0 else 0
-    
-    def reset_last_interaction_event_mark(self):
-        self._last_interaction_datetime = datetime.now()
-        self._last_interaction_paused_seconds = 0
-
-    def _holding_percentage_for(self, seconds_since_last_interaction: float) -> int:
-        """ Percentage (100 -> 0) of the time left to hold the interaction. """
-        return int(100 - (seconds_since_last_interaction / self._seconds_to_hold_interaction_answer * 100))
-
-    def _wake_up(self, reason: str, reset_mark: bool = True):
-        """
-        Wakes the system up for an interaction that is certain: the screen leaves the idle mode and the
-          interaction is marked, so the hold time starts counting and the idle mode does not come back before it is done.
-        It does not touch the microphone: this is the part that a trigger can ask on its own (like the wake up button),
-          because the flow that follows takes care of muting and unmuting the microphone.
-        It is also the first part of _start_listening_phase().
-        Idempotent. Not for the wake up by voice before the transcription is known, as the VAD can be triggered by plain noise.
-
-        Args:
-            reason (str): Who asks, for the logs.
-            reset_mark (bool): False to keep the hold time counting, for example when nothing was recognised.
-        """
-        self._log_debug(f"☀️ Waking up [{reason}] (reset mark: {reset_mark}).")
-        self._interaction.set_idle_mode_off()
-        if reset_mark:
-            self.reset_last_interaction_event_mark()
-
-    def _start_listening_phase(self, reason: str, reset_mark: bool = True):
-        """
-        The single control point to hand the turn over to the user: leaves the system ready to listen.
-        Its counterpart is _end_listening_phase().
-
-        TRANSITION FIX (bugfix/transition-fails-when-user-interacts-too-quickly):
-        These steps used to be scattered (and the countdown bar was only drawn by the one-second tick), which meant
-          a delay of up to a second after the pipeline finished talking, and, if the user started to speak before
-          that first tick, the bar was never drawn: the top left area stayed blank during the whole turn.
-        Now everything that has to happen when the turn goes to the user happens here, in this order:
-          1. The system is awake (see _wake_up()): idle mode off and the hold time starts counting now
-             (reset_mark=False to keep counting, for example when nothing was recognised and the user is retrying
-             within the same hold time). Listening is never idle.
-          2. The microphone is unmuted.
-          3. The countdown bar is shown right away. The tick only keeps the countdown going afterwards.
-        All steps are idempotent, calling it twice does no harm. New features that need to prepare something for
-          the user's turn should hook here.
-
-        Not meant for the idle recovery of the every-minute task: that one unmutes the microphone but must NOT wake the screen up.
-        """
-        self._log_debug(f"👂 Starting listening phase [{reason}] (reset mark: {reset_mark}).")
-
-        # 1. Awake.
-        self._wake_up(reason, reset_mark=reset_mark)
-
-        # 2. Ready to hear.
-        self._interaction.unmute_microphone(input_stream=self._input_stream)
-
-        # 3. Show it.
-        self._show_holding_bar_now(reason)
-
-    def _end_listening_phase(self, reason: str, mute: bool = True, clear_bar: bool = False):
-        """
-        The single control point to take the turn away from the user. Counterpart of _start_listening_phase().
-
-        It is used when the user finished speaking (so the system does not listen to itself while it
-          processes and answers), when the system is about to speak by its own, and when the hold time is over.
-
-        Args:
-            reason (str): Who asks, for the logs.
-            mute (bool): Mute the microphone, stopping the input stream. The hold time over case decides it by the wake up mode.
-            clear_bar (bool): Take the countdown bar away and reset its counters. Only when the hold time is over,
-                otherwise the bar stays on screen until the thinking starts (the Visualizer takes it away then) or the
-                speaking effect takes its place, or until the next listening phase draws it again.
-        """
-        self._log_debug(f"🚥 Ending listening phase [{reason}] (mute: {mute}, clear bar: {clear_bar}).")
-
-        if clear_bar:
-            self._last_processed_interaction_percentage = -1
-            self._last_interaction_paused_seconds = 0
-            self._interaction.end_interaction_holding_percentage()
-
-        if mute:
-            self._interaction.mute_microphone(input_stream=self._input_stream)
-
-    def _go_idle_now(self, reason: str):
-        """
-        Nobody is expected to speak after what was just said (the conversation is over and the ending sentence was said,
-          or the reminders were announced): instead of handing the turn to the user with the hold time countdown,
-          the app goes idle right away.
-
-        The hold time is expired, so what comes next needs the trigger words (or the wake up button), as if the
-          countdown had ended by itself. Its counterpart, _start_listening_phase(), is what the next interaction uses.
-        """
-        self._log_debug(f"💤 {reason}: going idle without waiting for the hold time.")
-
-        # Expired hold time: the next text is not a continuation of this conversation (see _text_continues_ongoing_interaction()).
-        #   That check discounts the transcription time of the NEXT text, so the margin on top of the hold time is generous.
-        self._last_interaction_datetime = datetime.now() - timedelta(seconds=self._seconds_to_hold_interaction_answer + 30)
-        self._last_interaction_paused_seconds = 0
-
-        # Keeps listening for the trigger words, unless only the wake up button is wanted.
-        wake_up_button_only = self._interaction.is_wake_up_button_wanted_exclusively()
-        if not wake_up_button_only:
-            self._interaction.unmute_microphone(input_stream=self._input_stream)
-
-        # Same order as when the countdown ends: idle first, then the listening phase ends and the bar is cleared.
-        self._interaction.set_idle_mode_on()
-        self._end_listening_phase(reason.lower(), mute=wake_up_button_only, clear_bar=True)
-
-    def _show_holding_bar_now(self, reason: str):
-        """
-        Draws the countdown bar right now, without waiting for the next one-second tick.
-        Part of _start_listening_phase(). The Painter queues the paint, so it is safe to call it while the
-          previous background effect (speaking) is still finishing.
-
-        It draws nothing if the bar does not apply: no interaction yet, microphone muted, hold time over,
-          or the transcriber is already busy (the bar was drawn before and it stays on screen, frozen).
-        """
-        if self._last_interaction_datetime is None or self._interaction.is_microphone_muted():
-            self._log_debug(f"⏳ Listening phase [{reason}]: bar not shown, no interaction yet or the microphone is muted.")
-            return
-
-        if self._interaction.is_transcriber_busy():
-            self._log_debug(f"⏳ Listening phase [{reason}]: bar not shown, the transcriber is busy.")
-            return
-
-        seconds_since_last_interaction = self.get_seconds_since_last_interaction()
-        if seconds_since_last_interaction > self._seconds_to_hold_interaction_answer:
-            self._log_debug(f"⏳ Listening phase [{reason}]: bar not shown, the hold time is over.")
-            return
-
-        self._last_processed_interaction_percentage = self._holding_percentage_for(seconds_since_last_interaction)
-        self._log_debug(f"⏳ Listening phase [{reason}]: showing the holding bar at {self._last_processed_interaction_percentage}% right away.")
-        self._interaction.show_interaction_holding_percentage(self._last_processed_interaction_percentage)
-
-
-    
     def _text_continues_ongoing_interaction(self, question: str) -> bool:
         # We may be in an ongoing interaction, so let's check the last interaction time
         # We must take in account the time spent in stt and tts.
@@ -1468,9 +1312,6 @@ class Main(BaseMain):
 
     def _schedule_jobs(self):
         """ The jobs that only Main has (see BaseMain._initialize_schedulers). """
-        # EVERY SECOND
-        self._scheduler.add_job(self.do_every_second_tasks, 'interval', seconds=1)
-
         # The Raspberry may be off at night: some minutes after the start, check if the consolidation is overdue.
         if self._xconfig.get("memory.consolidation.enabled", True):
             if self._xconfig.get("memory.consolidation.startup_catchup", True):
@@ -1793,228 +1634,34 @@ class Main(BaseMain):
 
     # ------- Stuff to do every minute -------
 
-    def do_every_minute_tasks(self, input_stream: InputStream = None):
-        current_minute = time.localtime().tm_min
-        if current_minute != self._last_processed_minute:
-            self._last_processed_minute = current_minute
-            self._log_debug("🕐 New minute detected: " + str(current_minute) + ".")
+    # ------- What Main adds to the ticks of the parent -------
 
-            # Import something for the FasterWhisperStream.
-            # TODO: Should be in a more generic way, look at this when we refactor STT to be really multimodel.
-            # COMMENTED: Idea unfinished.
-            # from pitxu.lib.speech_to_text.faster_whisper_stream import TrascriptionState
+    def _every_second_extras(self):
+        """ What Main does every second besides the countdown (see BaseMain.do_every_second_tasks). """
+        # Reminders that were due while Pitxu was busy are announced as soon as it is not.
+        self._check_waiting_reminders()
 
-            # The reminders whose time has come. It includes the ones that should have been announced before.
-            self.announce_due_reminders()
-            
-            # Every minute, log a bunch of metrics defined internally.
-            # It also accepts a dict, that will be merged with the internal metrics.
-            self._maintenance.log_metrics()
+        # Gather the device readings (power cable, fans, temperature, volumes, battery) into the shared memory.
+        #   It decides by itself how often it reads each one.
+        if self._device_monitor is not None:
+            self._device_monitor.tick()
 
-            # Have we been inactive for more than the idle minutes? Also, if we never interacted, asume we are.
-            inactive_long_enough = self._last_interaction_datetime == None or \
-                Xtime.now_minus_seconds_as_milliseconds(seconds=self._idle_minutes_to_show_status * 60) > self._last_interaction_datetime.timestamp() * 1000
+        # Control the fans according to the temperature, every some seconds is good enough for that.
+        if self._fan_control_iterated_seconds < 0:
+            self._fan_control.toggle_all_fans_by_temperature()
+            self._fan_control_iterated_seconds += 1
+        elif self._fan_control_iterated_seconds >= self._fan_control_trigger_every_seconds - 1:
+            self._fan_control_iterated_seconds = -1
+        else:
+            self._fan_control_iterated_seconds += 1
 
-            # If so, start the idle mode (if the countdown ending didn't do it already, which is the usual way).
-            if self._last_interaction_datetime == None or \
-                (inactive_long_enough and not self._interaction.is_chatbot_busy() and not self._interaction.is_speaker_busy()):
+    def _reset_transcription_context(self):
+        """ The microphone is open again after the idle recovery: the streaming transcription starts clean. """
+        if self._xconfig.get("speech-to-text.engine", "vosk") == "faster_whisper_streaming":
+            self._dictate.reset_context()
 
-                if not self._interaction.is_idle_mode_on():
-                    self._log_debug(f"User has been inactive for more than {self._idle_minutes_to_show_status} minutes (or was never active), starting idle mode.")
-                    self._interaction.set_idle_mode_on()
-
-            # In idle mode the display is blank. After the idle minutes, show some basic status information in the screen, every minute.
-            # ⚠️ The idle mode starts when the countdown ends, so being idle is not enough: it also needs to be inactive long enough.
-            if self._interaction.is_idle_mode_on() and inactive_long_enough:
-
-                self._log_debug(f"User is in idle mode, showing status information.")
-
-                try:
-                    wifi = self._maintenance.get_last_gathered_metrics().get("network", {}).get("wifi_ssid", "SSID: Not connected")
-                    network = self._maintenance.get_last_gathered_metrics().get("network", {}).get("ip", "IP: Not connected")
-                    text = wifi.replace("N/A", "SSID: Not connected") + "\n" + \
-                        network.replace("N/A", "IP: Not connected")
-                    if self._xconfig.get("app.execution_mode", "") in ["client"]:
-                        server_status = self._maintenance.get_last_gathered_metrics().get("pitxu_server_alive", "unreachable")
-                        text = text + "\n" + ("✅ Connected" if server_status == "alive" else f"❌ Not Connected:\n{server_status}")
-                    
-                    self._interaction.show_arbitrary_text_on_foreground_while_idle(
-                        icon="💤",
-                        text=text,
-                        font_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_SMALL,
-                        header="Idle",
-                        font_header_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG,
-                        show_for_seconds=15)
-                
-                    # If we're in a state of waiting for a transcription to happen,
-                    #   - Mic is off
-                    # then put the Mic on, and reset the transcription (if streaming), so at leat the user can try
-                    #   to trigger the interaction again.
-                    # ⚠️ Still... it shouldn't happen!
-                    if self._interaction.is_microphone_muted() and not self._interaction.is_wake_up_button_wanted_exclusively():
-                        self._log_debug("Microphone is muted while in idle mode, unmuting it to allow the user to trigger an interaction.")
-                        self._interaction.unmute_microphone(input_stream=input_stream)
-                        if self._xconfig.get("speech-to-text.engine", "vosk") == "faster_whisper_streaming":
-                            self._dictate.reset_context()
-
-                except (Exception, RuntimeError) as e:
-                    self._xlog.error("🛑 Error while showing idle status information: " + str(e))
-                    self._xlog.debug(full_stack())
-            
-            # COMMENTED: Idea unfinished.
-            # # If we're in idle mode and the dictation is in a weird state, force a reset.
-            # if self._interaction.is_idle_mode_on() and not self._interaction.is_transcriber_busy():
-            #     self._log_debug("Dictation is in progress while in idle mode, resetting it to avoid being stuck in a weird state.")
-            #     self._dictate.reset_context()
-
-                
-
-            # Pollute the logs with VAD stats every minute, as they are interesting to check from time to time.
-            # COMMENTED: Not that interesting... Unless we're debugging the VAD.
-            # if self._xconfig.get("speech-to-text.vad.enabled", False):
-            #     vad_stats = self._capture_handler.get_vad_handler().get_stats()
-            #     self.log_summary("VAD stats", [(key.replace("_", " ").title(), value) for key, value in vad_stats.items()])
-    
-    # ------- Stuff to do every second -------
-
-    def do_every_second_tasks(self):
-
-        current_second = int(time.time())
-        if current_second > self._last_processed_second:
-            self._last_processed_second = current_second
-            # COMMENTING: This log is too much verbose, as it happens every second.
-            # self._log_debug("🕐 New second detected: " + str(time.localtime(current_second).tm_sec) + f".")
-
-            # Reminders that were due while Pitxu was busy are announced as soon as it is not.
-            self._check_waiting_reminders()
-
-            # Gather the device readings (power cable, fans, temperature, volumes, battery) into the shared memory.
-            #   It decides by itself how often it reads each one.
-            if self._device_monitor is not None:
-                self._device_monitor.tick()
-
-            # Control the fans according to the temperature, every some seconds is good enough for that.
-            if self._fan_control_iterated_seconds < 0:
-                self._fan_control.toggle_all_fans_by_temperature()
-                self._fan_control_iterated_seconds += 1
-            elif self._fan_control_iterated_seconds >= self._fan_control_trigger_every_seconds - 1:
-                self._fan_control_iterated_seconds = -1
-            else:
-                self._fan_control_iterated_seconds += 1
-
-
-            # The countdown of the hold time of the interaction (and its cleanup when it is over).
-            self._tick_interaction_countdown()
-
-    def _tick_interaction_countdown(self):
-        """
-        Every second: the countdown of the hold time of the interaction (the time that the user has to go on talking
-        after an answer), and its cleanup when it is over. See _start_listening_phase() and _end_listening_phase().
-        """
-        # Show the interaction holding percentage if we're expecting an interaction
-        if self._last_interaction_datetime is not None and not self._interaction.is_microphone_muted():
-            
-            # Calculate how much left in percentages the time to hold the interaction
-            seconds_since_last_interaction = self.get_seconds_since_last_interaction()
-            # dd(f"since last interaction: {seconds_since_last_interaction}, secs to hold: {self._seconds_to_hold_interaction_answer}")
-        
-            if seconds_since_last_interaction <= self._seconds_to_hold_interaction_answer:
-                # We are meant to show the holding percentage.
-
-                # The is_vad_detected should manage the *non-streaming* Faster Whisper
-                # The is_transcriber_busy should manage the *streaming* Faster Whisper
-                if self._interaction.is_transcriber_busy() or self._interaction.is_vad_detected():
-                    # The transcriber still didn't finish inferring the speech.
-                    self._xlog.debug("🎤 Speech-to-Text is processing, pausing interaction holding time counter.")
-                    self._last_interaction_paused_seconds += 1
-                else:
-                    # No transcription is happening or VAD did not detect anything, and we're in the time window to show the holding percentage
-                    # Calculate it.
-                    self._last_processed_interaction_percentage = self._holding_percentage_for(seconds_since_last_interaction)
-                
-                if not self._interaction.is_transcriber_busy():
-                    # Display it.
-                    if not self._interaction.is_background_display_busy() and self._last_processed_interaction_percentage >= 0:
-                        self._xlog.debug(f"⏳ Waiting for an user interaction. {self._last_processed_interaction_percentage}% (paused {self._last_interaction_paused_seconds}s) time left.")
-                        self._interaction.show_interaction_holding_percentage(self._last_processed_interaction_percentage)
-                    else:
-                        self._xlog.debug("🤖 Background display is busy, not showing interaction holding percentage.")
-                else:
-                    # If the transcriber is busy, we don't show the percentage, show something else.
-                    current_partial = self._dictate.get_ongoing_transcription()
-                    self._xlog.debug(f"🎤 STT processing: ongoing transcription: {TerminalColor.ORANGE}{current_partial}{TerminalColor.END}")
-                    # dd(current_partial)
-                    # most likely this is not the way of showing it...
-                    # the *_while_* is meant to be called once and stay until the flag is over...
-                    # Here we're calling it for every second, which it's not designed for it.
-                    # TODO: Here we have to think how to do so.
-                    # self._interaction.show_arbitrary_icon_on_foreground_while_user_speaking(
-                    #     icon="🎙️", 
-                    #     text="", 
-                    #     color=self._interaction.get_canvas_from_foreground_display().COLOR_GREEN,
-                    # )
-
-            elif self._last_processed_interaction_percentage > 0 and \
-                    (self._interaction.is_transcriber_busy() or self._interaction.is_vad_detected()):
-                # (Only while the countdown has not shown its 0% yet: once it did (0), or it was cleaned (-1), the app is idle,
-                #   and speech heard in idle mode must not bring an expired countdown back, nor keep it on screen during
-                #   the whole transcription. It needs the trigger words, like any other idle speech.)
-                # The hold time ran out, but the user started to speak before the 0% (the countdown was in its last second).
-                #   Ending now would mute the microphone in the middle of the sentence: the speech would
-                #   be cut, and the transcription context would stay open for ever, as no more audio arrives to close it.
-                # So it keeps pausing, exactly like it does inside the hold time, until the transcription is over.
-                self._xlog.debug("🎤 Hold time is over, but the user is speaking or the transcription is running: pausing the end of the countdown.")
-                self._last_interaction_paused_seconds += 1
-
-            elif self._last_processed_interaction_percentage > 0:
-                # The hold time is over but the bar still shows its last LED(s).
-                # Make the 0% explicit first, so the bar visibly empties. The cleanup comes in the next tick.
-                self._last_processed_interaction_percentage = 0
-                if not self._interaction.is_background_display_busy():
-                    self._xlog.debug("⏳ Waiting for an user interaction. 0% time left (hold time is over).")
-                    self._interaction.show_interaction_holding_percentage(0)
-
-                # If only the wake up button is wanted, the microphone is not needed anymore: it stops right now, not in
-                #   the next tick, so a sound in between can not start a transcription that nobody is waiting for.
-                #   (Nobody is speaking at this point: that case is the branch above.) The voice modes keep it open
-                #   for the trigger words.
-                # ⚠️ Known small gap: speech that starts in the few milliseconds between the busy check above and this
-                #   mute would be cut in the middle of the sentence, and the transcription context could stay open
-                #   (no more audio arrives to close it). Closing it needs a lock around the check and the mute. If it is
-                #   ever seen (a transcription that never ends right after the 0%), this is the place.
-                if self._interaction.is_wake_up_button_wanted_exclusively():
-                    self._interaction.mute_microphone(input_stream=self._input_stream)
-
-            elif self._last_processed_interaction_percentage == 0:
-                # We are meant to clean the display.
-                self._finish_interaction_countdown()
-
-        elif self._last_interaction_datetime is not None and self._last_processed_interaction_percentage == 0 and \
-                self.get_seconds_since_last_interaction() > self._seconds_to_hold_interaction_answer:
-            # The microphone was stopped by the 0% (only the wake up button is wanted), so the countdown above does not run
-            #   anymore, but its cleanup is still pending. (If the hold time is not over, somebody woke Pitxu up
-            #   meanwhile: the flow of that interaction takes care.)
-            self._finish_interaction_countdown()
-
-    def _finish_interaction_countdown(self):
-        """
-        The time to hold the interaction is over and the 0% was shown: the display goes blank, and this is where the idle mode starts.
-        """
-        # The idle screen shows only after some minutes of inactivity (see do_every_minute_tasks()), but the
-        #   app is idle from the moment that nothing is being shown.
-        # ⚠️ It goes BEFORE ending the listening phase, which is what asks to end the countdown: in idle mode
-        #   the painter blanks the screen when the countdown paint is removed, instead of drawing the layout again.
-        if not self._interaction.is_chatbot_busy() and not self._interaction.is_speaker_busy():
-            self._interaction.set_idle_mode_on()
-
-        # The listening phase ends: we clear the background display and reset the counters.
-        # If the Wake up button is wanted exclusively, the microphone is muted (the 0% did it already, unless this
-        #   is a new start of the app), as the user is not speaking and we don't want to react to anything else.
-        self._end_listening_phase(
-            "hold time over",
-            mute=self._interaction.is_wake_up_button_wanted_exclusively() and not self._interaction.is_microphone_muted(),
-            clear_bar=True)
-
+    def _ongoing_transcription(self) -> str:
+        return self._dictate.get_ongoing_transcription()
 
     # ------------- Memory consolidation -------------
 

@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
 METHODS = ["_tick_interaction_countdown", "_finish_interaction_countdown", "get_seconds_since_last_interaction",
-           "_holding_percentage_for"]
+           "_holding_percentage_for", "_ongoing_transcription"]
 HOLD = 15
 
 
@@ -33,7 +33,7 @@ class FakeInteraction:
 
 
 def app(percentage, seconds_since=20, **interaction):
-    Holder = methods_of("pitxu/main.py", METHODS, {"datetime": datetime, "TerminalColor": type("T", (), {"ORANGE": "", "END": ""})})
+    Holder = methods_of(MAIN_FILES, METHODS, {"datetime": datetime, "TerminalColor": type("T", (), {"ORANGE": "", "END": ""})})
     a = Holder()
     a.calls = []
     a._xlog = Log()

@@ -39,6 +39,9 @@ class StructureTests(unittest.TestCase):
     OWNED = {"__init__", "_handle_signal", "_safe_step", "_finish_processes_and_queues", "close_nicely", "persist_state",
              "_load_language_statics", "_normalize_for_matching", "_text_has_exit_intention", "_initialize_buttons", "_instantiate_input_stream", "_initialize_core",
              "_initialize_schedulers", "_initialize_reactions", "_wait_until_exit",
+             "get_seconds_since_last_interaction", "reset_last_interaction_event_mark", "_holding_percentage_for", "_wake_up",
+             "_start_listening_phase", "_end_listening_phase", "_go_idle_now", "_show_holding_bar_now",
+             "_tick_interaction_countdown", "_finish_interaction_countdown", "do_every_minute_tasks", "do_every_second_tasks",
              "_common_closing_steps"}
 
     def test_main_and_the_client_are_children_of_it(self):

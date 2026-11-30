@@ -222,7 +222,7 @@ class InteractionBusyTests(unittest.TestCase):
                          ["chatbot", "speaker", "vad"])
 
     def test_02_the_memory_consolidation_waits_for_it_and_for_the_hold_time(self):
-        Holder = methods_of("pitxu/main.py", ["_is_idle_for_memory_consolidation", "get_seconds_since_last_interaction"],
+        Holder = methods_of(MAIN_FILES, ["_is_idle_for_memory_consolidation", "get_seconds_since_last_interaction"],
                             {"datetime": datetime_module.datetime})
         app_ = Holder()
         app_._seconds_to_hold_interaction_answer = 15
@@ -436,9 +436,11 @@ class WhenTests(unittest.TestCase):
                 self.assertTrue(r.build_announcement(items, now=NOW)["title"], language)
 
     def test_11_the_ticks_call_it(self):
-        source = read_file(os.path.join(REPO, "pitxu/main.py"))
-        self.assertIn("            self.announce_due_reminders()", source)
-        self.assertIn("            self._check_waiting_reminders()", source)
+        # The minute tick (the parent's) announces them, and Main's extras of the second tick check the waiting ones.
+        self.assertIn("            self.announce_due_reminders()", read_file(os.path.join(REPO, "pitxu/lib/core/base_main.py")))
+        main = read_file(os.path.join(REPO, "pitxu/main.py"))
+        self.assertIn("def announce_due_reminders(self):", main)
+        self.assertIn("        self._check_waiting_reminders()", main)
 
     def test_12_the_new_settings_and_messages_are_in_both_config_files(self):
         for file in ["config/main.yaml.dist", "config/main.yaml"]:

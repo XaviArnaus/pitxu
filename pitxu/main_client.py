@@ -10,7 +10,6 @@ from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.speech_to_text.speech_to_text import SpeechToText, SpeechToTextException
 from pitxu.lib.chatbot.generic_chatbot import GenericChatbot
 from pitxu.lib.objects import ChatbotResponse
-from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.microservice.client import Client
 
 import sounddevice
@@ -25,11 +24,6 @@ class MainClient(BaseMain):
     The life cycle (state, signals, closing, language statics, buttons) is the one of BaseMain.
     """
 
-    _last_processed_minute: int = -1
-    _last_processed_second: int = -1
-    _last_processed_interaction_percentage: int = -1
-    _last_interaction_datetime: datetime = None
-    _seconds_to_hold_interaction_answer: int = 15
     _last_connectivity_check_within_interaction: datetime = None
     _seconds_before_check_within_interaction: int = 5
 
@@ -607,80 +601,37 @@ class MainClient(BaseMain):
         self._log_debug("Clearing the Animations Display.")
         self._interaction.clear_animations_display()
 
-    # ------- Stuff to do every minute -------
+    # ------- Reminders (legacy: they live in Main, this goes away with the shared conversation) -------
 
-    def do_every_minute_tasks(self, input_stream: sounddevice.RawInputStream = None):
-        current_minute = time.localtime().tm_min
-        if current_minute != self._last_processed_minute:
-            self._last_processed_minute = current_minute
-            self._log_debug("🕐 New minute detected: " + str(current_minute) + ".")
-            # The reminders whose time has come. It includes the ones that should have been announced before.
-            for reminder in self._reminders.get_due():
-                self._log_debug("📝 Reminder found for now: " + str(reminder))
+    def announce_due_reminders(self):
+        """ The minute tick of the parent asks for it. """
+        # The reminders whose time has come. It includes the ones that should have been announced before.
+        for reminder in self._reminders.get_due():
+            self._log_debug("📝 Reminder found for now: " + str(reminder))
+            try:
+                # Show reminder in eInk and say it
+                reminder_text_for_speaking = self._xconfig.get("language.reminders.reminder_announcement." + self._xparams.get("language")) % reminder.get("text", "")
+                self._interaction.set_idle_mode_off()
+                self._interaction.wait_for_foreground_display_queue_to_empty()
+                self._interaction.wait_for_busy_foreground_display_to_idle()
+                self._interaction.show_arbitrary_text_on_foreground_while_speaking(
+                    icon="📝",
+                    text=reminder.get("text", ""),
+                    font_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG)
+                self._interaction.mute_microphone(input_stream=self._input_stream)
+                self._interaction.say(reminder_text_for_speaking)
+                # TODO: Would be wonderful to integrate this spoken reminder to the history of the chatbot
+                self._interaction.unmute_microphone(input_stream=self._input_stream)
+                # Reset the last interaction time, as we just spoke
+                self._last_interaction_datetime = datetime.now()
+            except Exception as e:
+                self._xlog.error(f"🛑 Error announcing the reminder [{reminder.get('id')}]: {e}")
+            finally:
+                # Announced, or failed: it is not pending anymore, otherwise it would fail again every minute.
                 try:
-                    # Show reminder in eInk and say it
-                    reminder_text_for_speaking = self._xconfig.get("language.reminders.reminder_announcement." + self._xparams.get("language")) % reminder.get("text", "")
-                    self._interaction.set_idle_mode_off()
-                    self._interaction.wait_for_foreground_display_queue_to_empty()
-                    self._interaction.wait_for_busy_foreground_display_to_idle()
-                    self._interaction.show_arbitrary_text_on_foreground_while_speaking(
-                        icon="📝",
-                        text=reminder.get("text", ""),
-                        font_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG)
-                    self._interaction.mute_microphone(input_stream=input_stream)
-                    self._interaction.say(reminder_text_for_speaking)
-                    # TODO: Would be wonderful to integrate this spoken reminder to the history of the chatbot
-                    self._interaction.unmute_microphone(input_stream=input_stream)
-                    # Reset the last interaction time, as we just spoke
-                    self._last_interaction_datetime = datetime.now()
+                    self._reminders.mark_announced([reminder["id"]])
                 except Exception as e:
-                    self._xlog.error(f"🛑 Error announcing the reminder [{reminder.get('id')}]: {e}")
-                finally:
-                    # Announced, or failed: it is not pending anymore, otherwise it would fail again every minute.
-                    try:
-                        self._reminders.mark_announced([reminder["id"]])
-                    except Exception as e:
-                        self._xlog.error(f"🛑 Could not mark the reminder [{reminder.get('id')}] as announced: {e}")
-            
-            # Every minute, log a bunch of metrics defined internally.
-            # It also accepts a dict, that will be merged with the internal metrics.
-            self._maintenance.log_metrics()
-            
-            # If we've been inactive for more than 2 minutes, show some basic status information in the screen.
-            # Also, if we never interacted, asume we're idle.
-            if self._last_interaction_datetime is None or \
-                Xtime.now_minus_seconds_as_milliseconds(seconds=self._idle_minutes_to_show_status * 60) > self._last_interaction_datetime.timestamp() * 1000:
-                
-                self._log_debug(f"User has been inactive for more than {self._idle_minutes_to_show_status} minutes (or was never active), showing status information.")
-
-                try:
-                    wifi = self._maintenance.get_last_gathered_metrics().get("network", {}).get("wifi_ssid", "SSID: Not connected")
-                    network = self._maintenance.get_last_gathered_metrics().get("network", {}).get("ip", "IP: Not connected")
-                    server_status = self._maintenance.get_last_gathered_metrics().get("pitxu_server_alive", "unreachable")
-                    text = wifi.replace("N/A", "SSID: Not connected") + "\n" + \
-                        network.replace("N/A", "IP: Not connected") + "\n" + \
-                        ("✅ Connected" if server_status == "alive" else f"❌ Not Connected:\n{server_status}")
-                    
-                    self._interaction.show_arbitrary_text_on_foreground(
-                        icon="💤",
-                        text=text,
-                        font_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_SMALL,
-                        header="Idle",
-                        font_header_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG,
-                        show_for_seconds=15)
-
-                except (Exception, RuntimeError) as e:
-                    self._xlog.error("🛑 Error while showing idle status information: " + str(e))
-    
-    # ------- Stuff to do every second -------
-
-    def do_every_second_tasks(self):
-
-        current_second = int(time.time())
-        if current_second > self._last_processed_second:
-            self._last_processed_second = current_second
-    
-    # ------------- Stuff to do daily -------------
+                    self._xlog.error(f"🛑 Could not mark the reminder [{reminder.get('id')}] as announced: {e}")
 
     def do_at_night_tasks(self):
 

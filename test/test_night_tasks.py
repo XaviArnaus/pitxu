@@ -66,10 +66,10 @@ class SchedulerTests(unittest.TestCase):
                 else:
                     sys.modules[name] = module
 
-    def test_every_application_gets_the_common_jobs_and_main_adds_its_own(self):
+    def test_every_application_gets_the_common_jobs_and_main_adds_the_catch_up(self):
         names = [job["name"] for job in self._jobs()]
-        self.assertEqual(names[:3], ["do_every_minute_tasks", "do_at_night_tasks", "flush"])
-        self.assertIn("do_every_second_tasks", names)
+        self.assertEqual(names, ["do_every_minute_tasks", "do_every_second_tasks", "do_at_night_tasks", "flush",
+                                 "request_memory_consolidation_if_overdue"])
 
     def test_nothing_is_scheduled_in_test_mode(self):
         holder = methods_of("pitxu/lib/core/base_main.py", ["_initialize_schedulers"], {})()

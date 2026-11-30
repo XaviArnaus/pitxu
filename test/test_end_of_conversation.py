@@ -92,7 +92,7 @@ class CentralizedDefinitionTests(unittest.TestCase):
 class GoIdleTests(unittest.TestCase):
 
     def _app(self, wake_up_only=False):
-        Holder = methods_of("pitxu/main.py", ["_go_idle_now", "_text_continues_ongoing_interaction",
+        Holder = methods_of(MAIN_FILES, ["_go_idle_now", "_text_continues_ongoing_interaction",
                                               "get_seconds_since_last_interaction"],
                             {"datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta})
         calls = []
