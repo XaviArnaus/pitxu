@@ -14,6 +14,72 @@ class Util(PyXavi):
     
     # -------- The utils themselves --------
 
+    # -------- The clients that may use Main from outside (see docs/client_turns.md) --------
+
+    def _client_registry(self):
+        from pitxu.lib.core.client_registry import ClientRegistry
+        return ClientRegistry(self._xconfig.get("server.clients_file", "storage/clients.yaml"))
+
+    def util_generate_token(self, args: list = None):
+        """
+        Creates the token of a client, registers it and shows it. It is shown only now: Main keeps just its hash.
+        For a client that exists, it is a new token, and the previous one stops working.
+
+        Usage: bin/pitxu generate_token <client_id>
+        """
+        from pitxu.lib.core.client_registry import ClientRegistryError
+        if not args or len(args) != 1:
+            print("Usage: bin/pitxu generate_token <client_id>      (like pitxu-zero-1)")
+            return
+        client_id = args[0]
+        try:
+            registry = self._client_registry()
+            existed = any(client["client_id"] == client_id for client in registry.list_clients())
+            token = registry.generate_token(client_id)
+        except ClientRegistryError as e:
+            print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
+            return
+        print("")
+        print(f"{'Token replaced' if existed else 'Client registered'}: {client_id}" +
+              (" (the previous token does not work anymore)" if existed else ""))
+        print("Copy these two lines into the .env of the Client. The token is not shown again:\n")
+        print(f"PITXU_CLIENT_ID={client_id}")
+        print(f"PITXU_SERVER_TOKEN={token}")
+        print("")
+
+    def util_clients(self):
+        """ Lists the clients that may use Main, and when they were last used. """
+        from pitxu.lib.core.client_registry import ClientRegistryError
+        try:
+            clients = self._client_registry().list_clients()
+        except ClientRegistryError as e:
+            print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
+            return
+        if not clients:
+            print("No clients registered. Create one with: bin/pitxu generate_token <client_id>")
+            return
+        width = max(len(client["client_id"]) for client in clients)
+        print(f"{'CLIENT'.ljust(width)}  {'CREATED'.ljust(19)}  LAST USED")
+        for client in clients:
+            print(f"{client['client_id'].ljust(width)}  {(client['created_at'] or '-').ljust(19)}  {client['last_used_at'] or 'never'}")
+
+    def util_revoke_token(self, args: list = None):
+        """
+        Removes a client: its token does not work anymore.
+
+        Usage: bin/pitxu revoke_token <client_id>
+        """
+        from pitxu.lib.core.client_registry import ClientRegistryError
+        if not args or len(args) != 1:
+            print("Usage: bin/pitxu revoke_token <client_id>")
+            return
+        try:
+            revoked = self._client_registry().revoke(args[0])
+        except ClientRegistryError as e:
+            print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
+            return
+        print(f"Client revoked: {args[0]}" if revoked else f"There is no client called {args[0]}.")
+
     def util_clear_displays(self):
         """
         TODO: Replace this with main.clear_displays().

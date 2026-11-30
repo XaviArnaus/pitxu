@@ -162,6 +162,21 @@ utils() {
     cd "$DIR/.." && poetry run util -u "$2"
 }
 
+# Commandline to create the token of a client (shown only once, to copy into its .env)
+generate_client_token() {
+    cd "$DIR/.." && poetry run util -u generate_token -a "${@:2}"
+}
+
+# Commandline to list the clients that may use Main
+list_clients() {
+    cd "$DIR/.." && poetry run util -u clients
+}
+
+# Commandline to remove a client
+revoke_client_token() {
+    cd "$DIR/.." && poetry run util -u revoke_token -a "${@:2}"
+}
+
 add_anti_standby_ssd_crontab() {
     # Add a cron job to run the anti-standby script every 10 minutes
     # WAS: (crontab -l 2>/dev/null; echo "*/10 * * * * touch /home/xavier/keepalive ; sync") | crontab -
@@ -194,6 +209,9 @@ case "$1" in
     "link_alsa") link_alsa ;;
     "link_service") link_service ;;
     "add_ssd_crontab") add_anti_standby_ssd_crontab ;;
+    "generate_token") generate_client_token "$@" ;;
+    "clients") list_clients ;;
+    "revoke_token") revoke_client_token "$@" ;;
     "dsi_backlight") 
         case "$2" in
             "on") dsi_backlight_on ;;
@@ -210,7 +228,7 @@ case "$1" in
         ;;
     "test") test_pitxu_foreground $@;;
     "util") utils $@;;
-    "help") echo "Usage: pitxu [start|stop|restart|status|help|clear|sounddevices|battery|system|link_alsa|link_service|cursor|dsi_backlight|test|util|add_ssd_crontab]" ;;
+    "help") echo "Usage: pitxu [start|stop|restart|status|help|clear|sounddevices|battery|system|link_alsa|link_service|cursor|dsi_backlight|test|util|add_ssd_crontab|generate_token|clients|revoke_token]" ;;
     *) echo "Command unknown" ;;
 esac
 

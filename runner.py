@@ -62,6 +62,10 @@ def parse_arguments() -> dict:
         '-u', '--util', 
         type=str, 
         help='Run a specific util instead of the main application.')
+    parser.add_argument(
+        '-a', '--args',
+        nargs='*',
+        help='Arguments for the util, like the name of a client. Only given to the util if they exist.')
     args = parser.parse_args()
 
     arguments = {}
@@ -69,6 +73,8 @@ def parse_arguments() -> dict:
         arguments["test"] = args.test
     if args.util:
         arguments["util"] = args.util
+    if args.args:
+        arguments["args"] = args.args
 
     return arguments
 

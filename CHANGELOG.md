@@ -19,6 +19,8 @@
 - Names, descriptions and items of the lists are translated every night into the supported languages (`ListTranslator`, in the Support worker; `util -u translate_lists` does it now), and the done items of the lists that are not favourites go to the trash after 14 days and are deleted for good after 30 more (`lists.cleanup.*`, `lists.translation.*`).
 - `LlmJson` (`pitxu/lib/utils/llm_json.py`): the request of a JSON answer to the LLM, with its retries and settings, and the reading of the answer. It does not know who asks: each use names its config blocks. `Memory.request_llm_json()` and `parse_llm_json()` delegate to it.
 - The DSI screen dims when the app goes into idle mode and recovers its brightness when it wakes up (`dsi_lcd.idle_dimming`: `enabled`, `brightness_percent`, `active_percent`). The brightness is also restored at startup and when the app closes. It uses the panel's `brightness` in sysfs, independent from the screen on/off command.
+- Clients that may use Main from outside, each with its own token (see [docs/client_turns.md](docs/client_turns.md)): `bin/pitxu generate_token <client_id>` shows the token once (to copy into the `.env` of the Client), `bin/pitxu clients` lists them and `bin/pitxu revoke_token <client_id>` removes one. Main keeps only the hash, in `storage/clients.yaml`. The endpoints that will use them come in the next steps.
+- `TurnLock` (`pitxu/lib/core/turn_lock.py`): who has the speech pipeline of Main (a local interaction or one remote turn), with a lease and the reason why a turn is refused. Not used by Main yet.
 - Test suite in `test/` (`make unittests`). The scripts for the sound hardware moved to `test/hardware/`.
 
 ### Changed
