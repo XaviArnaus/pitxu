@@ -59,6 +59,7 @@ class BaseMain(PyXavi):
     _seconds_to_hold_interaction_answer: int = 15
     # How long the last transcription took: it is not time of the user, so it is discounted from the hold time.
     _last_stt_processing_time: int = 0
+    _answer_count: int = 0
     _last_processed_minute: int = -1
     _last_processed_second: int = -1
 
@@ -501,6 +502,72 @@ class BaseMain(PyXavi):
         self._last_processed_interaction_percentage = self._holding_percentage_for(seconds_since_last_interaction)
         self._log_debug(f"⏳ Listening phase [{reason}]: showing the holding bar at {self._last_processed_interaction_percentage}% right away.")
         self._interaction.show_interaction_holding_percentage(self._last_processed_interaction_percentage)
+
+    # ------------ Delivering what the system says -------------
+
+    def deliver_outcome(self, question:str, answer: str, exit_requested: bool = None) -> bool:
+        """
+        This method abstracts the Pipeline for the interaction for an outcome.
+        It was directly in the main_execution_on_vad_detected_finished() method, contained as an Output step
+
+        Args:
+            question (str): The question that was recognized from the user, that may be used for the interaction.
+            answer (str): The answer that was generated for the user, that may be used for the interaction.
+            exit_requested (bool): If the user asked to exit. The caller already analysed the text, so it tells.
+                None analyses the question here.
+
+        Returns:
+            bool: True if the interaction intends to end the interaction normaly, False otherwise (for example, a close_nicely() request).
+
+        """
+
+        # Do we actually have any answer?
+        if answer is not None and answer.strip() != "":
+
+            known_text_replacements = self._xconfig.get("language.text_replacements." + self._xparams.get("language"), {})
+        
+            # Clean the answer first, just in case
+            answer = Text.remove_emojis(answer)
+            # For the voice: no syntax, no line breaks, and the tables spoken as the config says
+            answer = Text.markdown_for_speech(answer, tables=self._xconfig.get("text-to-speech.tables", "rows"))
+            answer = Text.replace_known_text(answer, known_text_replacements)
+
+            # Answer
+            sw_answer = self._stopwatch.start(name="answer" + str(self._answer_count))
+
+            # Maybe the user said a looooong sentence, and the chatbot also has a looong answer.
+            # Just in case, update the last interaction time before saying, to avoid showing the idle mode during the TTS.
+            self.reset_last_interaction_event_mark()
+
+            self._before_saying()
+            self._interaction.say(answer)
+            self._after_saying()
+            self._xlog.debug("⏱️  Answer " + str(self._answer_count) + ": " + str(self._stopwatch.stop(sw_answer)))
+            self._answer_count += 1
+
+            # If we were communicating an error, it's over and start new
+            if self._interaction.is_chatbot_error():
+                self._interaction.unset_chatbot_error()
+
+            # COMMENTED: Remembering this as the last interaction, and the rest of the hand-over to the user,
+            #   is now done by the caller via _start_listening_phase().
+            # self.reset_last_interaction_event_mark()
+
+        # The exit does not depend on having an answer to say.
+        if exit_requested if exit_requested is not None else self._text_has_exit_intention(question):
+            self._xlog.info("Exit intention detected in the recognized text, so now just finishing the app.")
+
+            # The conversation is summarized into the memory by close_nicely(), that the caller invokes.
+            # So whatever the way of closing is (this one, a signal, a shutdown...), it happens in one place.
+            return False
+
+        return True
+
+    def _before_saying(self):
+        """ Hook: what the application prepares right before the answer is said. """
+
+    def _after_saying(self):
+        """ Hook: what the application does once the answer was said. """
 
     # ------------ What the text of the user means -------------
 
