@@ -221,7 +221,7 @@ def methods_of(relative_path, names: list[str], namespace: dict = None):
     for path in paths:
         tree = ast.parse(read_file(os.path.join(REPO, path)))
         in_this_file = [node for node in ast.walk(tree)
-                        if isinstance(node, ast.FunctionDef) and node.name in names and node.name not in found]
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names and node.name not in found]
         functions.extend(in_this_file)
         found.update(node.name for node in in_this_file)
     missing = set(names) - found

@@ -6,6 +6,7 @@ from pitxu.lib.hardware import SystemReader
 from pitxu.lib.utils.emoji_stats import EmojiStats
 from pitxu.lib.utils.text import Text
 
+import asyncio
 import logging
 import signal
 import sys
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from pitxu.lib.utils.app_state import AppState
     from pitxu.lib.utils.maintenance import Maintenance
     from apscheduler.schedulers.background import BackgroundScheduler
+    from pitxu.lib.interaction.reactions import Reactions
 
 
 class BaseMain(PyXavi):
@@ -41,6 +43,7 @@ class BaseMain(PyXavi):
     # The microphone. The application that listens to it creates it with `_instantiate_input_stream()`.
     _input_stream: "InputStream" = None
     _scheduler: "BackgroundScheduler" = None
+    _reactions: "Reactions" = None
     # The one that watches the shared memory flags. The application that has it creates it; it is closed in the last block.
     _shared_memory_monitor = None
 
@@ -90,6 +93,9 @@ class BaseMain(PyXavi):
     )
 
     VERBOSE_DEBUG: bool = True
+
+    SCHEDULER_LIB_LOGLEVEL = logging.WARNING
+    TZLOCAL_LIB_LOGLEVEL = logging.INFO
 
     def __init__(self, config: Config = None, params: Dictionary = None):
 
@@ -330,6 +336,184 @@ class BaseMain(PyXavi):
                 self._xlog.warning(f"Process [{name}] is not alive (killed by Control+C ?). Skipping their Queue Finishing to avoid errors.")
                 except_queue_names.append(name)
         self._interaction.get_process_pool().finish_processes_and_queues(except_queue_names=except_queue_names)
+
+    # ------------ Core, schedulers, reactions and the wait for the end -------------
+
+    def _initialize_core(self):
+        """
+        Initialisation of the Core classes, that manages all base functionalities.
+        This mostly for Shared Memory, Xprocess Pool and Interactions.
+        What differs is asked to the hooks `_flags_to_control()` and `_after_core_initialized()`.
+        """
+        from pitxu.lib.core.shared_memory_manager import SharedMemoryManager
+        from pitxu.lib.core.shared_memory_monitor import SharedMemoryMonitor
+        from pitxu.lib.core.xprocess_pool import XprocessPool
+        from pitxu.lib.interaction.interaction import Interaction
+
+        # Start the Shared Memory Manager, that manages the shared memory between processes and threads.
+        # It may be promoted to a class attribute, if we need the same instance in other parts of the app.
+        # At the moment it can instantiate separately and load existing flags.
+        shared_memory_manager = SharedMemoryManager(config=self._xconfig, params=Dictionary({
+            "language": self._xparams.get("language"),
+        }))
+        shared_memory_manager.initialize_new_shared_memory_flags()
+        shared_memory_manager.initialize_new_shared_memory_values()
+
+        # Start the Xprocess Pool, that manages the processes and queues for the different components of the app.
+        # Needs the Shared Memory Manager to be passed.
+        process_pool = XprocessPool(config=self._xconfig, params=Dictionary({
+            "language": self._xparams.get("language"),
+            "shared_memory_manager": shared_memory_manager,
+        }))
+
+        self._interaction = Interaction(config=self._xconfig, params=Dictionary({
+            "app_version": self._xparams.get("app_version"),
+            "execution_mode": self._xparams.get("execution_mode"),
+            "language": self._xparams.get("language"),
+            "process_pool": process_pool,
+        }))
+
+        # And now let's start monitoring the shared flags changes at app level.
+        # Remember that by now there's another almost exact functionality at Painter level,
+        #   that we want to merge eventually in one.
+        self._shared_memory_monitor = SharedMemoryMonitor(config=self._xconfig, params=Dictionary({
+            "shared_memory": shared_memory_manager,
+            "shared_memory_list_to_control": self._flags_to_control(),
+        }))
+
+        self._after_core_initialized()
+
+        # We start with the microphone muted.
+        # At this point we don't have the Input Stream yet, just making sure that we start muted.
+        self._interaction.mute_microphone()
+
+    def _flags_to_control(self) -> list:
+        """
+        The shared flags that the application reacts to, as `(name, flag, value, callback, dependant)` for the monitor.
+        A subclass adds its own to these (the order matters: when several flags change within the same monitor iteration,
+        the callbacks run in this order).
+        """
+        from definitions import SHARED_DSI_LCD_IDLE_MODE, SHARED_VAD_DETECTED
+
+        # Transcriber and chatbot busy states are not listed here: the status buttons show them.
+        return [
+            # Callback for when the app goes idle
+            ("idle mode ON", SHARED_DSI_LCD_IDLE_MODE, True, lambda: self._interaction.add_new_status_line("💤 Idle mode"), False),
+            # Callback for when the app goes out of idle
+            # Dependant: the monitor considers that a flag already at the activation value "just changed" the first
+            #   time it sees it, so without this the app would announce "out of idle" at boot, without ever being in idle.
+            ("idle mode OFF", SHARED_DSI_LCD_IDLE_MODE, False, lambda: self._interaction.add_new_status_line("💤 Out of idle mode"), True),
+            # The first time the user speaks, the startup screen ("Ready") leaves the status area.
+            # It does nothing if a status line already replaced it, or after the first time.
+            ("vad detected ON", SHARED_VAD_DETECTED, True, lambda: self._interaction.clear_status_startup_screen(), False),
+        ]
+
+    def _after_core_initialized(self):
+        """ Hook: what the application sets up once the core exists (the Interaction and the monitor). """
+
+    def _initialize_schedulers(self):
+        """
+        Initialisation of the schedulers for the tasks that need to be executed by time, like the reminders.
+        What every application schedules is here; the application adds its own in `_schedule_jobs()`.
+        """
+        if self._xparams.get("execution_mode") in ["test"]:
+            self._xlog.info("Execution mode is 'test', skipping schedulers initialization.")
+            return
+
+        from apscheduler.schedulers.background import BackgroundScheduler
+        from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
+
+        self._xlog.info("Initialising Schedulers")
+
+        self._log_debug(f"Setting 'apscheduler' library log level to {self.SCHEDULER_LIB_LOGLEVEL}")
+        logging.getLogger("apscheduler").setLevel(self.SCHEDULER_LIB_LOGLEVEL)
+        self._log_debug(f"Setting 'tzlocal' library log level to {self.TZLOCAL_LIB_LOGLEVEL}")
+        logging.getLogger("tzlocal").setLevel(self.TZLOCAL_LIB_LOGLEVEL)
+
+        def job_listener(event):
+            if event.exception:
+                self._xlog.error("🛑 Error in scheduled job: " + str(event.exception))
+
+        self._scheduler = BackgroundScheduler(
+            job_defaults={
+                "coalesce": True
+            }
+        )
+        self._scheduler.add_listener(job_listener, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
+
+        # EVERY MINUTE
+        self._scheduler.add_job(self.do_every_minute_tasks, 'interval', seconds=60, kwargs={
+            "input_stream": self._input_stream})
+
+        # EVERY NIGHT, at the time of `night_tasks` in the config (3:00 by default). All the night tasks are in one job.
+        self._scheduler.add_job(
+            self.do_at_night_tasks, 'cron',
+            hour=int(self._xconfig.get("night_tasks.hour", 3)),
+            minute=int(self._xconfig.get("night_tasks.minute", 0)))
+
+        # EVERY HOUR: the emoji stats, so a power loss does not take the whole day with it.
+        self._scheduler.add_job(EmojiStats.flush, 'interval', hours=1)
+
+        self._schedule_jobs()
+        self._scheduler.start()
+
+    def _schedule_jobs(self):
+        """ Hook: the jobs that only the application has, added to `self._scheduler` before it starts. """
+
+    def _initialize_reactions(self, input_stream: "InputStream" = None):
+        """
+        Initialisation of the Reactions class, that manages the reactions to the Chatbot answers and tool calls.
+        The application adds its own params (callbacks) in `_reactions_params()`.
+        """
+        from pitxu.lib.interaction.reactions import Reactions
+
+        self._xlog.info("Initialising Reactions class")
+
+        params: Dictionary = Dictionary({
+            "interaction": self._interaction,
+            "client_callbacks": self._chatbot_client_callbacks,
+            "close_nicely_callback": self.close_nicely,
+            "input_stream": input_stream,
+            "language": self._xparams.get("language"),
+            "state": self._state,
+            **self._reactions_params(),
+        })
+        self._reactions = Reactions(config=self._xconfig, params=params)
+
+    def _reactions_params(self) -> dict:
+        """ Hook: the params that only the application gives to the Reactions. """
+        return {}
+
+    async def _wait_until_exit(self):
+        """
+        Holds the application until a signal asks to close it (in test mode it does not wait), and then leaves the displays
+        in their final state.
+        """
+        # Wait indefinitely until a signal is received (like SIGTERM for graceful shutdown)
+        # Here it was a signal.pause() before, but it fails to hold the application when the APscheduler triggers and
+        #   executes any System.* function that uses a subprocess.run(). Feels like the subprocess.run() sends any SIGINT or SIGTERM or any other
+        #   and the signal.pause() gets it and releases the pause, and the app finishes.
+        # I've tried to catch all possible signals and no avail. I surrended to end up using a while-loop, but I really don't like it.
+        if self._xparams.get("execution_mode") in ["test"]:
+            self._xlog.info("Running in TEST mode, skipping infinite wait and allowing the test to execute.")
+            return
+
+        try:
+            self._run_loop_active = True
+            while not self._exit_requested:
+                await asyncio.sleep(0.5)
+            # A signal asked to close: it is done here and not inside the signal handler.
+            self._xlog.info("🏁 Closing was requested by a signal.")
+            self.close_nicely()
+        except (KeyboardInterrupt, SystemExit):
+            self._xlog.info("Pressed Control + C or received termination signal, exiting the run loop.")
+
+        # Now that the pause has resumed, means that we are meant to close.
+        # Make sure we leave the state properly
+        self._xlog.debug("🏁 Exit signal detected.")
+        self._interaction.set_idle_mode_off()
+        self._interaction.wait_for_foreground_display_queue_to_empty()
+        self._interaction.wait_for_busy_foreground_display_to_idle()
 
     def _before_closing_resources(self):
         """ What an application does first when it closes, right after the scheduler stops (the conversation summary). Nothing by default. """

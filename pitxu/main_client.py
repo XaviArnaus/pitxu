@@ -17,9 +17,6 @@ import sounddevice
 import time
 from datetime import datetime
 import asyncio
-import logging
-from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 
 class MainClient(BaseMain):
     """
@@ -53,8 +50,6 @@ class MainClient(BaseMain):
 
     TRIGGER_BUTTON: str = "side"
 
-    SCHEDULER_LIB_LOGLEVEL = logging.WARNING
-    TZLOCAL_LIB_LOGLEVEL = logging.INFO
 
 
     
@@ -67,7 +62,7 @@ class MainClient(BaseMain):
         self._maintenance.clean_previous_generated_audios()
 
         # Initialise the Interaction manager, with Process pool, shared memory, displays, painter and TTS.
-        self._initialize_interactions()
+        self._initialize_core()
         # This is the only one that initializes BEFORE showing the phase. We need interaction() to be ready!
         self._interaction.show_init_phases(1, text="💬 Interactions")
 
@@ -481,26 +476,8 @@ class MainClient(BaseMain):
                 self._interaction.show_init_phases(11, text="✅ Ready")
                 self._xlog.info("✅ All initialisations done, entering idle state, waiting for interactions...")
 
-                # Wait indefinitely until a signal is received (like SIGTERM for graceful shutdown)
-                # Here it was a signal.pause() before, but it fails to hold the application when the APscheduler triggers and
-                #   executes any System.* function that uses a subprocess.run(). Feels like the subprocess.run() sends any SIGINT or SIGTERM or any other
-                #   and the signal.pause() gets it and releases the pause, and the app finishes.
-                # I've tried to catch all possible signals and no avail. I surrended to end up using a while-loop, but I really don't like it.
-                try:
-                    # From here a signal does not close inside its handler: it asks, and this loop leaves (BaseMain._handle_signal).
-                    #   It also leaves if something already closed the application (the exit words).
-                    self._run_loop_active = True
-                    while not self._exit_requested and self._is_pitxu_active:
-                        await asyncio.sleep(1)
-                except (KeyboardInterrupt, SystemExit) as e:
-                    self._xlog.info("Pressed Control + C from MainClient.run() or received termination signal, exiting MainClient run loop.")
-
-                # Now that the pause has resumed, means that we are meant to close.
-                # Make sure we leave the state properly
-                self._xlog.debug("🏁 Exit signal detected.")
-                self._interaction.set_idle_mode_off()
-                self._interaction.wait_for_foreground_display_queue_to_empty()
-                self._interaction.wait_for_busy_foreground_display_to_idle()
+                # Wait until a signal asks to close.
+                await self._wait_until_exit()
 
                 # --------- End of the callback approach ---------
 
@@ -527,10 +504,6 @@ class MainClient(BaseMain):
 
         # The Reminders functionality
         self._reminders = Reminders(config=self._xconfig, params=self._xparams)
-
-        # Dependencies lib's log level
-        self.SCHEDULER_LIB_LOGLEVEL = self._xconfig.get("libs_logger.apscheduler.loglevel", self.SCHEDULER_LIB_LOGLEVEL)
-        self.TZLOCAL_LIB_LOGLEVEL = self._xconfig.get("libs_logger.tzlocal.loglevel", self.TZLOCAL_LIB_LOGLEVEL)
 
         # Interaction with the Pitxu server
         self._client = Client(config=self._xconfig, params=self._xparams)
@@ -578,73 +551,6 @@ class MainClient(BaseMain):
             self._xlog.error("No buttons initialized. The trigger button will not be available. Closing.")
             self.close_nicely(avoid_final_exit=False)
 
-    
-    def _initialize_interactions(self):
-        """
-        Initialisation of the Interaction class, that manages output (TTS and displays)
-        """
-
-        self._xlog.info("Initialising Interaction class")
-        self._interaction = Interaction(config=self._xconfig, params=self._xparams)
-
-        # We start with the microphone muted.
-        # At this point we don't have the Input Stream yet, just making sure that we start muted.
-        self._interaction.mute_microphone()
-    
-    def _initialize_reactions(self, input_stream: sounddevice.RawInputStream = None):
-        """
-        Initialisation of the Reactions class, that manages the reactions to the Chatbot answers and tool calls.
-        """
-
-        self._xlog.info("Initialising Reactions class")
-
-        params: Dictionary = Dictionary({
-            "interaction": self._interaction,
-            "client_callbacks": self._chatbot_client_callbacks,
-            "close_nicely_callback": self.close_nicely,
-            "input_stream": input_stream,
-            "state": self._state,
-        })
-        self._reactions = Reactions(config=self._xconfig, params=params)
-    
-    def _initialize_schedulers(self):
-        """
-        Initialisation of the schedulers for the tasks that need to be executed by time, like the reminders.
-        """
-
-        def job_listener(event):
-            if event.exception:
-                self._xlog.error("🛑 Error in scheduled job: " + str(event.exception))
-            # We already show some minimal logging for each job executed. This is not really needed beyond debug.
-            # else:
-            #     self._log_debug("✅ Scheduled job executed successfully: " + str(event.job_id))
-
-        self._xlog.info("Initialising Schedulers")
-        self._scheduler = BackgroundScheduler(
-            job_defaults={
-                "coalesce": True
-            }
-        )
-        self._scheduler.add_listener(job_listener, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
-
-        self._log_debug(f"Setting 'apscheduler' library log level to {self.SCHEDULER_LIB_LOGLEVEL}")
-        logging.getLogger("apscheduler").setLevel(self.SCHEDULER_LIB_LOGLEVEL)
-        self._log_debug(f"Setting 'tzlocal' library log level to {self.TZLOCAL_LIB_LOGLEVEL}")
-        logging.getLogger("tzlocal").setLevel(self.TZLOCAL_LIB_LOGLEVEL)
-
-        # EVERY MINUTE
-        self._scheduler.add_job(self.do_every_minute_tasks, 'interval', seconds=60, args=[None])
-
-        # EVERY SECOND
-        # At the moment, we don't need to run tasks every second.
-        # self._scheduler.add_job(self.do_every_second_tasks, 'interval', seconds=1)
-
-        # EVERY NIGHT AT 3 AM
-        self._scheduler.add_job(self.do_at_night_tasks, 'cron', hour=3, minute=0)
-
-        # EVERY HOUR: the emoji stats, so a power loss does not take the whole day with it.
-        self._scheduler.add_job(EmojiStats.flush, 'interval', hours=1)
-        self._scheduler.start()
     
     def check_connectivity(self):
         """

@@ -37,7 +37,8 @@ class StructureTests(unittest.TestCase):
 
     # What the parent owns: the applications only add to it (the hooks), they do not have their own copy.
     OWNED = {"__init__", "_handle_signal", "_safe_step", "_finish_processes_and_queues", "close_nicely", "persist_state",
-             "_load_language_statics", "_normalize_for_matching", "_text_has_exit_intention", "_initialize_buttons", "_instantiate_input_stream",
+             "_load_language_statics", "_normalize_for_matching", "_text_has_exit_intention", "_initialize_buttons", "_instantiate_input_stream", "_initialize_core",
+             "_initialize_schedulers", "_initialize_reactions", "_wait_until_exit",
              "_common_closing_steps"}
 
     def test_main_and_the_client_are_children_of_it(self):
@@ -56,9 +57,7 @@ class StructureTests(unittest.TestCase):
 
     def test_the_run_loop_of_the_client_closes_outside_the_signal_handler(self):
         source = read_file(os.path.join(REPO, CLIENT))
-        self.assertIn("self._run_loop_active = True", source)
-        self.assertIn("while not self._exit_requested and self._is_pitxu_active:", source)
-        self.assertNotIn("while True:", source[source.index("self._run_loop_active = True"):][:600])
+        self.assertIn("await self._wait_until_exit()", source)
 
     def test_the_parent_stays_light(self):
         # What is heavy or needs the hardware is imported where it is used: the Client runs in a very small device.
@@ -103,6 +102,120 @@ class InputStreamTests(unittest.TestCase):
         made = []
         self.holder("test", made)._instantiate_input_stream({}, None)
         self.assertEqual(made, [("mocked",)])
+
+
+class CoreInitTests(unittest.TestCase):
+    """ The core, the reactions and the wait for the end that every application shares. """
+
+    NAMES = ["_initialize_core", "_flags_to_control", "_after_core_initialized", "_initialize_reactions", "_reactions_params",
+             "_wait_until_exit"]
+
+    def holder(self, **namespace):
+        holder = methods_of(BASE, self.NAMES, {"Dictionary": Dictionary, "asyncio": FakeAsyncioSleep, **namespace})()
+        holder._xconfig, holder._xparams = None, Dictionary({"language": "en", "app_version": "1", "execution_mode": "public"})
+        holder._xlog = types.SimpleNamespace(info=lambda m: None, debug=lambda m: None)
+        return holder
+
+    def stand_ins(self, calls):
+        """ The classes that the core creates are imported when it runs: stand-ins for them. """
+        def maker(name):
+            class Made:
+                def __init__(self, config=None, params=None):
+                    calls.append((name, params))
+                def initialize_new_shared_memory_flags(self): calls.append(("flags",))
+                def initialize_new_shared_memory_values(self): calls.append(("values",))
+                def mute_microphone(self): calls.append(("mute",))
+            return Made
+        modules = {
+            "pitxu.lib.core.shared_memory_manager": types.SimpleNamespace(SharedMemoryManager=maker("memory")),
+            "pitxu.lib.core.shared_memory_monitor": types.SimpleNamespace(SharedMemoryMonitor=maker("monitor")),
+            "pitxu.lib.core.xprocess_pool": types.SimpleNamespace(XprocessPool=maker("pool")),
+            "pitxu.lib.interaction.interaction": types.SimpleNamespace(Interaction=maker("interaction")),
+            "pitxu.lib.interaction.reactions": types.SimpleNamespace(Reactions=maker("reactions")),
+        }
+        saved = {name: sys.modules.get(name) for name in modules}
+        sys.modules.update(modules)
+        self.addCleanup(lambda: [sys.modules.pop(n) if m is None else sys.modules.__setitem__(n, m) for n, m in saved.items()])
+
+    def test_the_core_is_created_in_order_and_ends_with_the_microphone_muted(self):
+        calls = []
+        self.stand_ins(calls)
+        holder = self.holder()
+        holder._after_core_initialized = lambda: calls.append(("hook",))
+        holder._initialize_core()
+        self.assertEqual([c[0] for c in calls], ["memory", "flags", "values", "pool", "interaction", "monitor", "hook", "mute"])
+        pool_params = [c[1] for c in calls if c[0] == "pool"][0]
+        self.assertEqual(pool_params.get("language"), "en")
+        self.assertIs(holder._interaction.__class__.__name__, "Made")
+
+    def test_the_common_flags_are_the_idle_ones_and_the_voice_detection_in_this_order(self):
+        flags = self.holder()._flags_to_control()
+        self.assertEqual([flag[0] for flag in flags], ["idle mode ON", "idle mode OFF", "vad detected ON"])
+        # The "out of idle" one depends on the first time the flag is seen.
+        self.assertEqual([flag[4] for flag in flags], [False, True, False])
+
+    def test_main_puts_its_flag_in_front_of_the_common_ones(self):
+        self.assertIn("_flags_to_control", defined_in_class("pitxu/main.py", "Main"))
+        self.assertIn("_after_core_initialized", defined_in_class("pitxu/main.py", "Main"))
+
+    def test_the_reactions_get_the_common_params_and_what_the_application_adds(self):
+        calls = []
+        self.stand_ins(calls)
+        holder = self.holder()
+        holder._interaction, holder._state, holder._chatbot_client_callbacks = "interaction", "state", {"tool": 1}
+        holder.close_nicely = lambda: None
+        holder._reactions_params = lambda: {"remember_conversation_callback": "remember"}
+        holder._initialize_reactions(input_stream="stream")
+        params = [c[1] for c in calls if c[0] == "reactions"][0]
+        for key, value in {"interaction": "interaction", "state": "state", "input_stream": "stream", "language": "en",
+                           "remember_conversation_callback": "remember"}.items():
+            self.assertEqual(params.get(key), value, key)
+        self.assertEqual(params.get("client_callbacks"), {"tool": 1})
+
+    def test_the_wait_does_not_hold_the_test_mode(self):
+        holder = self.holder()
+        holder._xparams = Dictionary({"execution_mode": "test"})
+        FakeAsyncioSleep.run(holder._wait_until_exit())
+
+    def test_the_wait_closes_when_a_signal_asked_and_leaves_the_displays_in_their_final_state(self):
+        calls = []
+        holder = self.holder()
+        holder._exit_requested, holder._run_loop_active = True, False
+        holder.close_nicely = lambda: calls.append("close")
+        holder._interaction = types.SimpleNamespace(
+            set_idle_mode_off=lambda: calls.append("idle off"),
+            wait_for_foreground_display_queue_to_empty=lambda: calls.append("queue"),
+            wait_for_busy_foreground_display_to_idle=lambda: calls.append("idle"))
+        FakeAsyncioSleep.run(holder._wait_until_exit())
+        self.assertTrue(holder._run_loop_active)
+        self.assertEqual(calls, ["close", "idle off", "queue", "idle"])
+
+    def test_it_also_leaves_when_the_closing_exits_the_process(self):
+        calls = []
+        holder = self.holder()
+        holder._exit_requested = True
+
+        def closing(): raise SystemExit(0)
+        holder.close_nicely = closing
+        holder._interaction = types.SimpleNamespace(
+            set_idle_mode_off=lambda: calls.append("idle off"), wait_for_foreground_display_queue_to_empty=lambda: None,
+            wait_for_busy_foreground_display_to_idle=lambda: None)
+        FakeAsyncioSleep.run(holder._wait_until_exit())
+        self.assertEqual(calls, ["idle off"])
+
+
+class FakeAsyncioSleep:
+    @staticmethod
+    async def sleep(seconds): pass
+
+    @staticmethod
+    def run(coroutine):
+        import asyncio
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(coroutine)
+        finally:
+            loop.close()
 
 
 class FakeAsyncio:

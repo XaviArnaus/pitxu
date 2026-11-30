@@ -1,6 +1,7 @@
 """The night: one job for everything, at the configured time, with the memory consolidation inside."""
 import datetime as datetime_module
 import tempfile
+import types
 import logging
 import os
 import sys
@@ -32,21 +33,49 @@ def _named(name):
 class SchedulerTests(unittest.TestCase):
 
     def _jobs(self, **overrides):
-        Holder = methods_of("pitxu/main.py", ["_initialize_schedulers"], {
-            "BackgroundScheduler": FakeScheduler, "EVENT_JOB_EXECUTED": 1, "EVENT_JOB_ERROR": 2, "logging": logging,
-            "datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta, "EmojiStats": FakeEmojiStats})
-        holder = Holder()
-        holder._xconfig = cfg(tempfile.mkdtemp(), **overrides)
-        holder._xparams = Dictionary({"execution_mode": "local_status"})
-        holder._xlog = Log()
-        holder._log_debug = lambda message: None
-        holder.SCHEDULER_LIB_LOGLEVEL = holder.TZLOCAL_LIB_LOGLEVEL = logging.WARNING
-        holder._input_stream = None
-        for name in ("do_every_minute_tasks", "do_every_second_tasks", "do_at_night_tasks", "request_memory_consolidation",
-                     "request_memory_consolidation_if_overdue"):
-            setattr(holder, name, _named(name))
+        # The schedulers are set up by the parent class (what every application schedules) and Main adds its own jobs.
+        fakes = {
+            "apscheduler": types.ModuleType("apscheduler"),
+            "apscheduler.schedulers": types.ModuleType("apscheduler.schedulers"),
+            "apscheduler.schedulers.background": types.SimpleNamespace(BackgroundScheduler=FakeScheduler),
+            "apscheduler.events": types.SimpleNamespace(EVENT_JOB_EXECUTED=1, EVENT_JOB_ERROR=2),
+        }
+        saved = {name: sys.modules.get(name) for name in fakes}
+        sys.modules.update(fakes)
+        try:
+            namespace = {"logging": logging, "datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta,
+                         "EmojiStats": FakeEmojiStats}
+            holder = methods_of("pitxu/lib/core/base_main.py", ["_initialize_schedulers"], namespace)()
+            main_jobs = methods_of("pitxu/main.py", ["_schedule_jobs"], namespace)()
+            holder._schedule_jobs = types.MethodType(main_jobs.__class__._schedule_jobs, holder)
+            holder._xconfig = cfg(tempfile.mkdtemp(), **overrides)
+            holder._xparams = Dictionary({"execution_mode": "local_status"})
+            holder._xlog = Log()
+            holder._log_debug = lambda message: None
+            holder.SCHEDULER_LIB_LOGLEVEL = holder.TZLOCAL_LIB_LOGLEVEL = logging.WARNING
+            holder._input_stream = None
+            for name in ("do_every_minute_tasks", "do_every_second_tasks", "do_at_night_tasks", "request_memory_consolidation",
+                         "request_memory_consolidation_if_overdue"):
+                setattr(holder, name, _named(name))
+            holder._initialize_schedulers()
+            return holder._scheduler.jobs
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+
+    def test_every_application_gets_the_common_jobs_and_main_adds_its_own(self):
+        names = [job["name"] for job in self._jobs()]
+        self.assertEqual(names[:3], ["do_every_minute_tasks", "do_at_night_tasks", "flush"])
+        self.assertIn("do_every_second_tasks", names)
+
+    def test_nothing_is_scheduled_in_test_mode(self):
+        holder = methods_of("pitxu/lib/core/base_main.py", ["_initialize_schedulers"], {})()
+        holder._xparams, holder._xlog, holder._scheduler = Dictionary({"execution_mode": "test"}), Log(), None
         holder._initialize_schedulers()
-        return holder._scheduler.jobs
+        self.assertIsNone(holder._scheduler)
 
     def test_there_is_a_single_night_job_at_the_default_time(self):
         jobs = self._jobs()

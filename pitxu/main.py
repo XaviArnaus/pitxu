@@ -7,9 +7,6 @@ from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.utils.text import Text
 from pitxu.lib.utils.latency_timeline import LatencyTimeline
 from pitxu.lib.utils.emoji_stats import EmojiStats
-from pitxu.lib.core.shared_memory_manager import SharedMemoryManager
-from pitxu.lib.core.shared_memory_monitor import SharedMemoryMonitor
-from pitxu.lib.core.xprocess_pool import XprocessPool
 from pitxu.lib.utils.reminders import Reminders
 from pitxu.lib.utils.lists import Lists
 from pitxu.lib.utils.fan_control import FanControl
@@ -35,8 +32,6 @@ import time
 import logging
 import asyncio
 from datetime import datetime, timedelta
-from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 
 class Main(BaseMain):
 
@@ -65,7 +60,6 @@ class Main(BaseMain):
     _chatbot_client_callbacks: dict[str, callable] = None
 
     _reactions: Reactions = None
-    _shared_memory_monitor: SharedMemoryMonitor = None
     _device_monitor: DeviceMonitor = None
 
     _support: Support = None
@@ -94,8 +88,6 @@ class Main(BaseMain):
 
     WAKE_UP_BUTTON_NAME: str = "WAKE_UP"
 
-    SCHEDULER_LIB_LOGLEVEL = logging.WARNING
-    TZLOCAL_LIB_LOGLEVEL = logging.INFO
 
 
     
@@ -202,30 +194,8 @@ class Main(BaseMain):
             #   It has been moved to main_execution_on_vad_detected_finished() method,
             #   that is called by the VAD callback when the user finishes speaking.
 
-            # Wait indefinitely until a signal is received (like SIGTERM for graceful shutdown)
-            # Here it was a signal.pause() before, but it fails to hold the application when the APscheduler triggers and
-            #   executes any System.* function that uses a subprocess.run(). Feels like the subprocess.run() sends any SIGINT or SIGTERM or any other
-            #   and the signal.pause() gets it and releases the pause, and the app finishes.
-            # I've tried to catch all possible signals and no avail. I surrended to end up using a while-loop, but I really don't like it.
-            if self._xparams.get("execution_mode") not in ["test"]:
-                try:
-                    self._run_loop_active = True
-                    while not self._exit_requested:
-                        await asyncio.sleep(0.5)
-                    # A signal asked to close: it is done here and not inside the signal handler.
-                    self._xlog.info("🏁 Closing was requested by a signal.")
-                    self.close_nicely()
-                except (KeyboardInterrupt, SystemExit) as e:
-                    self._xlog.info("Pressed Control + C from Main.run() or received termination signal, exiting Main run loop.")
-            
-                # Now that the pause has resumed, means that we are meant to close.
-                # Make sure we leave the state properly
-                self._xlog.debug("🏁 Exit signal detected.")
-                self._interaction.set_idle_mode_off()
-                self._interaction.wait_for_foreground_display_queue_to_empty()
-                self._interaction.wait_for_busy_foreground_display_to_idle()
-            else:
-                self._xlog.info("Running in TEST mode, skipping infinite wait and allowing the test to execute.")
+            # Wait until a signal asks to close, or until the test ends.
+            await self._wait_until_exit()
 
         except KeyboardInterrupt:
             self._xlog.info("Pressed Control + C from main")
@@ -1482,125 +1452,40 @@ class Main(BaseMain):
         
         return True
     
-    def _initialize_schedulers(self):
-        """
-        Initialisation of the schedulers for the tasks that need to be executed by time, like the reminders.
-        """
+    def _flags_to_control(self) -> list:
+        """ What Main reacts to besides the common flags. The wake up button goes first (see BaseMain._flags_to_control). """
+        return [
+            # Callback for when the wake up button is pressed (released, actually).
+            # It goes first because it is the cause of the idle OFF, so it has to be shown before.
+            ("wake up button pressed", SHARED_WAKE_UP_BUTTON_PRESSED, True, self._on_wake_up_button_pressed_flag, False),
+        ] + super()._flags_to_control()
 
-        if self._xparams.get("execution_mode") not in ["test"]:
-        
-            self._xlog.info("Initialising Schedulers")
-
-            self._log_debug(f"Setting 'apscheduler' library log level to {self.SCHEDULER_LIB_LOGLEVEL}")
-            logging.getLogger("apscheduler").setLevel(self.SCHEDULER_LIB_LOGLEVEL)
-            self._log_debug(f"Setting 'tzlocal' library log level to {self.TZLOCAL_LIB_LOGLEVEL}")
-            logging.getLogger("tzlocal").setLevel(self.TZLOCAL_LIB_LOGLEVEL)
-
-            def job_listener(event):
-                if event.exception:
-                    self._xlog.error("🛑 Error in scheduled job: " + str(event.exception))
-
-            self._scheduler = BackgroundScheduler(
-                job_defaults={
-                    "coalesce": True
-                }
-            )
-            self._scheduler.add_listener(job_listener, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
-
-            # EVERY MINUTE
-            self._scheduler.add_job(self.do_every_minute_tasks, 'interval', seconds=60, kwargs={
-                "input_stream": self._input_stream})
-
-            # EVERY SECOND
-            self._scheduler.add_job(self.do_every_second_tasks, 'interval', seconds=1)
-
-            # EVERY NIGHT, at the time of `night_tasks` in the config (3:00 by default). All the night tasks are in one job.
-            self._scheduler.add_job(
-                self.do_at_night_tasks, 'cron',
-                hour=int(self._xconfig.get("night_tasks.hour", 3)),
-                minute=int(self._xconfig.get("night_tasks.minute", 0)))
-
-            # The Raspberry may be off at night: some minutes after the start, check if the consolidation is overdue.
-            if self._xconfig.get("memory.consolidation.enabled", True):
-                if self._xconfig.get("memory.consolidation.startup_catchup", True):
-                    self._scheduler.add_job(
-                        self.request_memory_consolidation_if_overdue, 'date',
-                        run_date=datetime.now() + timedelta(seconds=float(self._xconfig.get("memory.consolidation.startup_delay_seconds", 300))))
-            else:
-                self._xlog.info("The memory consolidation is disabled by config.")
-
-            # EVERY HOUR: the emoji stats, so a power loss does not take the whole day with it.
-            self._scheduler.add_job(EmojiStats.flush, 'interval', hours=1)
-            self._scheduler.start()
-        
-        else:
-            self._xlog.info("Execution mode is 'test', skipping schedulers initialization.")
-    
-    def _initialize_core(self):
-        """
-        Initialisation of the Core classes, that manages all base functionalities.
-        This mostly for Shared Memory, Xprocess Pool and Interactions.
-        """
-
-        # Start the Shared Memory Manager, that manages the shared memory between processes and threads.
-        # It may be promoted to a class attribute, if we need the same instance in other parts of the app.
-        # At the moment it can instantiate separately and load existing flags.
-        shared_memory_manager = SharedMemoryManager(config=self._xconfig, params=Dictionary({
-            "language": self._xparams.get("language"),
-        }))
-        shared_memory_manager.initialize_new_shared_memory_flags()
-        shared_memory_manager.initialize_new_shared_memory_values()
-
-        # Start the Xprocess Pool, that manages the processes and queues for the different components of the app.
-        # Needs the Shared Memory Manager to be passed.
-        process_pool = XprocessPool(config=self._xconfig, params=Dictionary({
-            "language": self._xparams.get("language"),
-            "shared_memory_manager": shared_memory_manager,
-        }))
-
-        self._interaction = Interaction(config=self._xconfig, params=Dictionary({
-            "app_version": self._xparams.get("app_version"),
-            "execution_mode": self._xparams.get("execution_mode"),
-            "language": self._xparams.get("language"),
-            "process_pool": process_pool,
-        }))
-
-        # And now let's start monitoring the shared flags changes at app level.
-        # Remember that by now there's another almost exact functionality at Painter level,
-        #   that we want to merge eventually in one.
-        from definitions import SHARED_SPEAKER_BUSY, SHARED_NETWORK_BUSY, SHARED_VAD_DETECTED, \
-                                SHARED_MICROPHONE_MUTED, SHARED_CHATBOT_BUSY, SHARED_CHATBOT_ANSWER_IS_ERROR, SHARED_MATRIX_BUSY, SHARED_DSI_LCD_BUSY,\
-                                SHARED_DSI_LCD_IDLE_MODE, SHARED_SUPPORT_BUSY, SHARED_STT_BUSY, SHARED_TRANSCRIBER_BUSY
-
-        self._shared_memory_monitor = SharedMemoryMonitor(config=self._xconfig, params=Dictionary({
-            "shared_memory": shared_memory_manager,
-            "shared_memory_list_to_control": [
-                # Transcriber and chatbot busy states are not listed here: the status buttons show them.
-                # ⚠️ The order matters: when several flags change within the same monitor iteration, the callbacks run in this order.
-                # Callback for when the wake up button is pressed (released, actually).
-                # It goes first because it is the cause of the idle OFF, so it has to be shown before.
-                ("wake up button pressed", SHARED_WAKE_UP_BUTTON_PRESSED, True, self._on_wake_up_button_pressed_flag, False),
-                # Callback for when the app goes idle
-                ("idle mode ON", SHARED_DSI_LCD_IDLE_MODE, True , lambda: self._interaction.add_new_status_line("💤 Idle mode"), False),
-                # Callback for when the app goes out of idle
-                # Dependant: the monitor considers that a flag already at the activation value "just changed" the first
-                #   time it sees it, so without this the app would announce "out of idle" at boot, without ever being in idle.
-                ("idle mode OFF", SHARED_DSI_LCD_IDLE_MODE, False, lambda: self._interaction.add_new_status_line("💤 Out of idle mode"), True),
-                # The first time the user speaks, the startup screen ("Ready") leaves the status area.
-                # It does nothing if a status line already replaced it, or after the first time.
-                ("vad detected ON", SHARED_VAD_DETECTED, True, lambda: self._interaction.clear_status_startup_screen(), False)
-            ]
-        }))
-
+    def _after_core_initialized(self):
         # Load the wake up button support in case that is wanted by the configuration.
         # It will be used to wake up the app from idle mode, and to cut the speech while it is being said.
         if self._interaction.is_wake_up_button_wanted() or self._interaction.is_speech_interrupt_by_button_wanted():
             self.initialize_wake_up_button()
 
-        # We start with the microphone muted.
-        # At this point we don't have the Input Stream yet, just making sure that we start muted.
-        self._interaction.mute_microphone()
-    
+    def _schedule_jobs(self):
+        """ The jobs that only Main has (see BaseMain._initialize_schedulers). """
+        # EVERY SECOND
+        self._scheduler.add_job(self.do_every_second_tasks, 'interval', seconds=1)
+
+        # The Raspberry may be off at night: some minutes after the start, check if the consolidation is overdue.
+        if self._xconfig.get("memory.consolidation.enabled", True):
+            if self._xconfig.get("memory.consolidation.startup_catchup", True):
+                self._scheduler.add_job(
+                    self.request_memory_consolidation_if_overdue, 'date',
+                    run_date=datetime.now() + timedelta(seconds=float(self._xconfig.get("memory.consolidation.startup_delay_seconds", 300))))
+        else:
+            self._xlog.info("The memory consolidation is disabled by config.")
+
+    def _reactions_params(self) -> dict:
+        return {
+            "end_of_conversation_callback": self.on_end_of_conversation_requested,
+            "remember_conversation_callback": self.on_remember_conversation_requested,
+        }
+
     def _on_wake_up_button_pressed_flag(self):
         """
         The monitor saw the wake up button flag going up: it shows it, and consumes the flag.
@@ -1689,25 +1574,6 @@ class Main(BaseMain):
                 self._buttons.start_listening()
             else:
                 self._xlog.warning("No buttons defined, cannot initialize the buttons.")
-    
-    def _initialize_reactions(self, input_stream: InputStream = None):
-        """
-        Initialisation of the Reactions class, that manages the reactions to the Chatbot answers and tool calls.
-        """
-
-        self._xlog.info("Initialising Reactions class")
-
-        params: Dictionary = Dictionary({
-            "interaction": self._interaction,
-            "client_callbacks": self._chatbot_client_callbacks,
-            "close_nicely_callback": self.close_nicely,
-            "end_of_conversation_callback": self.on_end_of_conversation_requested,
-            "remember_conversation_callback": self.on_remember_conversation_requested,
-            "input_stream": input_stream,
-            "language": self._xparams.get("language"),
-            "state": self._state,
-        })
-        self._reactions = Reactions(config=self._xconfig, params=params)
     
     def _initialize_server(self):
         """
