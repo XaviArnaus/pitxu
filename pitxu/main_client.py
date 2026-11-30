@@ -1,11 +1,8 @@
-from pyxavi import Config, Dictionary, Stopwatch, full_stack
-from pitxu.lib.utils.app_state import AppState
+from pyxavi import Dictionary, full_stack
 
-from pitxu.lib.abstract.pyxavi import PyXavi
+from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.utils.text import Text
 from pitxu.lib.utils.emoji_stats import EmojiStats
-from pitxu.lib.hardware import SystemReader
-from pitxu.lib.utils.maintenance import Maintenance
 from pitxu.lib.utils.reminders import Reminders
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
 from pitxu.lib.interaction.interaction import Interaction
@@ -13,12 +10,9 @@ from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.speech_to_text.speech_to_text import SpeechToText, SpeechToTextException
 from pitxu.lib.chatbot.generic_chatbot import GenericChatbot
 from pitxu.lib.objects import ChatbotResponse
-from pitxu.lib.gpio.buttons import Buttons
 from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.microservice.client import Client
 
-import signal
-import sys
 import sounddevice
 import time
 from datetime import datetime
@@ -27,16 +21,18 @@ import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 
-class MainClient(PyXavi):
+class MainClient(BaseMain):
+    """
+    The Client: the extension of Pitxu that runs in another device (a small one). It records what the user says and
+    asks the Pitxu server (the Main) for the transcription, the answer and the voice.
+    The life cycle (state, signals, closing, language statics, buttons) is the one of BaseMain.
+    """
 
-    _state: AppState = None
-    
     _last_processed_minute: int = -1
     _last_processed_second: int = -1
     _last_processed_interaction_percentage: int = -1
     _last_interaction_datetime: datetime = None
     _seconds_to_hold_interaction_answer: int = 15
-    _idle_minutes_to_show_status: int = 2
     _last_connectivity_check_within_interaction: datetime = None
     _seconds_before_check_within_interaction: int = 5
 
@@ -44,54 +40,23 @@ class MainClient(PyXavi):
     _chatbot_session_manager: ChatbotSessionManager = None
     _dictate: SpeechToText = None
     _raw_input_stream: sounddevice.RawInputStream = None
-    _buttons: Buttons = None
 
-    _is_pitxu_active: bool = True
     _execution_mode: str = "client"
 
     _chatbot_client_callbacks: dict[str, callable] = None
 
-    _interaction: Interaction = None
     _reactions: Reactions = None
 
-    _scheduler: BackgroundScheduler = None
-    _maintenance: Maintenance = None
     _reminders: Reminders = None
 
     _client: Client = None
-
-    _stopwatch: Stopwatch = None
-    _supported_languages: list = []
-    _greeting_sentence: str = None
-    _goodbye_sentence: str = None
-    _trigger_answers: list[str] = []
-    _exit_words: list = []
-    _trigger_words: list = []
-    _tokens_counter: int = 0
-
-    ENGLISH: str = "en"
-    CATALAN: str = "ca"
-    GERMAN: str = "de"
-    SPANISH: str = "es"
 
     TRIGGER_BUTTON: str = "side"
 
     SCHEDULER_LIB_LOGLEVEL = logging.WARNING
     TZLOCAL_LIB_LOGLEVEL = logging.INFO
 
-    VERBOSE_DEBUG: bool = True
 
-    def __init__(self, config: Config = None, params: Dictionary = None):
-
-        super(MainClient, self).init_pyxavi(config=config, params=params)
-
-        # Handle SIGTERM for graceful shutdown
-        signal.signal(signal.SIGTERM, self._handle_signal)
-        signal.signal(signal.SIGINT, self._handle_signal)
-
-        # Prepare the instance.
-        # The big part of the initializations are done in run() as part of "the run"
-        self._instantiate()   
     
     async def run(self):
 
@@ -117,7 +82,7 @@ class MainClient(PyXavi):
 
         # Initialise the Buttons module
         self._interaction.show_init_phases(4, text="🔘 Buttons")
-        self._initialize_buttons()
+        self._initialize_trigger_button()
 
         try:
             # Read from microphone.
@@ -522,7 +487,10 @@ class MainClient(PyXavi):
                 #   and the signal.pause() gets it and releases the pause, and the app finishes.
                 # I've tried to catch all possible signals and no avail. I surrended to end up using a while-loop, but I really don't like it.
                 try:
-                    while True:
+                    # From here a signal does not close inside its handler: it asks, and this loop leaves (BaseMain._handle_signal).
+                    #   It also leaves if something already closed the application (the exit words).
+                    self._run_loop_active = True
+                    while not self._exit_requested and self._is_pitxu_active:
                         await asyncio.sleep(1)
                 except (KeyboardInterrupt, SystemExit) as e:
                     self._xlog.info("Pressed Control + C from MainClient.run() or received termination signal, exiting MainClient run loop.")
@@ -547,66 +515,27 @@ class MainClient(PyXavi):
 
     # ------------- End of the main method run() -------------
 
-    def _text_has_exit_intention(self, text):
-        return text in self._exit_words
     
     # ------------ Initializations and closings -------------
 
     def _instantiate(self):
         """
-        The initialization of the MainClient itself, what you would include in __init__()
+        The initialization of the MainClient itself, what you would include in __init__().
+        The state, the language, the maintenance and the stopwatch are the common ones (BaseMain).
         """
-        # Initialize State
-        self._state = AppState(config=self._xconfig, params=self._xparams)
-
-        # Initial Language. 1st from the state, then from the config, and last default to Catalan.
-        language = self._state.get("language", self._xconfig.get("app.default_language", self.CATALAN))
-        self._xparams.set("language", language)
-
-        # Initialize Maintenance utility
-        self._maintenance = Maintenance(config=self._xconfig, params=self._xparams)
-
-        # Supported Languages
-        self._supported_languages = self._xconfig.get("app.supported_languages")
-
-        # Check and complain if the initial language is not supported
-        if self._xparams.get("language") not in self._supported_languages:
-            self._xlog.error(f"🛑 Initial language [{self._xparams.get('language')}] is not in the supported languages list: {self._supported_languages}")
-            self._xlog.error("🛑 Please change the initial language in the state file or the default language in the config file to one of the supported languages.")
-            self._xlog.error("🛑 Supported languages are: " + ", ".join(self._supported_languages))
-            self._xlog.error("🛑 Exiting now.")
-            sys.exit(1)
+        super()._instantiate()
 
         # The Reminders functionality
         self._reminders = Reminders(config=self._xconfig, params=self._xparams)
-
-        # Stopwatch to measure times
-        self._stopwatch = Stopwatch()
 
         # Dependencies lib's log level
         self.SCHEDULER_LIB_LOGLEVEL = self._xconfig.get("libs_logger.apscheduler.loglevel", self.SCHEDULER_LIB_LOGLEVEL)
         self.TZLOCAL_LIB_LOGLEVEL = self._xconfig.get("libs_logger.tzlocal.loglevel", self.TZLOCAL_LIB_LOGLEVEL)
 
-        # Idle mode after some minutes of inactivity
-        self._idle_minutes_to_show_status = self._xconfig.get("maintenance.idle_minutes", self._idle_minutes_to_show_status)
-
         # Interaction with the Pitxu server
         self._client = Client(config=self._xconfig, params=self._xparams)
 
 
-    def _handle_signal(self, sig, frame):
-        """
-        Handle signals for graceful shutdown.
-        This is set to handle SIGTERM, that is the signal sent by systemctl stop and reboot commands.
-
-        This allows the service to stop gracefully when receiving a termination signal,
-        that happens with systemctl stop or reboot commands.
-        """
-
-        signal_name = signal.Signals(sig).name if sig in signal.Signals.__members__.values() else str(sig)
-
-        self._xlog.warning(f"🔪 Signal [{signal_name}] received in MainClient, closing nicely now...")
-        self.close_nicely()
     
     def _initialize_speech_to_text(self):
         """
@@ -631,17 +560,11 @@ class MainClient(PyXavi):
         await chatbot_session_manager.initialize()
         self._chatbot_client_callbacks = chatbot_session_manager.get_client_callbacks_by_function_name()
     
-    def _initialize_buttons(self):
+    def _initialize_trigger_button(self):
         """
-        Initializes the Buttons module that will manage the physical buttons.
+        Initializes the buttons (BaseMain) and chooses the one that triggers the recording.
         """
-        self._buttons = Buttons(config=self._xconfig, params=self._xparams)
-        self._buttons.initialize_buttons()
-
-        # An event that gpiozero did not report and the poll fallback had to cover: show it.
-        self._buttons.set_fallback_notifier(
-            lambda count, button_name, event: self._interaction.add_new_status_line(
-                f"🕹️ Button event missed (#{count}), poll covered it", color="red"))
+        self._initialize_buttons()
 
         if self._buttons.buttons is not None and len(self._buttons.buttons) > 0:
             button_names = list(self._buttons.buttons.keys())
@@ -655,32 +578,6 @@ class MainClient(PyXavi):
             self._xlog.error("No buttons initialized. The trigger button will not be available. Closing.")
             self.close_nicely(avoid_final_exit=False)
 
-    def _load_language_statics(self):
-
-        # Load the greeting sentence
-        self._xlog.debug("Load Greeting with language [" + self._xparams.get("language") + "]")
-        self._greeting_sentence = self._xconfig.get("language.greeting." + self._xparams.get("language"))
-
-        # Load the goodbye sentence
-        self._xlog.debug("Load Goodbye with language [" + self._xparams.get("language") + "]")
-        self._goodbye_sentence = self._xconfig.get("language.goodbye." + self._xparams.get("language"))
-
-        # Load trigger words
-        self._xlog.debug("Load Trigger words with language [" + self._xparams.get("language") + "]")
-        self._trigger_words = self._xconfig.get("language.trigger_words." + self._xparams.get("language"))
-
-        # Load trigger answers
-        self._xlog.debug("Load Trigger answers with language [" + self._xparams.get("language") + "]")
-        self._trigger_answers = self._xconfig.get("language.trigger_answers." + self._xparams.get("language"))
-
-        # Compile exit words
-        all_possible_exit_words = []
-        for language, exit_words in dict(self._xconfig.get("language.exit_words")).items():
-            for word in exit_words:
-                if word not in all_possible_exit_words:
-                    all_possible_exit_words.append(word)
-        self._xlog.debug("Load ALL possible exit words " + str(all_possible_exit_words) + "")
-        self._exit_words = all_possible_exit_words
     
     def _initialize_interactions(self):
         """
@@ -770,80 +667,27 @@ class MainClient(PyXavi):
         
         return have_connectivity
     
-    def close_nicely(self, avoid_final_exit=False):
-        """
-        Close the application nicely, cleaning up resources and saving state.
+    def _closing_steps(self) -> dict:
+        """ What the Client releases when it closes, besides what every application does. See BaseMain.CLOSING_SEQUENCE for the order. """
+        steps = self._common_closing_steps()
 
-        Args:
-            avoid_final_exit (bool): If True, avoids calling sys.exit() at the end. Useful when we want to shutdown or reboot after this method.
-        """
+        # The displays are the real ones of the device: they must be blank, and their processes done with it,
+        #   before the processes finish.
+        steps["displays clearing"] = self._clear_displays_and_wait
 
-        if not self._is_pitxu_active:
-            self._log_debug("Already closed nicely, skipping.")
-            return
-        
-        # Mark as not active anymore, so the rest of the app can see the state
-        self._is_pitxu_active = False
+        # Close the SpeechToText
+        if self._dictate is not None:
+            steps["speech to text"] = self._dictate.close
 
-        sw_closing = self._stopwatch.continue_or_start(name="closing")
-        self._log_debug("Closing nicely...")
+        return steps
 
-        # The chatbot may be in "Thinking" mode, unset it anyways.
-        self._interaction.unset_chatbot_busy()
-
-        # Reactivate the microphone because it keeps the state on shutdowns / reboots.
-        # We never want it to be muted when starting.
-        self._interaction.unmute_microphone()
-
-        # The scheduler contains a thread, so close it properly.
-        self._scheduler.shutdown()
-
-        # Persist state
-        self.persist_state()
-
-        # Save the emoji stats that are still in memory
-        EmojiStats.flush()
-
-        # Stop Idle Mode if active
-        if self._interaction.is_idle_mode_on():
-            self._interaction.set_idle_mode_off()
-
-        # Clear the displays
+    def _clear_displays_and_wait(self):
         self.clear_displays()
 
         # Wait for all the queues and processes to get empty
         self._interaction.wait_for_all_queues_to_empty()
         self._interaction.wait_for_all_busy_processes_to_idle()
-
-        # Close Vosk
-        if self._dictate is not None:
-            self._dictate.close()
-
-        # Finish all related multiprocess stuff
-        self._interaction.get_process_pool().finish_processes_and_queues()
-
-        # ------ Final logs ------
-
-        self._xlog.debug("⏱️  Closed: " + str(self._stopwatch.stop(sw_closing)))
-
-        # Here comes anything that we want to do before leaving
-        self._xlog.info("⏱️  Final Stopwatch report:\n" + self._stopwatch.stop_and_report())
-        self._xlog.info("💡  Memory used: " + str(SystemReader.process_rss(scale=SystemReader.MEGABYTES)) + " MB")
-        self._xlog.info("💰  Tokens used: " + str(self._tokens_counter))
-
-        # If requested, avoid the final sys.exit()
-        if avoid_final_exit:
-            self._xlog.info("Exiting nicely avoided final sys.exit() as requested.")
-            return
-
-        # And now, simply exit
-        self._xlog.info("Exiting now. Goodbye!")
-        sys.exit(0)
     
-    def persist_state(self):
-
-        self._state.set("tokens_counter", int(self._state.get("tokens_counter", 0)) + self._tokens_counter)
-        self._xlog.debug("Persisted state to " + self._xconfig.get("storage.state_file"))
 
     def clear_displays(self):
         if self._interaction.displays_are_combined():

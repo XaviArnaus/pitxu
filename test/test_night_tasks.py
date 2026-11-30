@@ -68,7 +68,7 @@ class SchedulerTests(unittest.TestCase):
 class NightTasksTests(unittest.TestCase):
 
     def _run(self, rotate_fails=False, **overrides):
-        Holder = methods_of("pitxu/main.py", ["do_at_night_tasks", "_safe_step"], {
+        Holder = methods_of(MAIN_FILES, ["do_at_night_tasks", "_safe_step"], {
             "EmojiStats": FakeEmojiStats, "full_stack": lambda: ""})
         holder = Holder()
         holder._xconfig = cfg(tempfile.mkdtemp(), **overrides)

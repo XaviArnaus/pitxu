@@ -289,9 +289,31 @@ class Buttons(PyXavi):
         self._fallback_notifier = notifier
 
     def close(self):
+        """
+        Stops what listens to the buttons and releases their pins. It can be called more than once.
+        """
+        # First the poll threads, that read the pins.
         self._poll_stop.set()
+        for name, thread in list(self._pollers.items()):
+            if thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=1.0)
+        self._pollers.clear()
+
         if self.mocked_buttons_manager is not None:
             self.mocked_buttons_manager.stop_listening()
+
+        # Then the pins of the real buttons (the mocked ones hold none).
+        for name, button in list(self.buttons.items()):
+            close = getattr(button, "close", None)
+            if close is None:
+                continue
+            try:
+                close()
+            except Exception as e:
+                self._xlog.warning(f"🕹️ Could not release the button [{name}]: {e}")
+        self.buttons.clear()
+        self.button_pins_per_name.clear()
+        self._callbacks.clear()
     
     def is_mocked(self) -> bool:
         return self._xconfig.get("gpio.mock", False) and self._xconfig.get("gpio.buttons.mock", False)

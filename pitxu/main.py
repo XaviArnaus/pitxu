@@ -1,19 +1,15 @@
-from pyxavi import Config, Dictionary, Stopwatch, TerminalColor, full_stack
+from pyxavi import Dictionary, TerminalColor, full_stack
 
 import signal
 
 from definitions import SHARED_WAKE_UP_BUTTON_PRESSED, SHARED_FIRST_AUDIO_TIMESTAMP
-from pitxu.lib.abstract.pyxavi import PyXavi
-from pitxu.lib.gpio.buttons import Buttons
+from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.utils.text import Text
 from pitxu.lib.utils.latency_timeline import LatencyTimeline
 from pitxu.lib.utils.emoji_stats import EmojiStats
-from pitxu.lib.hardware import SystemReader
-from pitxu.lib.utils.maintenance import Maintenance
 from pitxu.lib.core.shared_memory_manager import SharedMemoryManager
 from pitxu.lib.core.shared_memory_monitor import SharedMemoryMonitor
 from pitxu.lib.core.xprocess_pool import XprocessPool
-from pitxu.lib.core.doorbell_waiter import DoorbellWaiter
 from pitxu.lib.utils.reminders import Reminders
 from pitxu.lib.utils.lists import Lists
 from pitxu.lib.utils.fan_control import FanControl
@@ -29,9 +25,8 @@ from pitxu.lib.objects import ChatbotResponse
 from pitxu.lib.microservice.server import Server
 from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.audio_parameters_loader import AudioParametersLoader
-from pitxu.lib.speech_to_text.input_stream import InputStream, MockedInputStream
+from pitxu.lib.speech_to_text.input_stream import InputStream
 from pitxu.lib.utils.device_monitor import DeviceMonitor
-from pitxu.lib.utils.app_state import AppState
 
 from pitxu.lib.utils.string_similarity import StringSimilarity
 import sys
@@ -43,10 +38,8 @@ from datetime import datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 
-class Main(PyXavi):
+class Main(BaseMain):
 
-    _state: AppState = None
-    
     _last_processed_minute: int = -1
     _last_processed_second: int = -1
     _last_processed_interaction_percentage: int = -1
@@ -54,12 +47,10 @@ class Main(PyXavi):
     _last_interaction_paused_seconds: int = 0
     _last_stt_processing_time: int = 0
     _seconds_to_hold_interaction_answer: int = 15
-    _idle_minutes_to_show_status: int = 2
 
     _server: Server = None
     _fan_control_iterated_seconds: int = -1
     _fan_control_trigger_every_seconds: int = 5
-    _buttons: Buttons = None
 
     _audio_parameters: dict = None
 
@@ -69,81 +60,44 @@ class Main(PyXavi):
     _capture_handler: CaptureHandler = None
     _stt_state_machine: SttStateMachine = None
 
-    _is_pitxu_active: bool = True
     _current_start_timestamp: str = None
 
     _chatbot_client_callbacks: dict[str, callable] = None
 
-    _input_stream: InputStream = None
-    _interaction: Interaction = None
     _reactions: Reactions = None
     _shared_memory_monitor: SharedMemoryMonitor = None
     _device_monitor: DeviceMonitor = None
 
     _support: Support = None
 
-    _maintenance: Maintenance = None
     _reminders: Reminders = None
     _lists: Lists = None
     _fan_control: FanControl = None
-    _scheduler: BackgroundScheduler = None
 
-    _stopwatch: Stopwatch = None
     # True while the thinking effect was started when the speech ended, before the transcription is known.
     #   Whoever decides that the chatbot is not going to answer must cancel it. See _show_thinking_at_speech_end().
     _early_thinking: bool = False
     # The watchdog of the early thinking (see _show_thinking_at_speech_end()).
     _early_thinking_watchdog: asyncio.TimerHandle = None
-    _supported_languages: list[str] = []
-    _greeting_sentence: str = None
-    _goodbye_sentence: str = None
-    _trigger_answers: list[str] = []
-    # What Pitxu says (randomly one of them) when the chatbot understood that the user ends the conversation.
-    _end_of_conversation_answers: list[str] = []
     # The chatbot called its end of conversation tool in the answer that is being processed (see on_end_of_conversation_requested()).
     _end_of_conversation_requested: bool = False
     # Reminders are due but Pitxu was busy: the every-second tick announces them as soon as it is not.
     _reminders_waiting: bool = False
     # One announcement of reminders at a time (the minute tick and the waiting one could meet).
     _reminders_announcing = threading.Lock()
-    _exit_words: list[str] = []
-    _trigger_words: list[str] = []
-    _tokens_counter: int = 0
     # How many items of the (curated) chatbot history are not for the memory summary: the warm up at the start of
     #   the session, and whatever was already summarized. Only the items after it are summarized.
     _history_summarized_upto: int = 0
 
-    # Closing because of a signal: the handler only asks (`_exit_requested`) and the run loop closes, outside the handler.
-    #   Before the loop is running (start up) the handler closes by itself. A second signal while closing sets
-    #   `_skip_summary_wait`: do not wait for the summary any more (its copy is kept for the nightly consolidation).
-    _exit_requested: bool = False
-    _run_loop_active: bool = False
-    _skip_summary_wait: bool = False
-
     _dictate_count: int = 0
     _answer_count: int = 0
-
-    ENGLISH: str = "en"
-    CATALAN: str = "ca"
-    GERMAN: str = "de"
-    SPANISH: str = "es"
 
     WAKE_UP_BUTTON_NAME: str = "WAKE_UP"
 
     SCHEDULER_LIB_LOGLEVEL = logging.WARNING
     TZLOCAL_LIB_LOGLEVEL = logging.INFO
 
-    VERBOSE_DEBUG: bool = True
 
-    def __init__(self, config: Config = None, params: Dictionary = None):
-
-        super(Main, self).init_pyxavi(config=config, params=params)
-
-        # Handle SIGTERM for graceful shutdown
-        signal.signal(signal.SIGTERM, self._handle_signal)
-        signal.signal(signal.SIGINT, self._handle_signal)
-
-        self._instantiate()
     
     async def run(self):
 
@@ -196,7 +150,8 @@ class Main(PyXavi):
 
             # Initialize the microphone and defines the callback for the audio capture.
             self._interaction.show_init_phases(5, text="🎙️  Microphone")
-            self._instantiate_input_stream()
+            self._instantiate_input_stream(
+                audio_parameters=self._audio_parameters, callback=self._capture_handler.callback)
 
             # Initialise the Chatbot async context with all the tools from the session manager
             self._interaction.show_init_phases(6, text="🤖 Chatbot")
@@ -1156,38 +1111,7 @@ class Main(PyXavi):
         self._log_debug(f"⏳ Listening phase [{reason}]: showing the holding bar at {self._last_processed_interaction_percentage}% right away.")
         self._interaction.show_interaction_holding_percentage(self._last_processed_interaction_percentage)
 
-    @staticmethod
-    def _normalize_for_matching(text: str) -> str:
-        """ Lowercase, without accents nor punctuation, and with single spaces. For comparing what the STT heard. """
-        return " ".join(Text.remove_punctuation(Text.remove_accents(text.lower())).split())
 
-    def _text_has_exit_intention(self, text: str) -> bool:
-        """
-        Does the text mean to exit? The text and the exit words are compared normalized (see _normalize_for_matching()),
-          so "Adéu!" matches "adeu".
-
-        `app.exit_words_match`:
-          - "exact" (default): the whole text is an exit word.
-          - "edge": a short text (up to `app.exit_max_words` words) that starts or ends with an exit word, like "ok bye".
-        """
-        cleaned_text = self._normalize_for_matching(text)
-        if cleaned_text == "":
-            return False
-
-        if self._xconfig.get("app.exit_words_match", "exact") == "edge":
-            words = cleaned_text.split()
-            has_exit_intention = False
-            if len(words) <= int(self._xconfig.get("app.exit_max_words", 3)):
-                for exit_word in self._exit_words:
-                    exit_word_parts = exit_word.split()
-                    if words[:len(exit_word_parts)] == exit_word_parts or words[-len(exit_word_parts):] == exit_word_parts:
-                        has_exit_intention = True
-                        break
-        else:
-            has_exit_intention = cleaned_text in self._exit_words
-
-        self._log_debug(f"Checking if text has exit intention: '{text}' -> '{cleaned_text}': {has_exit_intention}")
-        return has_exit_intention
     
     def _text_continues_ongoing_interaction(self, question: str) -> bool:
         # We may be in an ongoing interaction, so let's check the last interaction time
@@ -1250,255 +1174,77 @@ class Main(PyXavi):
     
     # ------------ Initializations and closings -------------
     
-    def _safe_step(self, name: str, step: callable):
+
+
+    def _before_closing_resources(self):
         """
-        Runs one step of a sequence (the closing, the night tasks), logging (not raising) any error, so the next steps still run.
+        The first thing that the Main does when it closes: the conversation is summarized into the memory.
+        Whatever the reason of closing is (exit words, signal, shutdown, reboot, restart, language change...), it happens
+        here, once, before anything it needs is closed. It waits for the Support worker, bounded by
+        `memory.summarization.close_timeout_seconds`.
         """
-        try:
-            return step()
-        except (Exception, RuntimeError) as e:
-            self._xlog.error(f"🛑 Error in [{name}]: {type(e).__name__}: {e}")
-            self._log_debug(full_stack())
-            return None
-
-    def _finish_processes_and_queues(self):
-        """
-        Finish all the sub processes and their queues.
-        Take in account that a Control + C may have killed some of the processes already,
-          so check somehow if any of them is still alive before sending a FINISH to a queue that does not exist anymore.
-        """
-        except_queue_names = []
-        for name in self._interaction.get_process_pool().list_of_processes():
-            process = self._interaction.get_process_pool().get_process(name)
-            if process is None or not process.is_alive():
-                self._xlog.warning(f"Process [{name}] is not alive (killed by Control+C ?). Skipping their Queue Finishing to avoid errors.")
-                except_queue_names.append(name)
-        self._interaction.get_process_pool().finish_processes_and_queues(except_queue_names=except_queue_names)
-
-    def close_nicely(self, avoid_final_exit=False):
-        """
-        Close the application nicely, cleaning up resources and saving state.
-
-        Args:
-            avoid_final_exit (bool): If True, avoids calling sys.exit() at the end. Useful when we want to shutdown or reboot after this method.
-        """
-
-        if not self._is_pitxu_active:
-            self._log_debug("Already closed nicely, skipping.")
-            return
-        
-        # Mark as not active anymore, so the rest of the app can see the state
-        self._is_pitxu_active = False
-
-        sw_closing = self._stopwatch.continue_or_start(name="closing")
-        self._log_debug("Closing nicely...")
-
-        # Every step is isolated: a failing one (typically a broken pipe against a process that is already gone)
-        #   must never prevent the next ones, and especially not the release of the shared memory at the end.
-        # ⚠️ Any new feature that needs to release something, needs to do it here, through `_safe_step`.
-
-        # First of all no scheduled job (nightly consolidation, deferred retries, reminders...) may start from now on.
-        if self._scheduler is not None:
-            self._safe_step("scheduler", self._scheduler.shutdown)
-
-        # Whatever the reason of closing is (exit words, signal, shutdown, reboot, restart, language change...),
-        #   the conversation is summarized into the memory here, once, before anything it needs is closed.
-        # It waits for the Support worker, bounded by `memory.summarization.close_timeout_seconds`.
         if self._xparams.get("execution_mode") not in ["test"] and self._xconfig.get("memory.summarize_on_close", True):
             self._safe_step("conversation summary", lambda: self._summarize_current_conversation(reason="closing", wait=True))
 
-        # The chatbot may be in "Thinking" mode, unset it anyways.
-        self._safe_step("chatbot busy flag", self._interaction.unset_chatbot_busy)
+    def _closing_steps(self) -> dict:
+        """ What the Main releases when it closes, besides what every application does. See BaseMain.CLOSING_SEQUENCE for the order. """
+        steps = self._common_closing_steps()
 
-        # Reactivate the microphone because it keeps the state on shutdowns / reboots.
-        # We never want it to be muted when starting.
-        self._safe_step("microphone mute state", self._interaction.unmute_microphone)
+        # Release the pin that the device monitor may have claimed.
+        if self._device_monitor is not None:
+            steps["device monitor"] = self._device_monitor.close
 
-        # In case that the user was speaking, clear the flag to avoid waiting forever.
-        self._safe_step("VAD detected flag", self._interaction.unset_vad_detected)
+        # The connection to the database of the reminders
+        if self._reminders is not None:
+            steps["reminders database"] = self._reminders.close
 
-        try:
-            # Release the pin that the device monitor may have claimed.
-            if self._device_monitor is not None:
-                self._safe_step("device monitor", self._device_monitor.close)
+        # And the one of the lists
+        if self._lists is not None:
+            steps["lists database"] = self._lists.close
 
-            # Close the Input Stream
-            if self._input_stream is not None:
-                self._safe_step("input stream", self._input_stream.close)
+        # Stop the Chatbot Session Manager.
+        if self._chatbot_session_manager is not None:
+            steps["chatbot session manager"] = lambda: asyncio.run_coroutine_threadsafe(
+                self._close_chatbot_session_manager(), asyncio.get_event_loop())
 
-            # Persist state
-            self._safe_step("state persistence", self.persist_state)
+        # Close the server
+        if self._server is not None:
+            steps["server"] = self._server.close
 
-            # Save the emoji stats that are still in memory
-            self._safe_step("emoji stats", EmojiStats.flush)
+        # Close the CaptureHandler, that also closes the VAD and the microphone stream.
+        if self._capture_handler is not None:
+            steps["capture handler"] = self._capture_handler.close
 
-            # The connection to the database of the reminders
-            if self._reminders is not None:
-                self._safe_step("reminders database", self._reminders.close)
+        # Close STT
+        if self._dictate is not None:
+            steps["speech to text"] = self._dictate.close
 
-            # And the one of the lists
-            if self._lists is not None:
-                self._safe_step("lists database", self._lists.close)
+        # Close the Support class, after the processes are finished.
+        # Support is used by:
+        #   1. Main -> Support (main instance)
+        #   2. STT -> Support (main instance, passed via params)
+        #   3. STT -> STT Process -> Preprocessor -> Support (main instance, only the support queue is passed via params)
+        # How are they closed?
+        #   - All are closed in one shot here. CLOSE FIRST THE STT and DO NOT CLOSE SUPPORT THERE.
+        #   - The STT Process is already closed by the finish_processes_and_queues() method, so we don't have to worry about it.
+        if self._support is not None:
+            steps["support"] = self._support.close
 
-            # Stop Idle Mode if active
-            self._safe_step("idle mode", self._interaction.set_idle_mode_off)
-
-            # Clear the displays
-            # COMMENTED: ⚠️ It does nothing. Maybe we should simply access directly the display devices and clear them.
-            self._safe_step("displays clearing", self._interaction.clear_device)
-
-            # Stop the Chatbot Session Manager.
-            if self._chatbot_session_manager is not None:
-                self._safe_step("chatbot session manager", lambda: asyncio.run_coroutine_threadsafe(
-                    self._close_chatbot_session_manager(), asyncio.get_event_loop()))
-
-            # Close the server
-            if self._server is not None:
-                self._safe_step("server", self._server.close)
-
-            # Close the CaptureHandler, that also closes the VAD and the microphone stream.
-            if self._capture_handler is not None:
-                self._safe_step("capture handler", self._capture_handler.close)
-
-            # Close STT
-            if self._dictate is not None:
-                self._safe_step("speech to text", self._dictate.close)
-
-            # Finish all related multiprocess stuff
-            self._safe_step("processes and queues", self._finish_processes_and_queues)
-
-            # Close the Support class.
-            # Support is used by:
-            #   1. Main -> Support (main instance)
-            #   2. STT -> Support (main instance, passed via params)
-            #   3. STT -> STT Process -> Preprocessor -> Support (main instance, only the support queue is passed via params)
-            # How are they closed?
-            #   - All are closed in one shot here. CLOSE FIRST THE STT and DO NOT CLOSE SUPPORT THERE.
-            #   - The STT Process is already closed by the finish_processes_and_queues() method, so we don't have to worry about it.
-            if self._support is not None:
-                self._safe_step("support", self._support.close)
-
-        finally:
-            # These two must always run, whatever happened before: otherwise the shared memory stays
-            #   registered, and the Manager of the queues is never shut down.
-            # The monitor reads the shared memory in its own thread, so it must stop before the memory is closed.
-            if self._shared_memory_monitor is not None:
-                self._safe_step("shared memory monitor", self._shared_memory_monitor.close)
-
-            self._xlog.debug("Closing Shared Memory Manager")
-            self._safe_step("shared memory", lambda: self._interaction.get_process_pool().get_memory_manager().close())
-
-            # Finish interactions and related processes
-            self._safe_step("interaction", self._interaction.close)
-
-            # The waits of Main listen to the doorbell until here. From now on they poll, and the socket file goes away.
-            self._safe_step("doorbell waiter", DoorbellWaiter.close)
-
-        # ------ Final logs ------
-
-        self._xlog.debug("⏱️  Closed: " + str(self._stopwatch.stop(sw_closing)))
-
-        # Here comes anything that we want to do before leaving
-        try:
-            self._xlog.info("⏱️  Final Stopwatch report:\n" + self._stopwatch.stop_and_report())
-            self._xlog.info("💡  Memory used: " + str(SystemReader.process_rss(scale=SystemReader.MEGABYTES)) + " MB")
-            self._xlog.info("💰  Tokens used: " + str(self._tokens_counter))
-        except (Exception, RuntimeError) as e:
-            self._xlog.error("🛑 Error while logging final stats: " + str(e))
-
-        # If requested, avoid the final sys.exit()
-        if avoid_final_exit:
-            self._xlog.info("Exiting nicely avoided final sys.exit() as requested.")
-            return
-
-        # And now, simply exit
-        self._xlog.info("Exiting now. Goodbye!")
-        sys.exit(0)
+        return steps
     
-    def persist_state(self):
-
-        # The AppState writes the file by itself when something changes.
-        self._state.set("tokens_counter", int(self._state.get("tokens_counter", 0)) + self._tokens_counter)
-        self._xlog.debug("Persisted state to " + self._xconfig.get("storage.state_file"))
 
     def _instantiate(self):
         """
-        The initialization of the Main itself, what you would include in __init__()
+        The initialization of the Main itself, what you would include in __init__().
+        The state, the language, the maintenance and the stopwatch are the common ones (BaseMain).
         """
-        # Initialize State
-        self._state = AppState(config=self._xconfig, params=self._xparams)
-
-        # Initial Language. 1st from the state, then from the config, and last default to Catalan.
-        language = self._state.get("language", self._xconfig.get("app.default_language", self.CATALAN))
-        self._xparams.set("language", language)
-
-        # Initialize Maintenance utility
-        self._maintenance = Maintenance(config=self._xconfig, params=Dictionary({
-            "maintenance_logger_name": self._xconfig.get("json_logger.name", "system_log"),
-            "maintenance_logger_directory": self._xconfig.get("json_logger.path", "log"),
-            # The Memory preload that Maintenance executes needs it.
-            "api_key": self._xparams.get("api_key"),
-        }))
-
-        # Supported Languages
-        self._supported_languages = self._xconfig.get("app.supported_languages")
-
-        # Initialize some timings.
-        self._idle_minutes_to_show_status = self._xconfig.get("timings.idle_minutes", 2)
-
-        # Check and complain if the initial language is not supported
-        if self._xparams.get("language") not in self._supported_languages:
-            self._xlog.error(f"🛑 Initial language [{self._xparams.get('language')}] is not in the supported languages list: {self._supported_languages}")
-            self._xlog.error("🛑 Please change the initial language in the state file or the default language in the config file to one of the supported languages.")
-            self._xlog.error("🛑 Supported languages are: " + ", ".join(self._supported_languages))
-            self._xlog.error("🛑 Exiting now.")
-            sys.exit(1)
-        
-        self.log_summary("Application Init", [
-            ("Execution Mode", self._xparams.get("execution_mode")),
-            ("Initial Language", self._xparams.get("language")),
-            ("state file", self._xconfig.get("storage.state_file")),
-            ("OS:", "linux" if SystemReader.is_linux() else "mac" if SystemReader.is_macos() else "windows" if SystemReader.is_windows() else "other"),
-        ])
+        super()._instantiate()
 
         # The Reminders functionality
         self._reminders = Reminders(config=self._xconfig, params=self._xparams)
         # The Lists, shared with the chatbot tools
         self._lists = Lists(config=self._xconfig, params=self._xparams)
-
-        # Stopwatch to measure times
-        self._stopwatch = Stopwatch()
     
-    def _handle_signal(self, sig, frame):
-        """
-        Handle signals for graceful shutdown.
-        This is set to handle SIGTERM, that is the signal sent by systemctl stop and reboot commands.
-
-        This allows the service to stop gracefully when receiving a termination signal,
-        that happens with systemctl stop or reboot commands.
-        """
-
-        signal_name = signal.Signals(sig).name if sig in signal.Signals.__members__.values() else str(sig)
-
-        if not self._is_pitxu_active:
-            # Already closing: a new signal means "stop waiting for the summary". Its raw copy is kept.
-            self._skip_summary_wait = True
-            self._xlog.warning(f"🔪 Signal [{signal_name}] received while closing: not waiting for the conversation summary any more.")
-            return
-
-        if self._run_loop_active:
-            # The run loop closes, so the closing does not run inside the signal handler.
-            self._exit_requested = True
-            self._xlog.warning(f"🔪 Signal [{signal_name}] received in Main, the run loop closes nicely now...")
-            return
-
-        self._xlog.warning(f"🔪 Signal [{signal_name}] received in Main, closing nicely now...")
-        try:
-            self.close_nicely()
-        except (Exception, RuntimeError) as e:
-            # An exception escaping from here would end up in the event loop, and the process would leave without finishing.
-            self._xlog.error(f"🛑 Error while closing nicely after the signal [{signal_name}]: {type(e).__name__}: {e}")
-            sys.exit(1)
     
     def _load_statics_params_and_support(self):
         """
@@ -1674,67 +1420,6 @@ class Main(PyXavi):
             "lists": self._lists,
         }))
 
-    def _load_language_statics(self):
-
-        # Load the greeting sentence
-        self._xlog.debug("Load Greeting with language [" + self._xparams.get("language") + "]")
-        self._greeting_sentence = self._xconfig.get("language.greeting." + self._xparams.get("language"))
-
-        # Load the goodbye sentence
-        self._xlog.debug("Load Goodbye with language [" + self._xparams.get("language") + "]")
-        self._goodbye_sentence = self._xconfig.get("language.goodbye." + self._xparams.get("language"))
-
-        # Load the sentences to say when the conversation ends. The goodbye is the fallback.
-        self._end_of_conversation_answers = self._xconfig.get("language.end_of_conversation_answers." + self._xparams.get("language"), [])
-        if not self._end_of_conversation_answers:
-            self._xlog.warning("🟠 No language.end_of_conversation_answers for [" + self._xparams.get("language") + "] in the config, using the goodbye sentence.")
-            self._end_of_conversation_answers = [self._goodbye_sentence]
-
-        # Load trigger words
-        self._xlog.debug("Load Trigger words with language [" + self._xparams.get("language") + "] with chatbot name [" + self._xconfig.get("chatbot.name") + "]")
-        self._trigger_words = [trigger_words % self._xconfig.get("chatbot.name") for trigger_words in self._xconfig.get("language.trigger_words." + self._xparams.get("language"))]
-
-        # Add more trigger words based on the name variations, if specified in the config.
-        if self._xconfig.get("chatbot.name_variations"):
-            name_variations = self._xconfig.get("chatbot.name_variations", [])
-            self._xlog.debug("Adding trigger words based on name variations: " + ", ".join(name_variations))
-            for name_variation in name_variations:
-                for trigger_words in self._xconfig.get("language.trigger_words." + self._xparams.get("language")):
-                    new_trigger_word = trigger_words % name_variation
-                    if new_trigger_word not in self._trigger_words:
-                        self._trigger_words.append(new_trigger_word)
-        self._xlog.debug("Added trigger words based on name variations: " + ", ".join(self._trigger_words))
-
-        # Load trigger answers
-        self._xlog.debug("Load Trigger answers with language [" + self._xparams.get("language") + "]")
-        self._trigger_answers = self._xconfig.get("language.trigger_answers." + self._xparams.get("language"))
-
-        # Compile exit words
-        all_possible_exit_words = []
-        for language, exit_words in dict(self._xconfig.get("language.exit_words")).items():
-            for word in exit_words:
-                # Normalized once here, because the text is normalized the same way when compared.
-                normalized_word = self._normalize_for_matching(word)
-                if normalized_word != "" and normalized_word not in all_possible_exit_words:
-                    all_possible_exit_words.append(normalized_word)
-        self._xlog.debug("Load ALL possible exit words " + ", ".join(all_possible_exit_words))
-        self._exit_words = all_possible_exit_words
-
-        # Idle mode after some minutes of inactivity
-        self._idle_minutes_to_show_status = self._xconfig.get("maintenance.idle_minutes", self._idle_minutes_to_show_status)
-    
-    def _instantiate_input_stream(self):
-        """
-        Initialization of the Input Stream for the microphone, that feeds the Speech-to-Text engine with audio chunks.
-        """
-
-        if self._xparams.get("execution_mode") not in ["test"]:
-            self._input_stream = InputStream(config=self._xconfig, params=Dictionary({
-                "audio_parameters": self._audio_parameters,
-                "capture_handler_callback": self._capture_handler.callback,
-            }))
-        else:
-            self._input_stream = MockedInputStream(config=self._xconfig, params=Dictionary())
     
     async def _initialize_chatbot(self):
         """
@@ -1934,13 +1619,7 @@ class Main(PyXavi):
 
             # Initialises the buttons defined in the config.
             # Hold the name of them, it's how you refer to them.
-            self._buttons = Buttons(config=self._xconfig, params=self._xparams)
-            self._buttons.initialize_buttons()
-
-            # A press that gpiozero did not report and the poll fallback had to cover: show it, to notice how often it happens.
-            self._buttons.set_fallback_notifier(
-                lambda count, button_name, event: self._interaction.add_new_status_line(
-                    f"🕹️ Button event missed (#{count}), poll covered it", color="red"))
+            self._initialize_buttons()
 
             # If the Wake Up button is defined (by name), set the callback to wake up the app from idle mode.
             wake_up_button_name = self.WAKE_UP_BUTTON_NAME

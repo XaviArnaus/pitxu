@@ -156,9 +156,9 @@ class FakeScheduler:
 
 
 def app(due_list, active=True, hold=0):
-    Holder = methods_of("pitxu/main.py", ["announce_due_reminders", "_announce_reminders",
-                                          "_check_waiting_reminders", "_safe_step", "_go_idle_now", "_announcement_layout",
-                                          "_hold_announcement_on_screen"],
+    Holder = methods_of(MAIN_FILES, ["announce_due_reminders", "_announce_reminders",
+                                     "_check_waiting_reminders", "_safe_step", "_go_idle_now", "_announcement_layout",
+                                     "_hold_announcement_on_screen"],
                         {"full_stack": lambda: "", "time": FakeClock, "datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta})
     a = Holder()
     a.calls = []
