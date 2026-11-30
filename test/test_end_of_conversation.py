@@ -129,7 +129,7 @@ class GoIdleTests(unittest.TestCase):
 class StatusLinesTests(unittest.TestCase):
 
     def _run(self, summarize=True):
-        Holder = methods_of("pitxu/main.py", ["on_end_of_conversation_requested"],
+        Holder = methods_of("pitxu/main.py", ["on_end_of_conversation_requested", "_end_conversation_session"],
                             {"asyncio": Obj(run_coroutine_threadsafe=lambda *a, **k: None, get_event_loop=lambda: None)})
         lines, order = [], []
         class Interaction:

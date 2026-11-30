@@ -162,11 +162,11 @@ class GoIdleTests(unittest.TestCase):
 class MinuteIdleTests(unittest.TestCase):
     """ The idle block of the minute tick. """
 
-    def minute(self, seconds_since=None, execution_mode="public", **interaction):
+    def minute(self, seconds_since=None, execution_mode="public", remote=None, **interaction):
         # A stand-in for Xtime with the same arithmetic (milliseconds).
         xtime = types.SimpleNamespace(
             now_minus_seconds_as_milliseconds=lambda seconds: int(time.time() * 1000) - int(seconds * 1000))
-        holder = methods_of(MAIN_FILES, ["do_every_minute_tasks", "_reset_transcription_context"], {"time": time, "Xtime": xtime, "full_stack": lambda: "", "InputStream": object})()
+        holder = methods_of(MAIN_FILES, ["do_every_minute_tasks", "_reset_transcription_context", "_remote_turn_active"], {"time": time, "Xtime": xtime, "full_stack": lambda: "", "InputStream": object})()
         holder.calls = []
         holder._xlog, holder._log_debug = Log(), lambda message: None
         holder._xconfig = cfg(tempfile.mkdtemp(), **{"app.execution_mode": execution_mode, "speech-to-text.engine": "vosk"})
@@ -179,6 +179,7 @@ class MinuteIdleTests(unittest.TestCase):
         holder._idle_minutes_to_show_status = 2
         holder._last_interaction_datetime = None if seconds_since is None else datetime.now() - timedelta(seconds=seconds_since)
         holder._dictate = types.SimpleNamespace(reset_context=lambda: holder.calls.append("reset"))
+        holder._remote_turns = remote
         holder.do_every_minute_tasks(input_stream="stream")
         return holder
 
@@ -206,6 +207,10 @@ class MinuteIdleTests(unittest.TestCase):
     def test_the_client_adds_the_status_of_the_server_to_the_idle_screen(self):
         screen = [c for c in self.minute(seconds_since=600, execution_mode="client").calls if c[0] == "idle screen"][0]
         self.assertTrue(screen[1].endswith("✅ Connected"))
+
+    def test_the_microphone_that_a_remote_turn_muted_is_not_opened_in_idle(self):
+        holder = self.minute(seconds_since=600, muted=True, remote=types.SimpleNamespace(has_turn=lambda: True))
+        self.assertNotIn(("unmute", "stream"), holder.calls)
 
     def test_a_muted_microphone_in_idle_is_opened_again_for_the_trigger_words(self):
         holder = self.minute(seconds_since=600, muted=True)

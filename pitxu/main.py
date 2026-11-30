@@ -4,6 +4,10 @@ import signal
 
 from definitions import SHARED_WAKE_UP_BUTTON_PRESSED, SHARED_FIRST_AUDIO_TIMESTAMP
 from pitxu.lib.core.base_main import BaseMain
+from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
+from pitxu.lib.core.remote_turns import RemoteTurnController
+from pitxu.lib.core.turn_lock import BusyReason, TurnLock
+from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.text import Text
 from pitxu.lib.utils.latency_timeline import LatencyTimeline
 from pitxu.lib.utils.emoji_stats import EmojiStats
@@ -49,6 +53,9 @@ class Main(BaseMain):
     _chatbot_client_callbacks: dict[str, callable] = None
 
     _reactions: Reactions = None
+    # The turns of the clients (only in the public mode with the streaming speech-to-text). See docs/client_turns.md.
+    _remote_turns: RemoteTurnController = None
+    _remote_turn_client: str = None
     _device_monitor: DeviceMonitor = None
 
     _support: Support = None
@@ -219,6 +226,13 @@ class Main(BaseMain):
         # The answer that is on its way is replaced by an ending sentence, and the app goes idle after it (no countdown).
         self._end_of_conversation_requested = True
 
+        self._end_conversation_session()
+
+    def _end_conversation_session(self):
+        """
+        What the end of a conversation does to the session that every device shares: the conversation is summarized into the
+        memory (if configured) and a new chatbot session starts. Whoever the user talked from, it is done here.
+        """
         self._interaction.add_new_status_line("🏁 Conversation ended")
 
         if self._xconfig.get("memory.summarize_at_end_conversation", True):
@@ -507,6 +521,9 @@ class Main(BaseMain):
         triggered then, so if the thinking effect was started at the end of the speech, nobody else would take it back.
         The turn goes back to the user, like when the transcription arrives empty.
         """
+        if self._remote_turns is not None and self._remote_turns.on_transcription_empty():
+            return
+
         try:
             if self._cancel_early_thinking():
                 self._start_listening_phase("nothing recognised", reset_mark=False)
@@ -520,6 +537,10 @@ class Main(BaseMain):
         It is used to trigger the processing of the captured audio immediately, abandoning the main loop iteration approach.
         It is meant to be passed as a callback to the FasterWhisper Streaming Thread..
         """
+
+        # A client has the pipeline, or this is what was left of its turn: it is not for the local flow.
+        if self._remote_turns is not None and self._remote_turns.on_transcription_finished(final_transcription):
+            return
 
         self._xlog.info("Main execution triggered by user finishing speaking, via Transcription callback.")
         LatencyTimeline.mark("transcript")
@@ -885,6 +906,10 @@ class Main(BaseMain):
     def _closing_steps(self) -> dict:
         """ What the Main releases when it closes, besides what every application does. See BaseMain.CLOSING_SEQUENCE for the order. """
         steps = self._common_closing_steps()
+
+        # The turn of a client that is on is over, and no other starts.
+        if self._remote_turns is not None:
+            steps["remote turns"] = self._remote_turns.close
 
         # Release the pin that the device monitor may have claimed.
         if self._device_monitor is not None:
@@ -1303,6 +1328,8 @@ class Main(BaseMain):
         Initializes the Server that accepts requests to the defined endpoints
         """
 
+        self._initialize_remote_turns()
+
         if self._xconfig.get("server.enabled", False) and self._xconfig.get("app.execution_mode", "") in ["public", "server", "local_status"]:
             self._xlog.info("Initializing Server as it is enabled by configuration.")
             params = Dictionary()
@@ -1318,6 +1345,8 @@ class Main(BaseMain):
             params.set("support", self._support) # Also needed in Vosk & Preprocessor
             # Needed for the Vosk class initialised inside the Server.
             params.set("audio_parameters", self._audio_parameters) # Also needed by the Preprocessor
+            # The turns of the clients, if they are available (public mode).
+            params.set("remote_turns", self._remote_turns)
 
             self._server = Server(config=self._xconfig, params=params)
             self._server.initialize()
@@ -1366,7 +1395,7 @@ class Main(BaseMain):
                 self._reminders_waiting = False
                 return
 
-            if self._interaction.is_interaction_busy():
+            if self._interaction.is_interaction_busy() or self._remote_turn_active():
                 if not self._reminders_waiting:
                     self._xlog.info(f"📝 {len(due)} reminder(s) due, waiting for Pitxu to be idle to announce them "
                                     f"(busy: {', '.join(self._interaction.get_busy_interaction_flags())}).")
@@ -1510,7 +1539,7 @@ class Main(BaseMain):
         Part of the every-second tick: if reminders were waiting for Pitxu to be idle and it is now, announce them.
         The announcement takes seconds, so it goes to its own job and the tick (the countdown, the fans...) goes on.
         """
-        if not self._reminders_waiting or self._interaction.is_interaction_busy() or self._scheduler is None:
+        if not self._reminders_waiting or self._interaction.is_interaction_busy() or self._remote_turn_active() or self._scheduler is None:
             return
         self._scheduler.add_job(self.announce_due_reminders)
 
@@ -1520,6 +1549,10 @@ class Main(BaseMain):
 
     def _every_second_extras(self):
         """ What Main does every second besides the countdown (see BaseMain.do_every_second_tasks). """
+        # The turn of a client that went silent is over.
+        if self._remote_turns is not None:
+            self._remote_turns.tick()
+
         # Reminders that were due while Pitxu was busy are announced as soon as it is not.
         self._check_waiting_reminders()
 
@@ -1545,11 +1578,118 @@ class Main(BaseMain):
     def _ongoing_transcription(self) -> str:
         return self._dictate.get_ongoing_transcription()
 
+    # ------- The turns of the clients (docs/client_turns.md) -------
+
+    def _initialize_remote_turns(self):
+        """
+        Creates what lets a client have a turn: only in the public mode, with the streaming speech-to-text (the only one that
+        takes a START marker in its queue) and when the server is enabled.
+        """
+        if self._xconfig.get("app.execution_mode", "") != "public" or not self._xconfig.get("server.enabled", False):
+            return
+        if self._xconfig.get("speech-to-text.engine", "vosk") != "faster_whisper_streaming" or self._capture_handler is None:
+            self._xlog.warning("🟠 The turns of the clients need the engine [faster_whisper_streaming]: they are not available.")
+            return
+
+        with_timestamps = self._capture_handler.add_timestamps_to_chunks
+
+        def make_item(data):
+            return (Xtime.now_as_milliseconds(), data) if with_timestamps else data
+
+        transcription_timeout = float(self._xconfig.get("speech-to-text.faster_whisper_streaming.transcription_timeout", 20.0))
+        lock = TurnLock(
+            lease_seconds=float(self._xconfig.get("remote.turn_lease_seconds", 20)),
+            local_busy_reasons=self._local_busy_reasons)
+        self._remote_turns = RemoteTurnController(
+            lock=lock,
+            stt_queue=self._dictate.get_queue(),
+            host=self,
+            audio_format={
+                "format": "pcm_s16le",
+                "sample_rate": self._audio_parameters.get("resample_target_samplerate"),
+                "channels": 1,
+                "chunk_bytes": int(self._xconfig.get("remote.chunk_bytes", 4000)),
+            },
+            make_item=make_item,
+            transcription_timeout=transcription_timeout + 5,
+            answer_timeout=float(self._xconfig.get("remote.answer_timeout_seconds", 60)),
+            discard_seconds=transcription_timeout + 5,
+            logger=self._xlog)
+        self._xlog.info("📡 The turns of the clients are available.")
+
+    def _remote_turn_active(self) -> bool:
+        return self._remote_turns is not None and self._remote_turns.has_turn()
+
+    def _local_busy_reasons(self) -> set:
+        """
+        Why a client cannot have the turn now: what Main is doing itself. Asked by the TurnLock each time somebody asks.
+        The speech that goes on, or a transcription that is not over, count as speech: the pipeline must be free and quiet.
+        """
+        reasons = set()
+        if not self._is_pitxu_active:
+            reasons.add(BusyReason.CLOSING)
+        if self._interaction.is_announcement_busy() or self._reminders_announcing.locked():
+            reasons.add(BusyReason.ANNOUNCING)
+        if self._interaction.is_speaker_busy():
+            reasons.add(BusyReason.SPEAKING)
+        if self._interaction.is_chatbot_busy():
+            reasons.add(BusyReason.CHATBOT_BUSY)
+        speech_state_is_free = self._stt_state_machine is None or self._stt_state_machine.is_expected_current_state("IDLE")
+        if self._interaction.is_vad_detected() or self._interaction.is_transcriber_busy() or not speech_state_is_free:
+            reasons.add(BusyReason.LOCAL_SPEECH)
+        return reasons
+
+    def begin_remote_turn(self, turn):
+        """ A client has the turn: Main does not listen to itself, nor counts a hold time. It does not wake up: it stays as it was. """
+        self._xlog.info(f"📡 Remote turn [{turn.turn_id}] of [{turn.client_id}] starts.")
+        self._remote_turn_client = turn.client_id
+        self._end_listening_phase("remote turn", mute=True, clear_bar=True)
+        self._interaction.add_new_status_line("📡 Remote use via Client", color="blue")
+
+    def end_remote_turn(self, turn, outcome: str):
+        """ The turn is over: Main is idle again, with the hold time over (and its microphone for the trigger words, if it is wanted). """
+        self._xlog.info(f"📡 Remote turn [{turn.turn_id}] of [{turn.client_id}] ends: {outcome}.")
+        self._remote_turn_client = None
+        self._interaction.add_new_status_line(f"📡 Remote turn finished ({outcome})", color="blue")
+        if self._is_pitxu_active:
+            self._go_idle_now("Remote turn ended")
+
+    def partial_transcription(self) -> str:
+        return getattr(self._dictate, "ongoing_transcription", "") or ""
+
+    async def ask_chatbot(self, question: str, client_id: str) -> dict:
+        """
+        The answer of the shared chatbot for what a client said. Everything is as in a local turn except what is local: it does
+        not show thinking, does not speak and does not react (the reactions are for the device that has the screen: they
+        go to the client). The conversation and the memory are the same as ever.
+        """
+        self._interaction.set_chatbot_busy()
+        try:
+            chat_response: ChatbotResponse = await self._chatbot.ask_async(question)
+        finally:
+            self._interaction.unset_chatbot_busy()
+        self._tokens_counter += chat_response.metadata.total_token_count if chat_response.metadata and chat_response.metadata.total_token_count is not None else 0
+
+        history = chat_response.function_call_history
+        end_of_conversation = history is not None and history.get_last().matches(
+            SystemConversationFlow.END_OF_CONVERSATION_TOOL_NAME, SystemConversationFlow.END_OF_CONVERSATION_RESULT)
+        if end_of_conversation:
+            self._end_conversation_session()
+        elif history is not None and history.get_last().function_name == "remember_this_conversation":
+            self.on_remember_conversation_requested()
+
+        return {
+            "text": chat_response.text,
+            "emotion": chat_response.emotion,
+            "function_calls": history.to_dict() if history is not None else [],
+            "end_of_conversation": bool(end_of_conversation),
+        }
+
     # ------------- Memory consolidation -------------
 
     def _is_idle_for_memory_consolidation(self) -> bool:
         """ Nobody is talking to Pitxu nor about to: nothing is running, and the hold time of the last interaction is over. """
-        if self._interaction.is_interaction_busy():
+        if self._interaction.is_interaction_busy() or self._remote_turn_active():
             return False
         if self._last_interaction_datetime is not None and \
                 self.get_seconds_since_last_interaction() <= self._seconds_to_hold_interaction_answer:

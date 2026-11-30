@@ -158,9 +158,10 @@ class FakeScheduler:
 def app(due_list, active=True, hold=0):
     Holder = methods_of(MAIN_FILES, ["announce_due_reminders", "_announce_reminders",
                                      "_check_waiting_reminders", "_safe_step", "_go_idle_now", "_announcement_layout",
-                                     "_hold_announcement_on_screen"],
+                                     "_hold_announcement_on_screen", "_remote_turn_active"],
                         {"full_stack": lambda: "", "time": FakeClock, "datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta})
     a = Holder()
+    a._remote_turns = None
     a.calls = []
     a._xlog = Log()
     a._log_debug = lambda *x, **k: None
@@ -222,9 +223,11 @@ class InteractionBusyTests(unittest.TestCase):
                          ["chatbot", "speaker", "vad"])
 
     def test_02_the_memory_consolidation_waits_for_it_and_for_the_hold_time(self):
-        Holder = methods_of(MAIN_FILES, ["_is_idle_for_memory_consolidation", "get_seconds_since_last_interaction"],
+        Holder = methods_of(MAIN_FILES, ["_is_idle_for_memory_consolidation", "get_seconds_since_last_interaction",
+                                              "_remote_turn_active"],
                             {"datetime": datetime_module.datetime})
         app_ = Holder()
+        app_._remote_turns = None
         app_._seconds_to_hold_interaction_answer = 15
         app_._last_interaction_paused_seconds = 0
         app_._last_interaction_datetime = None

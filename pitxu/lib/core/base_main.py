@@ -91,6 +91,7 @@ class BaseMain(PyXavi):
     # What close_nicely() releases, in this order. A subclass gives what it has in `_closing_steps()` under these names.
     #   The ones that go through `_common_closing_steps()` are common to every application.
     CLOSING_SEQUENCE: tuple = (
+        "remote turns",
         "buttons",
         "device monitor",
         "input stream",
@@ -703,7 +704,8 @@ class BaseMain(PyXavi):
                     # then put the Mic on, and reset the transcription (if streaming), so at leat the user can try
                     #   to trigger the interaction again.
                     # ⚠️ Still... it shouldn't happen!
-                    if self._interaction.is_microphone_muted() and not self._interaction.is_wake_up_button_wanted_exclusively():
+                    if self._interaction.is_microphone_muted() and not self._interaction.is_wake_up_button_wanted_exclusively() \
+                            and not self._remote_turn_active():
                         self._log_debug("Microphone is muted while in idle mode, unmuting it to allow the user to trigger an interaction.")
                         self._interaction.unmute_microphone(input_stream=input_stream)
                         self._reset_transcription_context()
@@ -919,6 +921,10 @@ class BaseMain(PyXavi):
             # It does nothing if a status line already replaced it, or after the first time.
             ("vad detected ON", SHARED_VAD_DETECTED, True, lambda: self._interaction.clear_status_startup_screen(), False),
         ]
+
+    def _remote_turn_active(self) -> bool:
+        """ Hook: a client has the speech pipeline right now. Main says it; the Client never has one. """
+        return False
 
     def _after_core_initialized(self):
         """ Hook: what the application sets up once the core exists (the Interaction and the monitor). """

@@ -24,6 +24,7 @@ FULL_ORDER = [
     "chatbot busy",
     "microphone unmute",
     "vad flag",
+    "remote turns",
     "buttons",
     "device monitor",
     "input stream",
@@ -100,6 +101,7 @@ def build(calls, fail=None, execution_mode="local", **only):
         close=step("interaction"))
     resources = {
         "_scheduler": types.SimpleNamespace(shutdown=step("scheduler")),
+        "_remote_turns": types.SimpleNamespace(close=step("remote turns")),
         "_buttons": types.SimpleNamespace(close=step("buttons")),
         "_device_monitor": types.SimpleNamespace(close=step("device monitor")),
         "_input_stream": types.SimpleNamespace(close=step("input stream")),
@@ -158,11 +160,11 @@ class CloseNicelyTests(unittest.TestCase):
 
     def test_what_does_not_exist_is_skipped(self):
         calls = []
-        holder = build(calls, _scheduler=None, _buttons=None, _device_monitor=None, _input_stream=None, _reminders=None, _lists=None,
+        holder = build(calls, _scheduler=None, _remote_turns=None, _buttons=None, _device_monitor=None, _input_stream=None, _reminders=None, _lists=None,
                        _chatbot_session_manager=None, _server=None, _capture_handler=None, _dictate=None, _support=None,
                        _shared_memory_monitor=None)
         self.close(holder)
-        skipped = {"scheduler", "buttons", "device monitor", "input stream", "reminders", "lists", "chatbot session manager", "server",
+        skipped = {"scheduler", "remote turns", "buttons", "device monitor", "input stream", "reminders", "lists", "chatbot session manager", "server",
                    "capture handler", "speech to text", "support", "shared memory monitor"}
         self.assertEqual(calls, [name for name in FULL_ORDER if name not in skipped])
 
