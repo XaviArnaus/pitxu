@@ -25,7 +25,6 @@ from pitxu.lib.utils.audio_parameters_loader import AudioParametersLoader
 from pitxu.lib.speech_to_text.input_stream import InputStream
 from pitxu.lib.utils.device_monitor import DeviceMonitor
 
-from pitxu.lib.utils.string_similarity import StringSimilarity
 import sys
 import threading
 import time
@@ -35,7 +34,6 @@ from datetime import datetime, timedelta
 
 class Main(BaseMain):
 
-    _last_stt_processing_time: int = 0
 
     _server: Server = None
     _fan_control_iterated_seconds: int = -1
@@ -927,65 +925,6 @@ class Main(BaseMain):
 
     # ------------- End of the main method run() -------------
 
-    def _text_continues_ongoing_interaction(self, question: str) -> bool:
-        # We may be in an ongoing interaction, so let's check the last interaction time
-        # We must take in account the time spent in stt and tts.
-        if self._last_interaction_datetime is not None and \
-            self.get_seconds_since_last_interaction() - self._last_stt_processing_time <= self._seconds_to_hold_interaction_answer:
-                return True
-        
-        # No ongoing interaction
-        return False
-    
-    def _text_initial_words_intend_to_trigger_interaction(self, question: str) -> bool:
-        # Let's consider that from what the user said, the first 5 words need to be one of the trigger words
-        # first_words = Text.remove_accents(" ".join(question.lower().strip().split(" ")[0:5]))
-        first_words = " ".join(self._normalize_name_mishearings(question).split(" ")[0:5])
-        for trigger_word in self._trigger_words:
-            if Text.remove_accents(trigger_word).replace(".", "").lower().strip() in first_words:
-                return True
-        
-        # No trigger word found
-        return False
-
-    def _normalize_name_mishearings(self, text: str, threshold: float = 0.8) -> str:
-        """Cleans the text and replaces words in the first 3 that sound like the chatbot name by the real name."""
-        name = self._xconfig.get("chatbot.name").lower()
-        names = {n.lower() for n in [self._xconfig.get("chatbot.name")] + (self._xconfig.get("chatbot.name_variations") or [])}
-        words = Text.remove_punctuation(Text.remove_accents(text.lower())).split()
-        return " ".join(
-            name if i < 3 and len(w) >= 4 and w not in names
-            and any(StringSimilarity.compareTwoStringsBySequence(w, n) >= threshold for n in names) else w
-            for i, w in enumerate(words))
-    
-    def _text_is_only_trigger_words(self, question: str) -> bool:
-        """
-        Everything what the user said i one or more trigger words, and nothing else.
-        """
-
-        # Clean minimally the user input
-        # all_user_input = Text.remove_accents(question)
-        # all_user_input = Text.remove_punctuation(all_user_input)
-        # all_user_input = all_user_input.lower().strip()
-        all_user_input = self._normalize_name_mishearings(question)
-        # Once cleaned, if there is nothing, there's nothing to analyze, so it may have been a transcription error.
-        if all_user_input == "":
-            return False
-        # Now check the trigger words we have
-        for trigger_word in self._trigger_words:
-            # Same cleaning for same comparison.
-            cleaned_trigger_word = Text.remove_accents(trigger_word)
-            cleaned_trigger_word = Text.remove_punctuation(cleaned_trigger_word)
-            cleaned_trigger_word = cleaned_trigger_word.lower().strip()
-            # If the cleaned trigger word is in the cleaned user input, we remove it from the user input and keep checking.
-            all_user_input = all_user_input.replace(cleaned_trigger_word, "")
-            # If after removing the trigger words we don't have any text, then the user only said trigger words.
-            if len(all_user_input.strip()) == 0:
-                return True
-        
-        # No trigger word found
-        return False
-    
     # ------------ Initializations and closings -------------
     
 

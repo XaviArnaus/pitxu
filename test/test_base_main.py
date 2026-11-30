@@ -41,7 +41,8 @@ class StructureTests(unittest.TestCase):
              "_initialize_schedulers", "_initialize_reactions", "_wait_until_exit",
              "get_seconds_since_last_interaction", "reset_last_interaction_event_mark", "_holding_percentage_for", "_wake_up",
              "_start_listening_phase", "_end_listening_phase", "_go_idle_now", "_show_holding_bar_now",
-             "_tick_interaction_countdown", "_finish_interaction_countdown", "do_every_minute_tasks", "do_every_second_tasks",
+             "_tick_interaction_countdown", "_finish_interaction_countdown", "_text_continues_ongoing_interaction",
+             "_text_initial_words_intend_to_trigger_interaction", "_normalize_name_mishearings", "_text_is_only_trigger_words", "do_every_minute_tasks", "do_every_second_tasks",
              "_common_closing_steps"}
 
     def test_main_and_the_client_are_children_of_it(self):
