@@ -1,4 +1,4 @@
-from pyxavi import Dictionary, full_stack
+from pyxavi import full_stack
 
 from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.utils.text import Text

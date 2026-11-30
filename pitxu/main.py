@@ -1,4 +1,4 @@
-from pyxavi import Dictionary, TerminalColor, full_stack
+from pyxavi import Dictionary, full_stack
 
 import signal
 
@@ -12,7 +12,6 @@ from pitxu.lib.utils.lists import Lists
 from pitxu.lib.utils.fan_control import FanControl
 from pitxu.lib.chatbot import GeminiChatbot
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
-from pitxu.lib.interaction.interaction import Interaction
 from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.support_process.support import Support
 from pitxu.lib.speech_to_text.state_machine import SttStateMachine
@@ -20,9 +19,7 @@ from pitxu.lib.speech_to_text.speech_to_text import SpeechToTextException
 from pitxu.lib.speech_to_text.capture_handler import CaptureHandler
 from pitxu.lib.objects import ChatbotResponse
 from pitxu.lib.microservice.server import Server
-from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.audio_parameters_loader import AudioParametersLoader
-from pitxu.lib.speech_to_text.input_stream import InputStream
 from pitxu.lib.utils.device_monitor import DeviceMonitor
 
 import sys
