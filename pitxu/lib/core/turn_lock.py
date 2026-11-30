@@ -111,6 +111,10 @@ class TurnLock:
         self._expired: list[Turn] = []
         self._closing = False
 
+    @property
+    def lease_seconds(self) -> float:
+        return self._lease_seconds
+
     # ------------- Asking for the turn -------------
 
     def try_acquire(self, client_id: str) -> Grant:

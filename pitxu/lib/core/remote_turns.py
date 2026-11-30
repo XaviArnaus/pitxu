@@ -1,0 +1,346 @@
+"""
+The turns of the remote clients, from the side of Main. See docs/client_turns.md.
+
+It owns the flow of a turn (start, audio, end, answer, cancel), the lease, and what to do with the transcriptions that the
+speech-to-text delivers while a client has the pipeline (the router). What it does not know is how Main works: the queue of
+the speech-to-text, the way to ask the chatbot and what to do with the screens and the microphone are given to it.
+
+Calls come from two sides: the endpoints of the Server (another thread) call `start`, `audio` and `cancel`, and run `end`
+and `answer` in the event loop of Main. The speech-to-text delivers its results in the event loop of Main too.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+
+from pitxu.lib.core.turn_lock import BusyReason, SeqResult, Turn, TurnLock
+from pitxu.lib.speech_to_text.state_machine import SttMarker
+
+
+class Phase:
+    STREAMING = "STREAMING"            # The client sends audio.
+    AWAITING_FINAL = "AWAITING_FINAL"  # The end was sent: the final transcription is on its way.
+    TRANSCRIBED = "TRANSCRIBED"        # The text is known: the client may ask for the answer.
+    ANSWERING = "ANSWERING"            # The chatbot works.
+
+
+class Outcome:
+    """ How a turn ended, for whoever has to tidy up (see RemoteTurnHost.end_remote_turn). """
+    ANSWERED = "answered"
+    EMPTY = "empty"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+    FAILED = "failed"
+
+
+@dataclass
+class _TurnState:
+    turn: Turn
+    phase: str = Phase.STREAMING
+    transcription: str | None = None
+    final: asyncio.Future | None = field(default=None, repr=False)
+
+
+class RemoteTurnController:
+
+    # The audio that the clients have to send: what the speech-to-text expects in its queue.
+    DEFAULT_AUDIO_FORMAT = {"format": "pcm_s16le", "sample_rate": 16000, "channels": 1, "chunk_bytes": 4000}
+
+    def __init__(self, lock: TurnLock, stt_queue, host, audio_format: dict = None, make_item: callable = None,
+                 transcription_timeout: float = 20, answer_timeout: float = 60, discard_seconds: float = None,
+                 clock: callable = None, logger: logging.Logger = None, max_chunk_bytes: int = 64 * 1024):
+        """
+        Args:
+            lock (TurnLock): Who has the pipeline.
+            stt_queue: The capture queue of the speech-to-text (`put()`).
+            host: What Main does (see RemoteTurnHost): `begin_remote_turn(turn)`, `end_remote_turn(turn, outcome)`,
+                `async ask_chatbot(text, client_id) -> dict` and `partial_transcription() -> str`.
+            audio_format (dict): What the clients are told to send.
+            make_item (callable): Builds what goes in the queue from a chunk of audio (bytes) or from the end of the
+                utterance (None). The queue may want timestamps with it. By default, the same value.
+            transcription_timeout (float): How long to wait for the final transcription after the end.
+            answer_timeout (float): How long to wait for the chatbot.
+            discard_seconds (float): After a turn was dropped while its final transcription was on its way, for how long what
+                arrives is dropped too. By default, as much as the transcription timeout.
+            clock (callable): Monotonic seconds. For the tests.
+        """
+        self._lock = lock
+        self._queue = stt_queue
+        self._host = host
+        self._audio_format = dict(audio_format or self.DEFAULT_AUDIO_FORMAT)
+        self._make_item = make_item or (lambda data: data)
+        self._transcription_timeout = float(transcription_timeout)
+        self._answer_timeout = float(answer_timeout)
+        self._discard_seconds = float(discard_seconds if discard_seconds is not None else transcription_timeout)
+        self._clock = clock or time.monotonic
+        self._log = logger or logging.getLogger(__name__)
+        self._max_chunk_bytes = max_chunk_bytes
+
+        self._mutex = threading.RLock()
+        self._states: dict[str, _TurnState] = {}
+        self._discard_until: float = 0.0
+
+    # ------------- The calls of the endpoints -------------
+
+    def start(self, client_id: str) -> dict:
+        """ Gives the turn to the client, or tells why not. """
+        with self._mutex:
+            grant = self._lock.try_acquire(client_id)
+            if not grant.granted:
+                return grant.to_dict()
+
+            turn = grant.turn
+            try:
+                self._host.begin_remote_turn(turn)
+                self._queue.put(SttMarker.START)
+            except Exception as e:
+                self._log.error(f"🛑 Could not start the turn of [{client_id}]: {e}")
+                self._lock.release(turn.turn_id)
+                self._safely(lambda: self._host.end_remote_turn(turn, Outcome.FAILED))
+                return {"status": "error", "error": "start_failed"}
+
+            self._states[turn.turn_id] = _TurnState(turn=turn)
+            return {**grant.to_dict(), "audio": dict(self._audio_format), "lease_seconds": self._lock.lease_seconds}
+
+    def audio(self, turn_id: str, seq: int, data: bytes) -> dict:
+        """ A chunk of audio of the client. """
+        with self._mutex:
+            state = self._states.get(turn_id)
+            if state is None or not self._lock.is_active(turn_id):
+                return {"status": "error", "error": "unknown_turn"}
+            if state.phase != Phase.STREAMING:
+                return {"status": "error", "error": "wrong_phase"}
+            if not data or len(data) % 2 != 0 or len(data) > self._max_chunk_bytes:
+                # What is not audio (16 bits) is not taken, but the turn goes on.
+                self._lock.touch(turn_id)
+                return {"status": "error", "error": "bad_audio"}
+
+            result = self._lock.accept_seq(turn_id, seq)
+            if result == SeqResult.OK:
+                self._queue.put(self._make_item(bytes(data)))
+            elif result == SeqResult.GAP:
+                # Audio with a hole is not audio: it would be transcribed as something that nobody said.
+                self._drop(turn_id, Outcome.FAILED)
+                return {"status": "error", "error": "turn_gap"}
+            elif result == SeqResult.UNKNOWN_TURN:
+                return {"status": "error", "error": "unknown_turn"}
+            # A DUPLICATE is a retry of the client: it is told it is fine.
+            return {"status": "ok", "partial": self._partial()}
+
+    async def end(self, turn_id: str, last_seq: int) -> dict:
+        """ The client finished speaking: waits for the transcription. """
+        with self._mutex:
+            state = self._states.get(turn_id)
+            if state is None or not self._lock.is_active(turn_id):
+                return {"status": "error", "error": "unknown_turn"}
+            if state.phase != Phase.STREAMING:
+                return {"status": "error", "error": "wrong_phase"}
+            received = state.turn.next_seq
+            if received == 0:
+                # Nothing was said: the context that was opened is closed, and there is nothing to wait for.
+                self._drop(turn_id, Outcome.EMPTY)
+                return {"status": "empty"}
+            if last_seq != received - 1:
+                self._lock.touch(turn_id)
+                return {"status": "error", "error": "missing_chunks", "received": received}
+
+            state.phase = Phase.AWAITING_FINAL
+            state.final = asyncio.get_running_loop().create_future()
+            self._queue.put(self._make_item(None))
+            self._lock.touch(turn_id)
+
+        text = await self._wait_for(state, state.final, self._transcription_timeout)
+
+        with self._mutex:
+            if not self._lock.is_active(turn_id):
+                # It was cancelled or expired meanwhile: whoever did it tidied up.
+                return {"status": "error", "error": "cancelled"}
+            if text is _TIMEOUT:
+                self._drop(turn_id, Outcome.FAILED, final_pending=True)
+                return {"status": "error", "error": "transcription_timeout"}
+            if not text:
+                self._finish(turn_id, Outcome.EMPTY)
+                return {"status": "empty"}
+            state.phase = Phase.TRANSCRIBED
+            state.transcription = text
+            return {"status": "ok", "transcription": text}
+
+    async def answer(self, turn_id: str) -> dict:
+        """ Asks the chatbot with what the client said, and gives the turn back. """
+        with self._mutex:
+            state = self._states.get(turn_id)
+            if state is None or not self._lock.is_active(turn_id):
+                return {"status": "error", "error": "unknown_turn"}
+            if state.phase != Phase.TRANSCRIBED:
+                return {"status": "error", "error": "wrong_phase"}
+            state.phase = Phase.ANSWERING
+            self._lock.touch(turn_id)
+            text, client_id = state.transcription, state.turn.client_id
+
+        task = asyncio.ensure_future(self._host.ask_chatbot(text, client_id))
+        try:
+            result = await self._wait_for(state, task, self._answer_timeout)
+        except Exception as e:
+            self._log.error(f"🛑 The chatbot failed answering a remote turn: {e}")
+            with self._mutex:
+                self._finish(turn_id, Outcome.FAILED)
+            return {"status": "error", "error": "chatbot_error"}
+
+        with self._mutex:
+            if not self._lock.is_active(turn_id):
+                task.cancel()
+                return {"status": "error", "error": "cancelled"}
+            if result is _TIMEOUT:
+                task.cancel()
+                self._finish(turn_id, Outcome.FAILED)
+                return {"status": "error", "error": "answer_timeout"}
+            if not isinstance(result, dict):
+                self._finish(turn_id, Outcome.FAILED)
+                return {"status": "error", "error": "chatbot_error"}
+            self._finish(turn_id, Outcome.ANSWERED)
+            return {"status": "ok", **result}
+
+    def cancel(self, turn_id: str) -> dict:
+        """ Always allowed, can be repeated. """
+        with self._mutex:
+            cancelled = turn_id in self._states and self._lock.is_active(turn_id)
+            if cancelled:
+                self._drop(turn_id, Outcome.CANCELLED)
+            return {"status": "ok", "cancelled": cancelled}
+
+    # ------------- The calls of Main -------------
+
+    def tick(self):
+        """ Every second: the turns of the clients that went silent are over. """
+        with self._mutex:
+            while True:
+                expired = self._lock.take_expired()
+                if expired is None:
+                    return
+                if expired.turn_id in self._states:
+                    self._log.warning(f"🟠 The turn of [{expired.client_id}] expired: no news for too long.")
+                    self._drop(expired.turn_id, Outcome.EXPIRED, already_released=True)
+
+    def on_transcription_finished(self, text: str) -> bool:
+        """
+        The speech-to-text has a final transcription. Returns True if it was taken here (it is of a remote turn, or it is
+        what is left of one that ended), False if it is for the local flow.
+        """
+        with self._mutex:
+            state = self._current_state()
+            if state is not None:
+                if state.phase == Phase.AWAITING_FINAL and state.final is not None and not state.final.done():
+                    state.final.set_result(text)
+                else:
+                    self._log.warning("🟠 A transcription arrived in the middle of a remote turn, but it is not its own: dropped.")
+                return True
+            return self._in_discard_window("transcription")
+
+    def on_transcription_empty(self) -> bool:
+        """ The same for a context that ended with nothing to process. """
+        with self._mutex:
+            state = self._current_state()
+            if state is not None:
+                if state.phase == Phase.AWAITING_FINAL and state.final is not None and not state.final.done():
+                    state.final.set_result("")
+                return True
+            return self._in_discard_window("empty notice")
+
+    def has_turn(self) -> bool:
+        with self._mutex:
+            return self._current_state() is not None
+
+    def snapshot(self) -> dict:
+        return self._lock.snapshot()
+
+    def close(self):
+        """ Main is closing: the turn that is on is over, and no other starts. """
+        with self._mutex:
+            self._lock.set_closing()
+            current = self._lock.current()
+            if current is not None and current.turn_id in self._states:
+                self._drop(current.turn_id, Outcome.CANCELLED)
+
+    # ------------- Inside -------------
+
+    def _current_state(self) -> _TurnState | None:
+        current = self._lock.current()
+        return self._states.get(current.turn_id) if current is not None else None
+
+    def _in_discard_window(self, what: str) -> bool:
+        if self._clock() < self._discard_until:
+            self._log.info(f"🗑️ A {what} that belongs to a remote turn that is over: dropped.")
+            return True
+        return False
+
+    def _partial(self) -> str | None:
+        try:
+            return self._host.partial_transcription() or None
+        except Exception:
+            return None
+
+    def _finish(self, turn_id: str, outcome: str):
+        """ The turn ended by its own way: answered, or nothing was said. The pipeline is free, Main is told. """
+        state = self._states.pop(turn_id, None)
+        self._lock.release(turn_id)
+        if state is not None:
+            self._safely(lambda: self._host.end_remote_turn(state.turn, outcome))
+
+    def _drop(self, turn_id: str, outcome: str, final_pending: bool = False, already_released: bool = False):
+        """
+        The turn ends before its own end (cancelled, expired, broken): the speech-to-text is reset, so what it had is not
+        taken as the start of the next one. A final transcription that may still arrive is dropped by the router.
+        """
+        state = self._states.pop(turn_id, None)
+        if state is None:
+            return
+        if not already_released:
+            self._lock.release(turn_id)
+
+        if state.phase == Phase.AWAITING_FINAL or final_pending:
+            self._discard_until = self._clock() + self._discard_seconds
+        if state.phase in (Phase.STREAMING, Phase.AWAITING_FINAL):
+            self._safely(lambda: self._queue.put(SttMarker.RESET))
+        if state.final is not None and not state.final.done():
+            state.final.cancel()
+        self._safely(lambda: self._host.end_remote_turn(state.turn, outcome))
+
+    async def _wait_for(self, state: _TurnState, awaitable, timeout: float):
+        """
+        Waits for the future or the task, keeping the lease of the turn alive: the client is waiting for us, it is not
+        silent. Returns `_TIMEOUT` if it takes more than `timeout`; None if the future was cancelled (the turn was dropped).
+        """
+        deadline = self._clock() + timeout
+        # Often enough for the lease not to run out: a quarter of it, at most every second.
+        step = min(1.0, max(0.05, self._lock.lease_seconds / 4))
+        future = asyncio.ensure_future(awaitable)
+        try:
+            while not future.done():
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    return _TIMEOUT
+                await asyncio.wait({future}, timeout=min(step, remaining))
+                self._lock.touch(state.turn.turn_id)
+            if future.cancelled():
+                return None
+            return future.result()
+        finally:
+            if not future.done():
+                future.cancel()
+
+    def _safely(self, action: callable):
+        try:
+            action()
+        except Exception as e:
+            self._log.error(f"🛑 Error tidying up a remote turn: {e}")
+
+
+class _Timeout:
+    def __repr__(self): return "<timeout>"
+    def __bool__(self): return False
+
+
+_TIMEOUT = _Timeout()
