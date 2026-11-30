@@ -23,6 +23,7 @@
 
 ### Changed
 
+- The backups of the database are one self-contained file (journal mode `DELETE`), not a WAL database: opening one no longer leaves `-wal` and `-shm` files that the rotation never removed.
 - The client application is just "Client" now: `pitxu/main_client_ptt.py` / `MainClientPTT` became `pitxu/main_client.py` / `MainClient`, and its button is the "trigger" button (`TRIGGER_BUTTON`). It behaves as before: the rework to wake up with the button like the main application comes next.
 - Lists: the old tools by position (`add_entry_to_list`, `delete_entry_from_list`...) are gone, replaced by the 9 ones by id. Fixed on the way: updating a list wiped its items, creating one that existed replaced it by an empty one, names were lowercased, duplicates were accepted, a list name that was not found with a `%s` message failed, and the language keys that the code used were missing.
 

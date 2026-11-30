@@ -52,9 +52,14 @@ def _install_pyxavi_stand_in():
         def set(self, key, value): self[key] = value
 
     class Config:
-        def __init__(self, filename=None):
-            with open(filename) as handle:
-                self.d = yaml.safe_load(handle) if filename else {}
+        def __init__(self, filename=None, params=None):
+            if filename:
+                with open(filename) as handle:
+                    self.d = yaml.safe_load(handle) or {}
+            else:
+                self.d = dict(params or {})
+
+        def get_all(self): return self.d
 
         def get(self, key, default=None):
             cur = self.d
@@ -96,7 +101,11 @@ def _install_genai_stand_in():
     errors = types.ModuleType("google.genai.errors")
     errors.ClientError = errors.ServerError = _Error
     genai_types = types.ModuleType("google.genai.types")
-    genai_types.Schema = genai_types.HttpOptions = genai_types.GenerateContentConfig = _Anything
+    genai_types.Schema = genai_types.GenerateContentConfig = _Anything
+
+    class _HttpOptions:
+        def __init__(self, timeout=None, **kwargs): self.timeout = timeout   # The real one keeps it, in milliseconds.
+    genai_types.HttpOptions = _HttpOptions
     genai_types.Type = type("Type", (), {k: k for k in ("OBJECT", "ARRAY", "STRING", "INTEGER", "BOOLEAN")})
     genai = types.ModuleType("google.genai")
     genai.types, genai.errors, genai.Client = genai_types, errors, _Anything
@@ -170,13 +179,16 @@ def cfg(tmp: str, **overrides) -> Config:
     merged.update(read_yaml(os.path.join(FIXTURES, "memory_preload.yaml")))
     merged["app"] = {"supported_languages": ["en", "ca", "de", "es"], "default_language": "ca"}
     merged["storage"] = {"path": tmp + "/"}
+    # The Config is read-only: the overrides go into what is written, so the Config is born with them.
+    for key, value in overrides.items():
+        node, parts = merged, key.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = value
     file_path = os.path.join(tmp, "test_config.yaml")
     with open(file_path, "w") as handle:
         yaml.safe_dump(merged, handle, allow_unicode=True)
-    config = Config(filename=file_path)
-    for key, value in overrides.items():
-        config.set(key, value)
-    return config
+    return Config(filename=file_path)
 
 
 def methods_of(relative_path: str, names: list[str], namespace: dict = None):

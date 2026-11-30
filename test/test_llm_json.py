@@ -97,28 +97,36 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(len(FakeClient.calls), 1)
 
     def test_the_settings_of_the_first_block_that_defines_them_win(self):
-        self.config.set("lists.translation.retries", 2)
-        self.config.set("lists.translation.backoff_seconds", 7)
-        self.config.set("memory.summarization.retries", 9)
-        self.config.set("memory.summarization.request_timeout_seconds", 33)
+        self.config = cfg(tempfile.mkdtemp(), **{
+            "lists.translation.retries": 2,
+            "lists.translation.backoff_seconds": 7,
+            "memory.summarization.retries": 9,
+            "memory.summarization.request_timeout_seconds": 33,
+            # The dist defines it in the lists block: here the first block must not have it, to see the second one used.
+            "lists.translation.request_timeout_seconds": None,
+        })
         FakeClient.script = [server_error() for _ in range(5)]
         self.llm().request("p", None, settings=["lists.translation", "memory.summarization"])
         self.assertEqual(len(FakeClient.calls), 2)          # From the first block.
         self.assertEqual(self.slept, [7])                   # From the first block.
-        # The timeout was not in the first block: from the second (the stand-in of the tests does not keep it).
-        self.assertEqual(getattr(FakeClient.timeouts[0], "timeout", 33000), 33000)
+        # The timeout was not in the first block: from the second (in milliseconds).
+        self.assertEqual(FakeClient.timeouts[0].timeout, 33000)
 
     def test_the_time_budget_stops_the_tries(self):
-        self.config.set("lists.translation.backoff_seconds", 100)
-        self.config.set("lists.translation.max_total_seconds", 50)
+        self.config = cfg(tempfile.mkdtemp(), **{
+            "lists.translation.backoff_seconds": 100,
+            "lists.translation.max_total_seconds": 50,
+        })
         FakeClient.script = [server_error(), Response("{}")]
         self.assertIsNone(self.llm().request("p", None, settings=["lists.translation"]))
         self.assertEqual((len(FakeClient.calls), self.slept), (1, []))
 
     def test_the_lists_do_not_read_memory_settings(self):
         # The lists asked for their own block: what the memory defines must not change them.
-        self.config.set("memory.consolidation.retries", 9)
-        self.config.set("memory.summarization.retries", 9)
+        self.config = cfg(tempfile.mkdtemp(), **{
+            "memory.consolidation.retries": 9,
+            "memory.summarization.retries": 9,
+        })
         FakeClient.script = [server_error() for _ in range(10)]
         self.llm().request("p", None, settings=["lists.translation"])
         self.assertEqual(len(FakeClient.calls), self.config.get("lists.translation.retries"))

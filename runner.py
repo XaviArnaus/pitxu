@@ -211,6 +211,9 @@ def initialize() -> tuple[Config, Logger, Dictionary]:
     # patch_time()
     config = ConfigLoader.load_config_files()
     logger = load_logger(config=config)
+    # What is not valid is reported and replaced by its default, here and once: a Config is never changed after this.
+    from pitxu.lib.utils.memory_config_validator import MemoryConfigValidator
+    config = MemoryConfigValidator.sanitized(config, logger)
     parameters = Dictionary({
         "base_path": ROOT_DIR,
         "api_key": os.getenv("API_KEY", None),
