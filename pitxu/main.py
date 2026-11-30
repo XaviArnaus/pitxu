@@ -1347,6 +1347,7 @@ class Main(BaseMain):
             params.set("audio_parameters", self._audio_parameters) # Also needed by the Preprocessor
             # The turns of the clients, if they are available (public mode).
             params.set("remote_turns", self._remote_turns)
+            params.set("main_event_loop", asyncio.get_running_loop())
 
             self._server = Server(config=self._xconfig, params=params)
             self._server.initialize()

@@ -249,6 +249,20 @@ class RemoteTurnController:
                 return True
             return self._in_discard_window("empty notice")
 
+    def client_of(self, turn_id: str) -> str | None:
+        """ The client that has this turn (None if it is not the active one). Whoever is not that client cannot touch it. """
+        with self._mutex:
+            state = self._states.get(turn_id)
+            return state.turn.client_id if state is not None and self._lock.is_active(turn_id) else None
+
+    @property
+    def transcription_timeout(self) -> float:
+        return self._transcription_timeout
+
+    @property
+    def answer_timeout(self) -> float:
+        return self._answer_timeout
+
     def has_turn(self) -> bool:
         with self._mutex:
             return self._current_state() is not None
@@ -305,8 +319,20 @@ class RemoteTurnController:
         if state.phase in (Phase.STREAMING, Phase.AWAITING_FINAL):
             self._safely(lambda: self._queue.put(SttMarker.RESET))
         if state.final is not None and not state.final.done():
-            state.final.cancel()
+            self._cancel_future(state.final)
         self._safely(lambda: self._host.end_remote_turn(state.turn, outcome))
+
+    @staticmethod
+    def _cancel_future(future: asyncio.Future):
+        """ The future belongs to the event loop of Main, and the cancel may come from the thread of the server: it is asked to the loop. """
+        try:
+            loop = future.get_loop()
+            if loop.is_running() and not loop.is_closed():
+                loop.call_soon_threadsafe(future.cancel)
+                return
+        except Exception:
+            pass
+        future.cancel()
 
     async def _wait_for(self, state: _TurnState, awaitable, timeout: float):
         """

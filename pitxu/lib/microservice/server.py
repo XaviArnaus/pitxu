@@ -8,10 +8,13 @@ from pitxu.lib.speech_to_text.speech_to_text import SpeechToTextException
 from pitxu.lib.hardware import NetworkReader, PowerReader, SystemReader
 
 from flask import Flask, request, current_app
+import asyncio
 import base64
 import sys, logging
 
 from pitxu.lib.utils.xtime import Xtime
+from pitxu.lib.microservice.turn_endpoints import TurnEndpoints
+from pitxu.lib.core.client_registry import ClientRegistry
 
 class Server(PyXavi, MicroserviceBase):
 
@@ -27,6 +30,10 @@ class Server(PyXavi, MicroserviceBase):
     support = None
 
     stt_samplerate: int = None
+
+    # The turns of the clients (public mode): the controller of Main and the event loop where it works.
+    remote_turns = None
+    main_event_loop = None
 
     VERBOSE_DEBUG: bool = False
     FLASK_LIB_LOG_LEVEL: int = logging.INFO
@@ -69,6 +76,11 @@ class Server(PyXavi, MicroserviceBase):
             else:
                 self._xlog.debug("Server: No STT samplerate provided in params or config, using default gathered from microphone input.")
         
+        # The turns of the clients. Only the public mode has them, and Main only gives them if it can.
+        if self._xconfig.get("app.execution_mode", "") == "public":
+            self.remote_turns = params.get("remote_turns") if params.key_exists("remote_turns") else None
+            self.main_event_loop = params.get("main_event_loop") if params.key_exists("main_event_loop") else None
+
         # Set the log levels for the Piper libraries based on the configuration
         self.FLASK_LIB_LOG_LEVEL = self._xconfig.get("libs_logger.flask.loglevel", self.FLASK_LIB_LOG_LEVEL)
         self._log_debug("Setting Server log level to: " + str(self.FLASK_LIB_LOG_LEVEL))
@@ -105,6 +117,22 @@ class Server(PyXavi, MicroserviceBase):
                 self.server.config['stt'] = Vosk(config=self._xconfig, params=self._xparams)
                 self.server.config['output_interaction'] = self.output_interaction
                 self.server.config['support'] = self.support
+
+        # The endpoints of the turns, with the token of every client. Without the registry nobody gets in.
+        if self._xconfig.get("app.execution_mode", "") == "public":
+            registry = ClientRegistry(self._xconfig.get("server.clients_file", "storage/clients.yaml"))
+            self.server.config['client_registry'] = registry
+            if self.remote_turns is not None and self.main_event_loop is not None:
+                loop = self.main_event_loop
+                self.server.config['turn_endpoints'] = TurnEndpoints(
+                    controller=self.remote_turns,
+                    registry=registry,
+                    run_in_loop=lambda coroutine, timeout: asyncio.run_coroutine_threadsafe(coroutine, loop).result(timeout),
+                    logger=self._xlog)
+                self.server.config['remote_turns'] = self.remote_turns
+                if registry.is_empty():
+                    self._xlog.warning("🟠 The turns of the clients are available, but no client is registered: " +
+                                       "create one with `bin/pitxu generate_token <client_id>`.")
 
         # Start the server
         self.start_server()
@@ -222,7 +250,9 @@ class Server(PyXavi, MicroserviceBase):
             },
             "reports": {
                 "power_throttle": power_throttle if power_throttle is not None else "N/A"
-            }
+            },
+            # Who has the speech pipeline (only in the public mode): the client can tell why before asking for a turn.
+            "turn": current_app.config['remote_turns'].snapshot() if current_app.config.get('remote_turns') is not None else None,
         }
     
     # Endpoint to receive an audio byte array to make it through the pipeline
@@ -428,6 +458,52 @@ class Server(PyXavi, MicroserviceBase):
                 "error": error
             }
         
+    # ------- The turns of the clients (public mode). See docs/client_turns.md. -------
+
+    @staticmethod
+    def _turn_response(result: tuple):
+        status, body = result
+        return body, status
+
+    @staticmethod
+    def _turn_endpoints() -> TurnEndpoints | None:
+        return current_app.config.get('turn_endpoints')
+
+    @server.route('/turn/start', methods=['POST'])
+    def turn_start():
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.start(request.headers, request.get_json(silent=True)))
+
+    @server.route('/turn/<turn_id>/audio', methods=['POST'])
+    def turn_audio(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.audio(request.headers, turn_id, request.get_json(silent=True)))
+
+    @server.route('/turn/<turn_id>/end', methods=['POST'])
+    def turn_end(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.end(request.headers, turn_id, request.get_json(silent=True)))
+
+    @server.route('/turn/<turn_id>/answer', methods=['GET'])
+    def turn_answer(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.answer(request.headers, turn_id))
+
+    @server.route('/turn/<turn_id>/cancel', methods=['POST'])
+    def turn_cancel(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.cancel(request.headers, turn_id))
+
     @server.route('/synthesize', methods=['POST'])
     def synthesize():
         """
@@ -445,6 +521,14 @@ class Server(PyXavi, MicroserviceBase):
                 "status": "ko",
                 "error": "Local status mode. Limited functionality."
             }
+
+        # In the public mode the audio is only for the clients that have a token (the `server` mode is as it was).
+        if config.get("app.execution_mode", "") == "public":
+            registry = current_app.config.get('client_registry')
+            token = ClientRegistry.token_from_header(request.headers.get("Authorization"))
+            if registry is None or registry.verify(token) is None:
+                logger.warning("🟠 A /synthesize request with a missing or wrong token.")
+                return {"status": "error", "error": "unauthorized"}, 401
 
         from pitxu.lib.interaction.interaction import Interaction
 
