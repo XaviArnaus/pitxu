@@ -263,7 +263,7 @@ class Main(PyXavi):
                     self._xlog.info("🏁 Closing was requested by a signal.")
                     self.close_nicely()
                 except (KeyboardInterrupt, SystemExit) as e:
-                    self._xlog.info("Pressed Control + C from Main.run() or received termination signal, exiting MainClientPTT run loop.")
+                    self._xlog.info("Pressed Control + C from Main.run() or received termination signal, exiting Main run loop.")
             
                 # Now that the pause has resumed, means that we are meant to close.
                 # Make sure we leave the state properly

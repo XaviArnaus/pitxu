@@ -32,7 +32,7 @@ The new `Xtime` helpers are `datetime_to_str`, `add_time` and `seconds_between`.
 [ ] `dsi_lcd/device_wrapper.py:58`: `datetime.now().strftime(...)`.
 [ ] `world/weather.py:97,162`, `main.py:2045`: `datetime.now().hour`. `Xtime.now().hour`.
 [ ] `main.py:1010,1016,1108,1822,2365`: `datetime.now()` and `timedelta`. `now`, `add_time`, `seconds_between`.
-[ ] `main_client_ptt.py:200,203,227,435,506,885`: `datetime.now()` and a `total_seconds()` difference. `now` and `seconds_between`.
+[ ] `main_client.py:200,203,227,435,506,885`: `datetime.now()` and a `total_seconds()` difference. `now` and `seconds_between`.
 
 ### Busy-flag checks in `main.py` that are not `Interaction.is_interaction_busy()`
 

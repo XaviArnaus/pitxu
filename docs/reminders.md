@@ -43,7 +43,7 @@ Reminders are **not looked up by the exact minute**: every minute (and every sec
 - **Marked as announced after the speech.** If the application dies while speaking they are announced again at the next start. If the speech fails, they are marked anyway, otherwise it would fail again every minute (see the log: "Error announcing the reminders").
 - **It stays on the screen, then Pitxu goes idle.** The reminders stay visible for `reminders.screen_hold_seconds` (5 by default, 0 to take them away with the speech), so whoever was not paying attention can still read them. On the screen there is the text (a list has the title "Reminders") and a smile with a ringing bell (`animations.reminder`, a composite like the listening one; empty for none). Both live by their own flag, `ANNOUNCEMENT_BUSY`, that `Main._announce_reminders()` raises before the speech and lowers after the hold, always (the speech and the mouth keep following the speaker flag). The same one is meant for anything else that Pitxu announces by itself (`Interaction.show_arbitrary_text_on_foreground_while_announcing()` and `show_animation_while_announcing()`, the same way as the ones while speaking). Then Pitxu goes idle right away, with no countdown: nobody is expected to answer, and an open microphone could take the TV for the user. A reply needs the trigger words (or the wake up button, the only way when only the button is wanted), and the chatbot knows what was announced, so "move it ten minutes later" works. If somebody wakes Pitxu up while the reminders are on the screen, it does not go idle.
 
-The PTT client keeps its own simpler announcement, one by one.
+The client keeps its own simpler announcement, one by one.
 
 ## Pitxu remembers it
 

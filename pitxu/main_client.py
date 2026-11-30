@@ -27,7 +27,7 @@ import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 
-class MainClientPTT(PyXavi):
+class MainClient(PyXavi):
 
     _state: AppState = None
     
@@ -74,7 +74,7 @@ class MainClientPTT(PyXavi):
     GERMAN: str = "de"
     SPANISH: str = "es"
 
-    PUSH_TO_TALK_BUTTON: str = "side"
+    TRIGGER_BUTTON: str = "side"
 
     SCHEDULER_LIB_LOGLEVEL = logging.WARNING
     TZLOCAL_LIB_LOGLEVEL = logging.INFO
@@ -83,7 +83,7 @@ class MainClientPTT(PyXavi):
 
     def __init__(self, config: Config = None, params: Dictionary = None):
 
-        super(MainClientPTT, self).init_pyxavi(config=config, params=params)
+        super(MainClient, self).init_pyxavi(config=config, params=params)
 
         # Handle SIGTERM for graceful shutdown
         signal.signal(signal.SIGTERM, self._handle_signal)
@@ -155,7 +155,7 @@ class MainClientPTT(PyXavi):
                 #
                 # The idea here is to set all callbacks for all actions, to avoid running a forever loop.
                 #
-                self._interaction.show_init_phases(8, text="↩️  PTT Callbacks")
+                self._interaction.show_init_phases(8, text="↩️  Button Callbacks")
 
                 # Initialize the flags
                 dictate_count = 0
@@ -171,7 +171,7 @@ class MainClientPTT(PyXavi):
                 # Also I did tests with the "when_held" besides "when pressed", and work as expected but still calls the callback 
                 # when pressing, repeating the call to the callback, and being then weak on the control.
 
-                def on_button_interact(button, cls: MainClientPTT = None, button_name: str = None, flags: dict = {}):
+                def on_button_interact(button, cls: MainClient = None, button_name: str = None, flags: dict = {}):
 
                     # Init.
                     question = ""
@@ -309,7 +309,7 @@ class MainClientPTT(PyXavi):
                             else:
                                 error = str(stte)
 
-                            cls._xlog.error("🛑 Error during SpeechToText recognition in MainClientPTT: " + error)
+                            cls._xlog.error("🛑 Error during SpeechToText recognition in MainClient: " + error)
                             question = None
 
                         # We have the answer, unset the busy state.
@@ -436,7 +436,7 @@ class MainClientPTT(PyXavi):
                     
                     # Now that we spoke the answer, behave according to the exit intention of the text.
                     if text_has_exit_intention:
-                        cls._xlog.info("Exit intention detected in the transcription, closing MainClientPTT nicely.")
+                        cls._xlog.info("Exit intention detected in the transcription, closing MainClient nicely.")
                         cls.close_nicely()
 
                 # Embedding the general flags into a var to be passed into the callbacks.
@@ -447,22 +447,22 @@ class MainClientPTT(PyXavi):
                     "have_connection": None
                 }
 
-                # Set the press callback for the Push To Talk button
+                # Set the press callback for the trigger button
                 self._buttons.set_pressed_callback(
-                    button_name=self.PUSH_TO_TALK_BUTTON, 
+                    button_name=self.TRIGGER_BUTTON, 
                     callback=on_button_interact, 
                     kargs={
                         "cls": self,
-                        "button_name": self.PUSH_TO_TALK_BUTTON,
+                        "button_name": self.TRIGGER_BUTTON,
                         "flags": flags
                     })
-                # Set the release callback for the Push To Talk button
+                # Set the release callback for the trigger button
                 self._buttons.set_released_callback(
-                    button_name=self.PUSH_TO_TALK_BUTTON, 
+                    button_name=self.TRIGGER_BUTTON, 
                     callback=on_button_interact, 
                     kargs={
                         "cls": self,
-                        "button_name": self.PUSH_TO_TALK_BUTTON,
+                        "button_name": self.TRIGGER_BUTTON,
                         "flags": flags
                     })
 
@@ -489,7 +489,7 @@ class MainClientPTT(PyXavi):
                         
                         await asyncio.sleep(self._seconds_before_check_within_interaction)
                     except (KeyboardInterrupt, SystemExit):
-                        raise KeyboardInterrupt("Pressed Control + C while waiting for connectivity in MainClientPTT run loop.")
+                        raise KeyboardInterrupt("Pressed Control + C while waiting for connectivity in MainClient run loop.")
 
                 # Welcome greeting
                 sw_greeting = self._stopwatch.start(name="greeting")
@@ -525,7 +525,7 @@ class MainClientPTT(PyXavi):
                     while True:
                         await asyncio.sleep(1)
                 except (KeyboardInterrupt, SystemExit) as e:
-                    self._xlog.info("Pressed Control + C from MainClient.run() or received termination signal, exiting MainClientPTT run loop.")
+                    self._xlog.info("Pressed Control + C from MainClient.run() or received termination signal, exiting MainClient run loop.")
 
                 # Now that the pause has resumed, means that we are meant to close.
                 # Make sure we leave the state properly
@@ -539,7 +539,7 @@ class MainClientPTT(PyXavi):
         except KeyboardInterrupt:
             self._xlog.info("Pressed Control + C from MainClient")
         except Exception as e:
-            self._xlog.error("🛑 Error in MainClientPTT run loop: " + str(e))
+            self._xlog.error("🛑 Error in MainClient run loop: " + str(e))
             self._xlog.error(full_stack())  
         
         # However it happened, just close nicely.
@@ -554,7 +554,7 @@ class MainClientPTT(PyXavi):
 
     def _instantiate(self):
         """
-        The initialization of the MainClientPTT itself, what you would include in __init__()
+        The initialization of the MainClient itself, what you would include in __init__()
         """
         # Initialize State
         self._state = AppState(config=self._xconfig, params=self._xparams)
@@ -647,12 +647,12 @@ class MainClientPTT(PyXavi):
             button_names = list(self._buttons.buttons.keys())
             self._xlog.info(f"Initialized buttons: {button_names}")
 
-            if self.PUSH_TO_TALK_BUTTON not in button_names:
-                self._xlog.warning(f"🟠 Push to talk button '{self.PUSH_TO_TALK_BUTTON}' not found in initialized buttons: {button_names}. " +
-                                   f"Assigning Push To Talk functionality to the first button in the list: {button_names[0]}")
-                self.PUSH_TO_TALK_BUTTON = button_names[0]
+            if self.TRIGGER_BUTTON not in button_names:
+                self._xlog.warning(f"🟠 Trigger button '{self.TRIGGER_BUTTON}' not found in initialized buttons: {button_names}. " +
+                                   f"Assigning the trigger functionality to the first button in the list: {button_names[0]}")
+                self.TRIGGER_BUTTON = button_names[0]
         else:
-            self._xlog.error("No buttons initialized. Push to Talk functionality will not be available. Closing.")
+            self._xlog.error("No buttons initialized. The trigger button will not be available. Closing.")
             self.close_nicely(avoid_final_exit=False)
 
     def _load_language_statics(self):

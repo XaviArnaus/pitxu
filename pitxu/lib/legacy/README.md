@@ -11,7 +11,7 @@ Code that is not part of the main pipeline anymore, but that is not removed yet.
 | Package | State |
 |---|---|
 | `canvas` | Canvas V1. Only used by `eink` and `lcd`. Goes away when both are off it. |
-| `lcd` | **Active**: ST7789 HAT for the PTT client mode. Waiting for its migration to `canvas_v2`. |
+| `lcd` | **Active**: ST7789 HAT for the client mode. Waiting for its migration to `canvas_v2`. |
 | `eink` | Not used. |
 | `macros_legacy.py` | Old drawing macros of Canvas V2. Never instantiated. |
 | `macros_background_led.py` | The LED-emulation shapes of the background effects (mouth, scanner, countdown bar, init phase, cross), written for the tall top-left area. Replaced by the rectangles in `MacrosBackground`. Never instantiated. |
