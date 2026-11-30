@@ -1,0 +1,253 @@
+# Client turns: the contract between the Client and Main
+
+**Status: DESIGN, decisions taken (2026-11-30). Nothing of this is implemented yet.**
+
+The Client (Pi Zero) is an extension of Main (Pi 5): one chatbot session, one memory, the same lists and reminders. The
+Client captures a **turn** (the user speaks, the Client sends the audio), Main transcribes it with its own
+FasterWhisperStream, asks the shared chatbot, and returns the answer. The Client shows it and says it.
+
+This document defines the *turn*: who owns the microphone pipeline of Main, the endpoints, and the rules when it is busy.
+The `server` execution mode (`/transcribe`, `/ask_chatbot`, `/synthesize`) is not touched: the endpoints below are added
+in the `public` mode only.
+
+## 1. The turn lock and the hold time
+
+Main has one speech-to-text pipeline. It can serve one owner at a time. The **turn lock** covers only the *active* part of
+an interaction: audio coming in, transcribing, thinking, speaking, announcing.
+
+| Owner | What it is |
+|---|---|
+| `NONE` | Nobody has the pipeline. Main may listen to its own microphone for the trigger words (ambient). |
+| `LOCAL` | A local interaction is active: the user speaks to Main, Main thinks, speaks or announces reminders. |
+| `REMOTE(client_id, turn_id)` | A Client turn is active. |
+
+Rules:
+
+1. **Main has priority over its active interactions.** A remote turn cannot start while the owner is `LOCAL`.
+2. **Speech going on right now is also `LOCAL`.** If Main's VAD detects speech at this moment, the remote turn is refused
+   with `local_speech` (and a retry hint).
+3. **A remote turn preempts the ambient listening.** If none of the above applies, the audio that Main may be
+   transcribing is only ambient: it is discarded (`SttMarker.RESET`) and Main's microphone is muted for the whole turn.
+4. **One remote turn at a time.** Another client gets `busy` with the reason `another_client`.
+5. **The turn has a lease.** It expires if the Client sends nothing for `remote.turn_lease_seconds` (the Client died, the
+   Wi-Fi went away). Expiring is a cancel: the pipeline is reset and the lock released.
+6. **It always ends** the same way: cancelled, expired, or answered. When it ends, **Main goes idle**: the same as
+   `_go_idle_now()` does after a local conversation (idle mode on, the hold time expired). Its microphone stays open for the
+   trigger words, except when only the wake up button is wanted, then it stays muted. There is no hold time for Main after
+   a remote turn: the use case is to interact with Main *or* with the Client, not both. A mixed use is an edge case.
+7. While the turn lasts, Main shows the status line **"📡 Remote use via Client"** (and a closing one when it ends).
+
+### The hold time is not a lock
+
+After an answer, the device that had the turn runs its own **hold time** (the window in which the user can go on). It
+is local state, not a lock: nothing is exclusive while it counts. Because both devices share the chatbot session, it
+does not matter which one had the previous turn:
+
+- a remote turn that starts while Main counts its hold time ends Main's listening phase and takes the pipeline;
+- a local interaction that starts while the Client counts its hold time just takes the pipeline; the Client's countdown
+  ends by itself, and its next press finds the lock free again.
+
+On the Client the hold time has one effect for now: **the screen stays on until it ends, and then goes idle**. A button
+press inside the window is a normal new turn (the button is already the explicit trigger). Hands-free continuation needs
+pause detection on the Zero and comes later.
+
+### What counts as `LOCAL`
+
+Any of these: the chatbot is busy, the speaker is busy, an announcement is on, Main is closing, or the nightly memory
+consolidation is running (it uses the chatbot). And speech going on right now (rule 2).
+
+### The reasons of a busy
+
+A refused turn answers HTTP 409 with `{"status": "busy", "reason": "...", "retry_after_seconds": n}`. The reasons are the
+vocabulary of the Client's display and voice:
+
+| Reason | Meaning |
+|---|---|
+| `local_speech` | Somebody is speaking to Main right now. |
+| `chatbot_busy` | Main is waiting for the chatbot. |
+| `speaking` | Main is speaking. |
+| `announcing` | Main is announcing reminders. |
+| `consolidating` | The nightly memory consolidation runs. |
+| `another_client` | Another client has the turn. |
+| `closing` | Main is shutting down. |
+
+## 2. The endpoints
+
+All of them are JSON. Every `/turn/*` call, and `/synthesize` in the `public` mode, **requires a token** (see section 6):
+`Authorization: Bearer <token>`. `/status` stays open (the Client uses it to know that Main is alive). A missing or wrong
+token is a 401 and Main does nothing else.
+
+### `POST /turn/start`
+
+```json
+{"kind": "voice"}
+```
+
+Granted (200):
+
+```json
+{"status": "ok", "turn_id": "t_20261130_101530_ab12", "audio": {"format": "pcm_s16le", "sample_rate": 16000,
+ "channels": 1, "chunk_bytes": 4000}, "lease_seconds": 20}
+```
+
+Refused (409): the busy answer above. `kind` is `voice` for now (the door for others: `text`). Who the client is comes
+from its token, not from the body.
+
+Main, when granting: takes the lock, resets the STT context, mutes the local microphone, shows the status line, and puts
+`SttMarker.START` in the STT capture queue.
+
+### `POST /turn/{turn_id}/audio`
+
+```json
+{"seq": 17, "data_b64": "..."}
+```
+
+One chunk of audio, in the format of the grant. `seq` starts at 0 and grows by 1: a repeated `seq` is ignored (the
+Client may retry), a gap is an error (`turn_gap`) and the turn is cancelled. Each call renews the lease. The chunk goes
+to the STT queue as it arrives (on-the-go streaming: the transcription runs while the user speaks). Response: `{"status":
+"ok", "partial": "..."}`. The partial is optional and for the Client's screen only.
+
+### `POST /turn/{turn_id}/end`
+
+```json
+{"last_seq": 41}
+```
+
+The user finished: Main puts the end marker (`None`) in the queue. The call returns when the final transcription is known
+(or the timeout `speech-to-text.transcription_timeout` passes):
+
+```json
+{"status": "ok", "transcription": "what time is it", "language": "en"}
+```
+
+An empty transcription is `{"status": "empty"}`, and the lock is released.
+
+### `GET /turn/{turn_id}/answer`
+
+Long poll: it returns once the shared chatbot answered (timeout configurable). Main asks the chatbot with the
+transcription, **without** its local effects (no local thinking effect, no local speech):
+
+```json
+{"status": "ok", "text": "It is ten thirty.", "emotion": "neutral",
+ "function_calls": [{"name": "show_time", "arguments": {}}], "end_of_conversation": false}
+```
+
+`function_calls` are what the Client's Reactions have to react on (see "Tools"). Releasing the lock happens here, when
+this response is delivered (or the Client cancels / the lease expires).
+
+### `POST /turn/{turn_id}/cancel`
+
+Always allowed, always idempotent. Resets the STT context, releases the lock.
+
+### `POST /synthesize` (already exists)
+
+The second call: the Client sends the text of the answer and gets its audio, and plays it. The Zero cannot run the voice
+model, so this stays on Main. It is not part of the lock: it may run after the turn was released.
+
+`GET /turn/{id}/answer` takes the place of `/ask_chatbot` for the Client: it belongs to a turn (lock, lease, no local
+effects). `/ask_chatbot` stays as it is for the `server` mode.
+
+### `GET /status` (already exists)
+
+Gets a `turn` block: `{"owner": "NONE|LOCAL|REMOTE", "client_id": ..., "busy_reason": ...}`, so the Client can show
+the reason before trying. It does not need a token, so the block carries no more than that.
+
+## 3. The flow
+
+```
+Client                                   Main
+  | POST /turn/start ------------------> lock? mute mic, RESET, START marker, status line
+  | <------------------ 200 turn_id
+  | POST /turn/t/audio  (x N) ---------> queue.put(chunk)  -- STT works while the user speaks
+  | POST /turn/t/end ------------------> queue.put(None)
+  | <------------------ transcription
+  | GET  /turn/t/answer ---------------> chatbot (shared session), tools run in Main
+  | <------------------ text, emotion, function_calls
+  | POST /synthesize ------------------> Piper
+  | <------------------ audio              (lock was released with the answer)
+```
+
+On the Client the trigger button maps to it: **first press** = `start` and start sending; **second press** = `end`.
+(Later: end by a long pause, with the same endpoints.)
+
+## 4. Inside Main
+
+- **`TurnLock`**: a small class, no hardware: `try_acquire(client_id)` → granted or the busy reason, `release(turn_id)`,
+  `touch(turn_id)` (the lease), `expired()`, `owner`. Tested on its own.
+- **Where the audio goes**: the FasterWhisperStream already has one entry queue with `START`, chunks, `None`, `RESET`.
+  A remote turn writes in the same queue. While a remote turn lasts, the local `CaptureHandler` does not write (the
+  microphone is muted).
+- **Where the transcription goes**: the two callbacks of the stream (`finished`, `empty`) go through a *router* in Main:
+  if the owner is `REMOTE`, the transcription resolves the turn's future; if not, the local flow as today.
+- **The shared chatbot**: `ask_async` is the same call. What changes is what surrounds it: for a remote turn, Main does
+  not show thinking on its displays, does not speak, and does not give itself a hold time. It does keep the
+  conversation history and the memory summary as they are.
+- **The Flask thread**: the endpoints run in the Server's thread and talk to the Main's event loop with
+  `run_coroutine_threadsafe`, the way the rest of Main already does with callbacks.
+
+## 5. Tools
+
+Today the Client also reacts to tool calls (animations, language change, ending the conversation, shutdown). With a shared
+session the tools run in Main, and the Client only receives `function_calls`. Two kinds:
+
+- **Information tools** (lists, reminders, memory, search, maps): they run in Main, their result goes in the answer. No
+  difference between a local and a remote turn.
+- **Device tools** (volume, power, shutdown, language of the *device*, the displays): they act on a device. In a remote
+  turn they must not act on Main by mistake. Proposal for v1: a config list `remote.blocked_tools`, enforced where the tool
+  is called, that answers the model "not available from this device"; the Client reacts on its own subset of
+  `function_calls` (animations, end of conversation). The rest is for a later step, once the Client has its own tools
+  (GPS, temperature...).
+
+## 6. Security: tokens per client
+
+Every Client has its own token. Main keeps the list of allowed clients, and checks the token of every `/turn/*` and
+`/synthesize` call. No registration protocol: one command on Main.
+
+- **The registry**: `storage/clients.yaml` (not in git). For each client: its id, the **hash** of its token (SHA-256: the
+  token is long and random, so a plain hash is enough), when it was created and when it was last used. The token itself is
+  never stored in Main.
+- **The check**: the token of the request is hashed and compared in constant time (`hmac.compare_digest`). It identifies
+  the client: the id of a turn always comes from the registry. The file is read when it changes, so adding or revoking a
+  client does not need a restart.
+- **The command** (`bin/pitxu`, with the same pattern as the other utilities):
+
+  ```
+  bin/pitxu generate_token <client_id>   # creates the token, shows it ONCE on the screen, and registers it
+  bin/pitxu clients                      # lists the allowed clients and when they were last used
+  bin/pitxu revoke_token <client_id>     # removes it
+  ```
+
+  `generate_token` on an existing id replaces its token (rotation). It prints the two lines to copy into the `.env` of the
+  Client:
+
+  ```
+  PITXU_CLIENT_ID=pitxu-zero-1
+  PITXU_SERVER_TOKEN=<the token>
+  ```
+- **Mandatory**: with no registered client, `/turn/*` and `/synthesize` answer 401 to everybody. The Client reads its
+  two values from its `.env`; without them it tells so on its screen instead of trying.
+- **Not covered** (it is a home network): encryption in transit (plain HTTP), limits of requests. A leaked token is
+  revoked with one command.
+
+## 7. Open decisions
+
+None for now. The decisions of the review are taken:
+
+| Decision | Taken |
+|---|---|
+| Speech going on right now | Refuse with `local_speech`. |
+| Hold time | Local state of each device, not a lock. A new turn of the other device ends it. On the Client: screen on, then idle. |
+| Answer and audio | Two calls: `/turn/{id}/answer`, then `/synthesize`. |
+| After a remote turn | Main goes idle (microphone for trigger words unless only the button is wanted). |
+| Token | Per client, mandatory, generated with `bin/pitxu generate_token`. |
+| Several clients | Known by the registry of tokens; one remote turn at a time. Anything more (names, permissions) later. |
+
+## 8. Order of implementation (Chapter 2)
+
+1. `TurnLock` and its tests.
+2. The registry of clients and tokens (`storage/clients.yaml`), the check, and the `bin/pitxu` commands, with tests.
+3. The router of the transcription callbacks and the gating of the local audio in Main, with tests.
+4. The remote turn controller in Main (start, audio, end, answer, cancel, lease, back to idle).
+5. The endpoints in the Server (`public` mode only), with the token check.
+6. The Client class of the microservice (`start_turn`, `send_audio`, `end_turn`, `answer`, `cancel`) and its `.env` values.
+7. The status line, the `turn` block in `/status`, the cleanup of the `dd(...)` leftovers, and this document, updated.
