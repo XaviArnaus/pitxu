@@ -1,3 +1,6 @@
+import functools
+import inspect
+
 from pyxavi import Config, Dictionary
 
 from pitxu.lib.abstract.pyxavi import PyXavi
@@ -21,9 +24,69 @@ class ChatbotSessionManager(PyXavi):
 
     session_handlers = {}
     tools = []
-    
+
+    # The tools that act on the device of Main. While a Client has the turn they must not run on Main by mistake: the
+    # model is told they are not available. It can be changed in `remote.blocked_tools` (an empty list blocks nothing).
+    DEFAULT_REMOTE_BLOCKED_TOOLS = (
+        "set_local_system_speaker_volume_level",
+        "set_local_system_speaker_mute_status",
+        "set_local_system_microphone_volume_level",
+        "set_local_system_microphone_mute_status",
+        "shutdown_local_machine",
+        "reboot_local_machine",
+        "restart_system",
+        "turn_off_screen",
+        "turn_on_screen",
+        "change_system_language",
+    )
+    BLOCKED_TOOL_ANSWER = "Error: this action is not available from this device."
+
+    # Tells if a Client has the turn right now. Main sets it. Without it nothing is ever blocked.
+    _remote_turn_active: callable = None
+
     def __init__(self, config: Config, params: Dictionary):
         super(ChatbotSessionManager, self).init_pyxavi(config=config, params=params)
+
+    def set_remote_turn_guard(self, is_remote_turn_active: callable):
+        """ Main gives the function that tells if a Client has the turn. It is asked every time a blocked tool is called. """
+        self._remote_turn_active = is_remote_turn_active
+
+    def _blocked_remote_tool_names(self) -> set:
+        names = self._xconfig.get("remote.blocked_tools", None)
+        if names is None:
+            names = self.DEFAULT_REMOTE_BLOCKED_TOOLS
+        return set(names or ())
+
+    def _guard_tool(self, tool: callable) -> callable:
+        """
+        The same tool (same name, signature and description for the model) that, while a Client has the turn, does not run and
+        answers that it is not available.
+        """
+        manager = self
+
+        def is_blocked() -> bool:
+            guard = manager._remote_turn_active
+            try:
+                return bool(guard()) if guard is not None else False
+            except Exception:
+                # If it cannot be known, better not to touch the device.
+                return True
+
+        if inspect.iscoroutinefunction(tool):
+            @functools.wraps(tool)
+            async def guarded(*args, **kwargs):
+                if is_blocked():
+                    manager._xlog.warning(f"ChatbotSessionManager: tool [{tool.__name__}] blocked, a Client has the turn.")
+                    return manager.BLOCKED_TOOL_ANSWER
+                return await tool(*args, **kwargs)
+        else:
+            @functools.wraps(tool)
+            def guarded(*args, **kwargs):
+                if is_blocked():
+                    manager._xlog.warning(f"ChatbotSessionManager: tool [{tool.__name__}] blocked, a Client has the turn.")
+                    return manager.BLOCKED_TOOL_ANSWER
+                return tool(*args, **kwargs)
+        return guarded
 
     async def initialize(self):
 
@@ -89,9 +152,12 @@ class ChatbotSessionManager(PyXavi):
         self._xlog.debug("ChatbotSessionManager: Setting up tools.")
         self.tools = []
         logging_tools_summary = []
+        blocked_names = self._blocked_remote_tool_names()
         for client_name, client in self.clients.items():
             if isinstance(client, Command):
-                tools_from_client = client.get_tool_definition()
+                tools_from_client = [
+                    self._guard_tool(tool) if tool.__name__ in blocked_names else tool
+                    for tool in client.get_tool_definition()]
                 logging_tools_summary.append((client_name, len(tools_from_client)))
                 self.tools.extend(tools_from_client)
         self.log_summary("Tools Initialization", logging_tools_summary)

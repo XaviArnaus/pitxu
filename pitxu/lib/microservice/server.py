@@ -1,4 +1,4 @@
-from pyxavi import Config, Dictionary, full_stack, dd
+from pyxavi import Config, Dictionary, full_stack
 
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.microservice.microservice_base import MicroserviceBase
@@ -274,7 +274,6 @@ class Server(PyXavi, MicroserviceBase):
 
         audio_data = request.json.get("data_bytes", None)
         audio_data_length = 0
-        dd(audio_data)
         if audio_data is not None:
             audio_data = base64.b64decode(audio_data)
             # audio_data = np.frombuffer(audio_data, dtype=np.int16)

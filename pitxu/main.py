@@ -1188,6 +1188,8 @@ class Main(BaseMain):
         self._xlog.info("Initialising Chatbot Session Manager")
         
         self._chatbot_session_manager = self._chatbot.get_session_manager()
+        # The tools that act on this device (volume, power, screen...) do not run while a Client has the turn.
+        self._chatbot_session_manager.set_remote_turn_guard(self._remote_turn_active)
         await self._chatbot_session_manager.start_session()
     
     async def _close_chatbot_session_manager(self) -> bool:

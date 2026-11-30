@@ -1,5 +1,5 @@
 import base64
-from pyxavi import Config, Dictionary, dd
+from pyxavi import Config, Dictionary
 
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.microservice.microservice_base import MicroserviceBase
@@ -136,7 +136,6 @@ class Client(PyXavi, MicroserviceBase):
             "data_bytes": encoded_bytes,
             "sample_rate": sample_rate
         })
-        dd(server_response)
         if server_response.get("status", "ko") == "ok":
             return {
                 "received_bytes_length": server_response.get("received_bytes_length", None),

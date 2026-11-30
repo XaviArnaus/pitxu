@@ -192,11 +192,15 @@ session the tools run in Main, and the Client only receives `function_calls`. Tw
 
 - **Information tools** (lists, reminders, memory, search, maps): they run in Main, their result goes in the answer. No
   difference between a local and a remote turn.
-- **Device tools** (volume, power, shutdown, language of the *device*, the displays): they act on a device. In a remote
-  turn they must not act on Main by mistake. Proposal for v1: a config list `remote.blocked_tools`, enforced where the tool
-  is called, that answers the model "not available from this device"; the Client reacts on its own subset of
-  `function_calls` (animations, end of conversation). The rest is for a later step, once the Client has its own tools
-  (GPS, temperature...).
+- **Device tools** (volume and mute of the speaker and the microphone, shutdown, reboot, the screen, the language of the
+  *device*): they act on a device. The SDK runs the tools by itself when the model asks for them, so they are blocked
+  where they are registered (`ChatbotSessionManager.initialize_tooling`): the ones in `remote.blocked_tools` are wrapped
+  (same name, signature and description for the model) and, while a Client has the turn, they do not run and answer
+  "Error: this action is not available from this device." The wrapper asks Main every time, so it works with the tools
+  registered before the turn. Without the key a default list is used (the same one as in `config/main.yaml.dist`); an
+  empty list blocks nothing. The callbacks of the screen are not affected: in a remote turn they do not run anyway. The
+  Client reacts on its own subset of `function_calls` (animations, end of conversation). The rest is for a later step,
+  once the Client has its own tools (GPS, temperature...).
 
 ## 6. Security: tokens per client
 
@@ -244,10 +248,24 @@ None for now. The decisions of the review are taken:
 
 ## 8. Order of implementation (Chapter 2)
 
-1. `TurnLock` and its tests.
-2. The registry of clients and tokens (`storage/clients.yaml`), the check, and the `bin/pitxu` commands, with tests.
-3. The router of the transcription callbacks and the gating of the local audio in Main, with tests.
-4. The remote turn controller in Main (start, audio, end, answer, cancel, lease, back to idle).
-5. The endpoints in the Server (`public` mode only), with the token check.
-6. The Client class of the microservice (`start_turn`, `send_audio`, `end_turn`, `answer`, `cancel`) and its `.env` values.
-7. The status line, the `turn` block in `/status`, the cleanup of the `dd(...)` leftovers, and this document, updated.
+All done.
+
+1. `TurnLock` (`pitxu/lib/core/turn_lock.py`).
+2. The registry of clients and tokens (`pitxu/lib/core/client_registry.py`, `storage/clients.yaml`) and the `bin/pitxu` commands.
+3. The router of the transcription callbacks and the gating of the local audio in Main.
+4. The remote turn controller (`pitxu/lib/core/remote_turns.py`).
+5. The endpoints (`pitxu/lib/microservice/turn_endpoints.py`, routes in `server.py`, `public` mode only), with the token check.
+6. The turn calls of the `Client` microservice, with the `.env` values.
+7. The block of the device tools, the config keys (`remote.*`, `server.clients_file`, `client.*` timeouts), the `turn` block in
+   `/status` and the `dd(...)` of the turn path removed.
+
+## 9. Trying it without a Client
+
+With Main in `public` mode and the token of a client in the `.env` of the machine that runs the test:
+
+```
+poetry run test -t remote_turn -a path/to/question.wav
+```
+
+The WAV must be mono, 16 bit, 16 kHz (it is refused with the reason otherwise). The test follows the whole turn (start,
+audio in chunks, end, answer, synthesis) and cancels it if a step fails, so Main is free again.

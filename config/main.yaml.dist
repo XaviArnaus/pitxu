@@ -115,6 +115,31 @@ lists:
       # Input
       %s
 
+# Clients that use this application from outside (`public` execution mode). See docs/client_turns.md.
+# Every client needs a token: `bin/pitxu generate_token <client_id>`.
+remote:
+  # [Integer] Seconds a turn lives without news of its client. Every chunk of audio renews it.
+  turn_lease_seconds: 20
+  # [Integer] Bytes of audio (16 kHz, 16 bit, mono) per chunk that the client is asked to send.
+  chunk_bytes: 4000
+  # [Integer] Seconds to wait for the answer of the chatbot to a remote turn.
+  answer_timeout_seconds: 60
+  # [List] Tools that act on this device (volume, power, screen, language). While a client has the turn they do not run:
+  #   the chatbot is told they are not available. An empty list blocks nothing. Without this key, these are blocked.
+  #   Restart to apply.
+  #   Be careful: uncomment only for Client run, never for Public or Local.
+  blocked_tools:
+  #  - set_local_system_speaker_volume_level
+  #  - set_local_system_speaker_mute_status
+  #  - set_local_system_microphone_volume_level
+  #  - set_local_system_microphone_mute_status
+  #  - shutdown_local_machine
+  #  - reboot_local_machine
+  #  - restart_system
+  #  - turn_off_screen
+  #  - turn_on_screen
+  #  - change_system_language
+
 # The doorbell: the processes ring each other when something changes in the shared memory,
 #   so the monitors and the waits sleep until then instead of asking again every few milliseconds.
 # Switches to tell if a problem comes from it. What is not here is on. Restart to apply.

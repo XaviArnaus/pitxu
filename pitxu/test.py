@@ -767,6 +767,39 @@ finally:
         except Exception:
             print(full_stack())
     
+    async def test_remote_turn(self, args: list = None):
+        """
+        A remote turn through the endpoints of Main, with no Client screen: it sends a WAV (mono, 16 bit, 16 kHz) and
+        follows the flow until the audio of the answer. Main must run in `public` mode, and the `.env` must have the token.
+
+        Usage: poetry run test -t remote_turn -a path/to/question.wav
+        """
+        try:
+            from pitxu.lib.microservice.client import Client
+            from pitxu.lib.microservice.turn_runner import read_wav_as_pcm, run_remote_turn, TurnRunnerError
+
+            if not args:
+                print("Usage: poetry run test -t remote_turn -a path/to/question.wav   (mono, 16 bit, 16 kHz)")
+                return
+            try:
+                pcm = read_wav_as_pcm(args[0])
+            except TurnRunnerError as e:
+                print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
+                return
+
+            client = Client(config=self._xconfig, params=self._xparams)
+            if not client.has_credentials():
+                print(TerminalColor.RED_BRIGHT + "PITXU_CLIENT_ID and PITXU_SERVER_TOKEN are missing in the .env "
+                      "(bin/pitxu generate_token <client_id> in Main gives them)." + TerminalColor.END)
+                return
+
+            result = run_remote_turn(client, pcm)
+            print(TerminalColor.GREEN_BRIGHT + "The turn worked." + TerminalColor.END if result["ok"]
+                  else TerminalColor.RED_BRIGHT + f"The turn failed at [{result['failed_at']}]: {result['error']}" + TerminalColor.END)
+
+        except Exception:
+            print(full_stack())
+
     async def test_one_run(self):
         try:
             self._xlog.info("Starting Test Run...")

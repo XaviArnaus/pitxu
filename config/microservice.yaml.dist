@@ -14,6 +14,9 @@ server:
   # [Integer] The sample rate to use for the transcription endpoint.
   # This will be set in the Vosk's Kaldi Recognizer settings in the server. Be sure that the value matches server and client.
   input_samplerate: 16000
+  # [String] The file with the clients that may use this application from outside, and the hash of their tokens (never the
+  # token). It is managed with `bin/pitxu generate_token`, `clients` and `revoke_token`. Only in `public` mode.
+  clients_file: "storage/clients.yaml"
 
 # Parameters related to the client connecting to the server endpoints for interacting with the server
 client:
@@ -26,3 +29,11 @@ client:
   # [Integer] The sample rate to use for the input audio.
   # This will be set in the Audio Input settings in the client. Be sure that the value matches server and client.
   input_samplerate: 16000
+  # [Integer] Seconds to wait for a normal call to the server (start a turn, send audio, cancel).
+  request_timeout_seconds: 10
+  # [Integer] Seconds added to what the server waits itself, in the calls where it waits (end of audio, answer).
+  turn_wait_margin_seconds: 15
+  # [Integer] Seconds the server may take to transcribe, as the client counts them (before adding the margin).
+  transcription_wait_seconds: 30
+  # [Integer] Seconds the server may take to answer, as the client counts them (before adding the margin).
+  answer_wait_seconds: 60
