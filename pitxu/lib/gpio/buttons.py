@@ -45,7 +45,8 @@ class Buttons(PyXavi):
             button_definitions = self._xconfig.get("gpio.buttons.devices", [])
             for button in button_definitions:
                 self.buttons[button["name"]] = self._new_button(
-                    button["name"], button["pin"], button["mocked_as"], pull_up=button.get("pull_up"))
+                    button["name"], button["pin"], button["mocked_as"],
+                    pull_up=button.get("pull_up"), bounce_time=button.get("bounce_time"))
                 self.button_pins_per_name[button["name"]] = button["pin"]
                 if not self.is_mocked():
                     self._ensure_poller(button["name"])
@@ -190,7 +191,8 @@ class Buttons(PyXavi):
             # What I want to achieve is only a single call to the callback.
             #return self.buttons[button_name].is_held
 
-    def _new_button(self, name: str, pin: int, mocked_as: str, pull_up: bool | None = None) -> MockedButton:
+    def _new_button(self, name: str, pin: int, mocked_as: str, pull_up: bool | None = None,
+                    bounce_time: float | None = None) -> MockedButton:
         if self.is_mocked():
             self._xlog.warning(f"Creating mocked button [{name}] for pin [{pin}] with key binding [{mocked_as}]")
             self.mocked_buttons_manager.add_button(name=name, pin=pin, mocked_as=mocked_as)
@@ -204,11 +206,17 @@ class Buttons(PyXavi):
             if pull_up is None:
                 pull_up = self._xconfig.get("gpio.buttons.pull_up", True)
             pull_up = bool(pull_up)
-            button = Button(pin, pull_up=pull_up)
+            # Seconds in which the changes of the pin after the first one are ignored (the contacts of a button bounce:
+            #   one press can be several events). Same order: its own, the general one, and none.
+            if bounce_time is None:
+                bounce_time = self._xconfig.get("gpio.buttons.bounce_time", None)
+            bounce_time = float(bounce_time) if bounce_time else None
+            button = Button(pin, pull_up=pull_up, bounce_time=bounce_time)
             # Which pin factory gpiozero ended up with decides if the events ever arrive (on a Pi 5 only the lgpio ones can read the pins).
             self._xlog.debug(
                 f"Button [{name}] on pin [{pin}] created with the pin factory "
-                f"[{type(Device.pin_factory).__name__}], pull_up: {pull_up}, pressed right now: {button.is_pressed}")
+                f"[{type(Device.pin_factory).__name__}], pull_up: {pull_up}, bounce_time: {bounce_time}, "
+                f"pressed right now: {button.is_pressed}")
             # The same app behaves differently as a service and in the foreground (a different environment): this is
             # what to compare between both logs.
             try:

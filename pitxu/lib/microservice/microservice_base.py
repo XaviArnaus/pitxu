@@ -30,7 +30,8 @@ class MicroserviceBase:
         """
         A request that never raises: whatever happens, the result is a dict with a `status`.
 
-        The errors of the transport are `unreachable` (no connection) and `timeout`; an answer that is not a JSON object
+        The errors of the transport are `unreachable` (no connection) and `timeout`, with a `detail` of the exception;
+        `timeout` may be a number, or a (connect, read) pair; an answer that is not a JSON object
         is `bad_response`, with the HTTP status code. What the server says (ok, busy, empty, error...) is returned as is.
         """
         url = self._build_url(endpoint=endpoint)
@@ -39,10 +40,10 @@ class MicroserviceBase:
                 response = requests.get(url, headers=headers, timeout=timeout)
             else:
                 response = requests.post(url, json=data, headers=headers, timeout=timeout)
-        except requests.exceptions.Timeout:
-            return {"status": "error", "error": "timeout"}
-        except requests.exceptions.RequestException:
-            return {"status": "error", "error": "unreachable"}
+        except requests.exceptions.Timeout as e:
+            return {"status": "error", "error": "timeout", "detail": self._describe(e)}
+        except requests.exceptions.RequestException as e:
+            return {"status": "error", "error": "unreachable", "detail": self._describe(e)}
         try:
             body = json.loads(response.content)
         except (ValueError, TypeError):
@@ -50,6 +51,11 @@ class MicroserviceBase:
         if not isinstance(body, dict) or "status" not in body:
             return {"status": "error", "error": "bad_response", "http_status": response.status_code}
         return body
+
+    @staticmethod
+    def _describe(exception: Exception) -> str:
+        """ What went wrong in a transport error, short: `unreachable` alone does not tell if it was DNS, a reset or a refusal. """
+        return f"{type(exception).__name__}: {exception}"[:200]
 
     def _build_url(self, endpoint: str):
         url = self.PROTOCOL + "://" + \

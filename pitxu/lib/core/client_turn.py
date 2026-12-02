@@ -62,6 +62,8 @@ class ClientTurn:
     DEFAULT_TAIL_SECONDS = 0.5
     # How long the worker sleeps waiting for audio.
     POLL_SECONDS = 0.05
+    # A chunk that takes longer than this to send is logged.
+    SLOW_CHUNK_SECONDS = 1.0
 
     def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
                  tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None):
@@ -214,7 +216,9 @@ class ClientTurn:
         self._ui.turn_starting()
 
         # 1. The turn
+        began = self._clock()
         reply = self._client.start_turn()
+        self._debug(f"⏱️ start_turn: {reply.get('status')} in {self._clock() - began:.2f}s")
         if reply.get("status") != "ok" or not reply.get("turn_id"):
             self._fail(reply)
         turn_id = reply["turn_id"]
@@ -245,7 +249,9 @@ class ClientTurn:
         if sent == 0:
             self._fail({"status": "empty"}, turn_id)
         self._ui.turn_processing()
+        began = self._clock()
         reply = self._client.end_turn(turn_id, sent - 1)
+        self._debug(f"⏱️ end_turn: {reply.get('status')} in {self._clock() - began:.2f}s ({sent} chunks sent)")
         self._stop_if_cancelled()
         if reply.get("status") == "empty":
             # Main is free already: nothing to cancel.
@@ -266,7 +272,9 @@ class ClientTurn:
         # 4. The answer
         with self._lock:
             self._state = TurnState.ANSWERING
+        began = self._clock()
         reply = self._client.answer(turn_id)
+        self._debug(f"⏱️ answer: {reply.get('status')} in {self._clock() - began:.2f}s")
         self._stop_if_cancelled()
         if reply.get("status") != "ok":
             self._fail(reply, turn_id)
@@ -322,7 +330,12 @@ class ClientTurn:
             got = True
 
     def _send(self, turn_id: str, seq: int, data: bytes, last_partial: str) -> tuple[int, str]:
+        began = self._clock()
         reply = self._client.send_audio(turn_id, seq, data)
+        took = self._clock() - began
+        if took > self.SLOW_CHUNK_SECONDS:
+            # A chunk is 1/8 s of audio: if sending it takes long the queue grows, and the network is the suspect.
+            self._warn(f"The chunk {seq} took {took:.2f}s to send ({reply.get('status')}).")
         if self._cancel_requested:
             raise _Stop("cancelled")
         if reply.get("status") != "ok":

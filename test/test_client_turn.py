@@ -116,6 +116,36 @@ class FlowTests(Case):
         self.assertEqual(self.ui.events, ["starting", "started", "processing", ("transcribed", "what time is it"),
                                           ("answered", "what time is it", "It is ten."), ("over", "finished", False)])
 
+    def test_the_steps_are_logged_with_what_they_took(self):
+        self.make()
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.wait_idle()
+        lines = "\n".join(self.turn._log.lines)
+        for step in ("start_turn: ok in", "end_turn: ok in", "answer: ok in"):
+            self.assertIn(step, lines)
+
+    def test_a_slow_chunk_is_logged_as_a_warning(self):
+        now = [0.0]
+
+        class SlowMain(Main):
+            def send_audio(self, turn_id, seq, data):
+                now[0] += 2.5
+                return super().send_audio(turn_id, seq, data)
+
+        self.make(main=SlowMain(), clock=lambda: now[0])
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.wait_idle()
+        self.assertTrue(any("The chunk 0 took 2.50s" in line for line in self.turn._log.lines), self.turn._log.lines)
+
+    def test_a_fast_chunk_is_not(self):
+        self.make()
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.wait_idle()
+        self.assertFalse(any("to send" in line for line in self.turn._log.lines))
+
     def test_the_conversation_ended_by_the_answer_is_told(self):
         self.make(ui=Ui(ends=True))
         self.press_and_wait_streaming()

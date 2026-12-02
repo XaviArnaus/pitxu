@@ -277,11 +277,23 @@ class HoldTimeTests(unittest.TestCase):
         self.assertEqual(names(holder), [])
         self.assertTrue(holder._holding)
 
-    def test_not_during_a_turn_nor_while_speaking(self):
-        for flags in ({"active": True}, {"speaker_busy": True}):
-            holder = make(since=99, **flags); holder._holding = True; holder._last_interaction_datetime = object()
+    def test_not_while_speaking(self):
+        holder = make(since=99, speaker_busy=True); holder._holding = True; holder._last_interaction_datetime = object()
+        holder._every_second_extras()
+        self.assertEqual(names(holder), [])
+
+    def test_during_a_turn_the_countdown_does_not_run_so_the_microphone_is_not_muted_in_the_middle(self):
+        # The mark is renewed every second: the hold time starts after the answer (turn_over), not at the press.
+        for since in (0, 10, 99):
+            holder = make(since=since, active=True); holder._holding = True; holder._last_interaction_datetime = object()
             holder._every_second_extras()
-            self.assertEqual(names(holder), [], flags)
+            self.assertEqual(names(holder), ["reset mark"], since)
+            self.assertTrue(holder._holding)
+
+    def test_during_a_turn_it_also_renews_the_mark_when_there_was_no_hold(self):
+        holder = make(active=True)
+        holder._every_second_extras()
+        self.assertEqual(names(holder), ["reset mark"])
 
     def test_nothing_without_a_hold(self):
         holder = make(since=99); holder._last_interaction_datetime = object()

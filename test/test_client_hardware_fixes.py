@@ -28,8 +28,8 @@ class Log:
 class FakeButton:
     created = []
 
-    def __init__(self, pin, pull_up=True):
-        self.pin, self.pull_up, self.is_pressed = pin, pull_up, False
+    def __init__(self, pin, pull_up=True, bounce_time=None):
+        self.pin, self.pull_up, self.bounce_time, self.is_pressed = pin, pull_up, bounce_time, False
         FakeButton.created.append(self)
 
 
@@ -46,13 +46,32 @@ class ButtonPolarityTests(unittest.TestCase):
         else:
             sys.modules["gpiozero"] = self._saved
 
-    def _new_button(self, own=None, **config):
+    def _new_button(self, own=None, own_bounce=None, **config):
         holder = methods_of(BUTTONS, ["_new_button"], {"os": os, "sys": sys, "MockedButton": object})()
         holder.is_mocked = lambda: False
         holder._xconfig = Config(**config)
         holder._xlog = Log()
-        holder._new_button("WAKE_UP", 17, "space", pull_up=own)
+        holder._new_button("WAKE_UP", 17, "space", pull_up=own, bounce_time=own_bounce)
         return holder, FakeButton.created[-1]
+
+    def test_there_is_no_debounce_by_default(self):
+        self.assertIsNone(self._new_button()[1].bounce_time)
+
+    def test_the_general_bounce_time_applies(self):
+        self.assertEqual(self._new_button(**{"gpio.buttons.bounce_time": 0.05})[1].bounce_time, 0.05)
+
+    def test_the_own_bounce_time_of_the_button_wins(self):
+        self.assertEqual(self._new_button(own_bounce=0.2, **{"gpio.buttons.bounce_time": 0.05})[1].bounce_time, 0.2)
+
+    def test_zero_is_no_debounce(self):
+        self.assertIsNone(self._new_button(own_bounce=0, **{"gpio.buttons.bounce_time": 0.05})[1].bounce_time)
+
+    def test_the_log_tells_the_bounce_time(self):
+        holder, _ = self._new_button(**{"gpio.buttons.bounce_time": 0.05})
+        self.assertTrue(any("bounce_time: 0.05" in line for line in holder._xlog.lines))
+
+    def test_the_definition_hands_over_its_own_bounce_time(self):
+        self.assertIn('bounce_time=button.get("bounce_time")', read_file(os.path.join(REPO, BUTTONS)))
 
     def test_it_is_pulled_up_by_default(self):
         _, button = self._new_button()

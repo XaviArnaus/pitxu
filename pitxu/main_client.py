@@ -331,6 +331,11 @@ class MainClient(BaseMain):
 
     def _every_second_extras(self):
         """ The hold time of the Client: after an answer the screen stays on, and then it goes idle. """
+        if self._turn is not None and self._turn.is_active():
+            # The hold time is what comes AFTER the answer (turn_over starts it). While a turn is in course the countdown
+            #   must not run: at 0% it would mute the microphone in the middle of what the user is saying.
+            self.reset_last_interaction_event_mark()
+            return
         if self._holding and not self._turn.is_active() and not self._interaction.is_speaker_busy() and \
                 self._last_interaction_datetime is not None and \
                 self.get_seconds_since_last_interaction() > self._seconds_to_hold_interaction_answer:

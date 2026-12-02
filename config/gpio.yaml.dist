@@ -12,6 +12,10 @@ gpio:
     #   False: the pin rests low and a press makes it high (PiSugar Whisplay HAT). If the log says
     #   "pressed right now: True" without touching the button, this is the opposite of what it should be.
     pull_up: True
+    # [Float] Real buttons only. Default for every button, that can override it with its own `bounce_time`. Seconds in which
+    #   the changes of the pin after the first one are ignored: the contacts of a cheap button bounce, and one press can be
+    #   several events (the log then shows many "PRESSED" within milliseconds). Unset or 0: no debounce. 0.05 is a good start.
+    # bounce_time: 0.05
     # Real buttons only. gpiozero tells about a press with an event, but on some starts the events never arrive
     #   (the pin reads fine). The poll reads the pin itself and covers a press whose event did not arrive.
     poll_fallback:
@@ -32,6 +36,8 @@ gpio:
         mocked_as: "space"
         # [Bool] Optional. Overrides `gpio.buttons.pull_up` for this button only.
         # pull_up: True
+        # [Float] Optional. Overrides `gpio.buttons.bounce_time` for this button only.
+        # bounce_time: 0.05
 
   # Fan definition
   fans:

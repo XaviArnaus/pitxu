@@ -7,7 +7,7 @@ from pitxu.lib.objects.chatbot_response import ChatbotResponse
 from pitxu.lib.utils.xtime import Xtime
 
 import numpy as np
-import os, logging
+import os, logging, time
 
 class Client(PyXavi, MicroserviceBase):
 
@@ -20,6 +20,12 @@ class Client(PyXavi, MicroserviceBase):
     DEFAULT_TURN_WAIT_MARGIN_SECONDS: float = 15
     DEFAULT_TRANSCRIPTION_WAIT_SECONDS: float = 30
     DEFAULT_ANSWER_WAIT_SECONDS: float = 60
+    # Seconds to wait for the connection alone: a network that does not even connect fails fast, instead of after the long wait.
+    DEFAULT_CONNECT_TIMEOUT_SECONDS: float = 3
+    # A chunk of audio that failed in the transport is sent again this many times (Main takes a repeated chunk as a retry).
+    DEFAULT_AUDIO_RETRIES: int = 2
+    DEFAULT_AUDIO_RETRY_DELAY_SECONDS: float = 0.2
+    TRANSPORT_ERRORS: tuple = ("timeout", "unreachable")
 
     VERBOSE_DEBUG: bool = False
     URLLIB3_LIB_LOG_LEVEL: int = logging.INFO
@@ -74,8 +80,10 @@ class Client(PyXavi, MicroserviceBase):
     def _turn_request(self, method: str, endpoint: str, data: dict = None, timeout: float = None) -> dict:
         if not self.has_credentials():
             return {"status": "error", "error": "no_credentials"}
+        read = timeout if timeout is not None else self._request_timeout()
+        connect = min(float(self._xconfig.get("client.connect_timeout_seconds", self.DEFAULT_CONNECT_TIMEOUT_SECONDS)), read)
         return self._request_json(method=method, endpoint=endpoint, data=data, headers=self._auth_headers(),
-                                  timeout=timeout if timeout is not None else self._request_timeout())
+                                  timeout=(connect, read))
 
     def start_turn(self) -> dict:
         """ Asks Main for the turn. `ok` with `turn_id` and `audio`, or `busy` with `reason` and `retry_after_seconds`. """
@@ -83,8 +91,18 @@ class Client(PyXavi, MicroserviceBase):
 
     def send_audio(self, turn_id: str, seq: int, data: bytes) -> dict:
         """ One chunk of audio (raw PCM bytes), numbered from 0. `ok` with the `partial` transcription. """
-        return self._turn_request("POST", f"turn/{turn_id}/audio",
-                                  {"seq": seq, "data_b64": base64.b64encode(data).decode("utf-8")})
+        payload = {"seq": seq, "data_b64": base64.b64encode(data).decode("utf-8")}
+        retries = max(0, int(self._xconfig.get("client.audio_retries", self.DEFAULT_AUDIO_RETRIES)))
+        delay = float(self._xconfig.get("client.audio_retry_delay_seconds", self.DEFAULT_AUDIO_RETRY_DELAY_SECONDS))
+        reply = {}
+        for attempt in range(retries + 1):
+            reply = self._turn_request("POST", f"turn/{turn_id}/audio", payload)
+            # Only the transport is retried: what Main says is final. Main takes the same seq again as a duplicate: it is fine.
+            if reply.get("status") != "error" or reply.get("error") not in self.TRANSPORT_ERRORS:
+                return reply
+            if attempt < retries:
+                time.sleep(delay)
+        return reply
 
     def end_turn(self, turn_id: str, last_seq: int) -> dict:
         """ The audio is over. It waits for the transcription: `ok` with `transcription`, or `empty`. """
