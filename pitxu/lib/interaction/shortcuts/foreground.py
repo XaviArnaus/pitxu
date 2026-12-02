@@ -303,13 +303,12 @@ class Foreground(ShortcutBase):
 
     def soft_clear(self):
         # Only for eInk: Hard Clear is slow. As we can use partial refresh, we do a soft clear first.
-        if self._get_active_foreground_display_queue() == QUEUE_EINK:
+        if self.get_queue() == QUEUE_EINK:
             # First a soft clear, so the screen is white
-            self.process_pool.send(self._get_active_foreground_display_queue(), XprocAction.SOFT_CLEAR)
+            self.process_pool.send(self.get_queue(), XprocAction.SOFT_CLEAR)
 
         # Full clear, to ensure a reset.
-        # self.process_pool.send(self._get_active_foreground_display_queue(), XprocAction.CLEAR)
-        self.process_pool.send(self._get_active_foreground_display_queue(), XprocAction.FOREGROUND_CLEAR)
+        self.process_pool.send(self.get_queue(), XprocAction.FOREGROUND_CLEAR)
     
     def clear_device(self):
         """

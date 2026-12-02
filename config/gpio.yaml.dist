@@ -7,6 +7,11 @@ gpio:
   buttons:
     # [Bool] Ignores GPIO hardware and uses Pyinput module to simulate button presses from the keyboard.
     mock: True
+    # [Bool] Real buttons only. Default for every button, that can override it with its own `pull_up`.
+    #   True: the pin is pulled up and a press pulls it low (usual wiring).
+    #   False: the pin rests low and a press makes it high (PiSugar Whisplay HAT). If the log says
+    #   "pressed right now: True" without touching the button, this is the opposite of what it should be.
+    pull_up: True
     # Real buttons only. gpiozero tells about a press with an event, but on some starts the events never arrive
     #   (the pin reads fine). The poll reads the pin itself and covers a press whose event did not arrive.
     poll_fallback:
@@ -25,7 +30,9 @@ gpio:
       - name: WAKE_UP
         pin: 17
         mocked_as: "space"
-  
+        # [Bool] Optional. Overrides `gpio.buttons.pull_up` for this button only.
+        # pull_up: True
+
   # Fan definition
   fans:
     # [Bool] Ignores GPIO hardware and uses Pyinput module to simulate fan state changes from the keyboard.

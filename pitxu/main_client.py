@@ -1,4 +1,4 @@
-from pyxavi import full_stack
+from pyxavi import Dictionary, full_stack
 
 from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.core.client_turn import ClientTurn
@@ -39,7 +39,7 @@ class MainClient(BaseMain):
     _client: Client = None
     _turn: ClientTurn = None
 
-    TRIGGER_BUTTON: str = "side"
+    TRIGGER_BUTTON: str = "WAKE_UP"
 
     # The screen stays on, after an answer, for the hold time. Then it goes idle.
     _holding: bool = False
@@ -378,7 +378,15 @@ class MainClient(BaseMain):
         The Client does not ask any chatbot: Main does. But the answers may involve tools that the Client reacts on
         (the screen of a list, an animation), and their callbacks are defined by the tools.
         """
-        chatbot_session_manager = ChatbotSessionManager(config=self._xconfig, params=self._xparams)
+        # The tools take what they need from their own params, as Main gives them to its chatbot: they register status
+        #   lines (status_shortcuts), answer in the language, and some need the tokens.
+        chatbot_session_manager = ChatbotSessionManager(config=self._xconfig, params=Dictionary({
+            "api_key": self._xparams.get("api_key", None),
+            "github_token": self._xparams.get("github_token", None),
+            "mail": self._xparams.get("mail", None),
+            "language": self._xparams.get("language"),
+            "status_shortcuts": self._interaction.get_status_shortcuts(),
+        }))
         await chatbot_session_manager.initialize()
         self._chatbot_client_callbacks = chatbot_session_manager.get_client_callbacks_by_function_name()
 
