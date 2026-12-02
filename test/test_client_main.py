@@ -10,7 +10,7 @@ from support import *  # noqa: F401,F403
 FILE = "pitxu/main_client.py"
 NAMES = ["turn_starting", "turn_started", "turn_partial", "turn_processing", "turn_transcribed", "turn_exit_requested",
          "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening",
-         "_turn_message", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button",
+         "_turn_message", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
          "_microphone_callback", "_turn_sample_rate"]
 
 
@@ -76,7 +76,7 @@ def make(config=None, exit_words=(), **flags):
     holder._last_processed_interaction_percentage = -1
     holder.get_seconds_since_last_interaction = lambda: flags.get("since", 0)
     holder._reactions = types.SimpleNamespace(react_on_answer=lambda chat_response: calls.append(("react", chat_response)))
-    holder._turn = types.SimpleNamespace(on_button=record("button"), feed=record("feed"), is_active=lambda: flags.get("active", False))
+    holder._turn = types.SimpleNamespace(on_button=record("button"), on_button_released=record("released"), feed=record("feed"), is_active=lambda: flags.get("active", False))
     return holder
 
 
@@ -341,9 +341,12 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("_dictate", self.source)
         self.assertNotIn("GenericChatbot", self.source)
 
-    def test_only_the_press_is_registered_on_the_trigger_button(self):
+    def test_the_press_and_the_release_are_registered_on_the_trigger_button(self):
         self.assertIn("set_pressed_callback(", self.source)
-        self.assertNotIn("set_released_callback", self.source)
+        self.assertIn("set_released_callback(", self.source)
+        holder = make()
+        holder._on_trigger_button_released("button", cls=holder, button_name="side")
+        self.assertEqual(names(holder), ["released"])
         self.assertNotIn("on_button_interact", self.source)
         self.assertNotIn("time.sleep(", self.source)
 

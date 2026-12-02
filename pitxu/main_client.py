@@ -97,11 +97,16 @@ class MainClient(BaseMain):
                 self._interaction.show_init_phases(7, text="⚡️ Reactions")
                 self._initialize_reactions(input_stream=input_stream)
 
-                # The trigger button: one callback, on the press. It never blocks: ClientTurn works in its own thread.
+                # The trigger button, push to talk: the press starts the turn, the release ends the audio.
+                #   They never block: ClientTurn works in its own thread.
                 self._interaction.show_init_phases(8, text="↩️  Button Callbacks")
                 self._buttons.set_pressed_callback(
                     button_name=self.TRIGGER_BUTTON,
                     callback=self._on_trigger_button,
+                    kargs={"cls": self, "button_name": self.TRIGGER_BUTTON})
+                self._buttons.set_released_callback(
+                    button_name=self.TRIGGER_BUTTON,
+                    callback=self._on_trigger_button_released,
                     kargs={"cls": self, "button_name": self.TRIGGER_BUTTON})
 
                 # Just to support the mocked buttons, we start listening for events.
@@ -177,6 +182,11 @@ class MainClient(BaseMain):
         """ The press of the trigger button. All the flow is in ClientTurn: this only hands it over. """
         cls._turn.on_button()
 
+    @staticmethod
+    def _on_trigger_button_released(button, cls: "MainClient" = None, button_name: str = None):
+        """ The release of the trigger button: the user finished speaking. """
+        cls._turn.on_button_released()
+
     def _microphone_callback(self, indata, frames, time_info, status):
         """ Called from the audio thread for every block: the turn takes it if it is listening. """
         if status:
@@ -196,7 +206,7 @@ class MainClient(BaseMain):
         self._interaction.wait_for_microphone_to_be_unmuted()
         self._interaction.show_arbitrary_icon_on_foreground(
             icon="🎙️",
-            text="SPEAK NOW",
+            text="HOLD AND SPEAK",
             color=self._interaction.get_canvas_from_foreground_display().COLOR_GREEN)
         self._interaction.wait_for_foreground_display_queue_to_empty()
 

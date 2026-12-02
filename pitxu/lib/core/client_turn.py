@@ -1,8 +1,9 @@
 """
 The turn of the Client, from its trigger button to the answer. See docs/client_turns.md.
 
+Push to talk:
     press (idle)          asks Main for the turn and starts sending the audio
-    press (streaming)     the user finished: the audio ends, Main transcribes
+    release               the user finished: the audio ends, Main transcribes
     press (thinking)      cancels the turn (the answer is not wanted)
     press (speaking)      skips the speech, as the button does in Main
 
@@ -98,6 +99,8 @@ class ClientTurn:
         self._queued_bytes = 0
         self._wakeup = threading.Event()
         self._thread: threading.Thread | None = None
+        # The button is down and its press started the turn: only its release ends the audio.
+        self._holding_button = False
 
     # ------------- What the callbacks tell -------------
 
@@ -115,11 +118,12 @@ class ClientTurn:
             if state == TurnState.IDLE:
                 self._reset_for_new_turn()
                 self._state = TurnState.STARTING
+                self._holding_button = True
                 action = ButtonAction.START
-            elif state == TurnState.STREAMING:
-                self._end_requested = True
-                self._wakeup.set()
-                return ButtonAction.END
+            elif state in (TurnState.STARTING, TurnState.STREAMING):
+                # Push to talk: the user is holding the button already, what ends the audio is its release.
+                self._debug(f"Button pressed while [{state}]: ignored (the release ends the audio).")
+                return ButtonAction.IGNORED
             elif state in (TurnState.TRANSCRIBING, TurnState.ANSWERING):
                 self._cancel_requested = True
                 turn_id = self._turn_id
@@ -140,6 +144,22 @@ class ClientTurn:
         elif action == ButtonAction.SKIP_SPEECH:
             self._ui.turn_interrupt_speech()
         return action
+
+    def on_button_released(self) -> str:
+        """
+        The trigger button was released. It does not block. Only the release of the press that started the turn counts:
+        the audio ends (after the tail). A release that arrives while the turn is still being asked is remembered, so a
+        quick tap ends the audio as soon as it starts.
+        """
+        with self._lock:
+            if not self._holding_button:
+                return ButtonAction.IGNORED
+            self._holding_button = False
+            if self._state not in (TurnState.STARTING, TurnState.STREAMING):
+                return ButtonAction.IGNORED
+            self._end_requested = True
+            self._wakeup.set()
+            return ButtonAction.END
 
     def feed(self, data) -> None:
         """ A block of audio from the microphone (raw 16 bit mono). Called from the audio thread: it never blocks. """
@@ -288,7 +308,7 @@ class ClientTurn:
         return ended, "finished"
 
     def _stream(self, turn_id: str, chunk_bytes: int) -> int:
-        """ Sends the audio as it comes until the user presses again. Returns how many chunks were sent. """
+        """ Sends the audio as it comes until the user releases the button. Returns how many chunks were sent. """
         buffer, seq, last_partial, end_deadline = bytearray(), 0, "", None
         while True:
             if self._cancel_requested:

@@ -108,7 +108,7 @@ class FlowTests(Case):
         self.make()
         self.press_and_wait_streaming()
         self.turn.feed(b"a" * 6); self.turn.feed(b"b" * 6); self.turn.feed(b"c" * 6)
-        self.assertEqual(self.turn.on_button(), ButtonAction.END)
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.END)
         self.wait_idle()
         # 18 bytes in chunks of 8: 8, 8 and the rest (2).
         self.assertEqual(self.main.sent, [b"aaaaaabb", b"bbbbcccc", b"cc"])
@@ -119,7 +119,7 @@ class FlowTests(Case):
     def test_the_steps_are_logged_with_what_they_took(self):
         self.make()
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_idle()
         lines = "\n".join(self.turn._log.lines)
         for step in ("start_turn: ok in", "end_turn: ok in", "answer: ok in"):
@@ -135,21 +135,21 @@ class FlowTests(Case):
 
         self.make(main=SlowMain(), clock=lambda: now[0])
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_idle()
         self.assertTrue(any("The chunk 0 took 2.50s" in line for line in self.turn._log.lines), self.turn._log.lines)
 
     def test_a_fast_chunk_is_not(self):
         self.make()
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_idle()
         self.assertFalse(any("to send" in line for line in self.turn._log.lines))
 
     def test_the_conversation_ended_by_the_answer_is_told(self):
         self.make(ui=Ui(ends=True))
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_idle()
         self.assertEqual(self.ui.events[-1], ("over", "finished", True))
 
@@ -159,14 +159,14 @@ class FlowTests(Case):
         self.turn.feed(b"x" * 16)
         self.wait_for(lambda: len(self.main.sent) == 2)
         self.assertNotIn(("end", 1), self.main.calls)
-        self.turn.on_button()
+        self.turn.on_button_released()
         self.wait_idle()
 
     def test_the_partials_are_shown_once_each(self):
         self.make(main=Main(audio=[{"status": "ok", "partial": "wha"}, {"status": "ok", "partial": "wha"},
                                    {"status": "ok", "partial": "what t"}]))
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 24); self.turn.on_button()
+        self.turn.feed(b"x" * 24); self.turn.on_button_released()
         self.wait_idle()
         self.assertEqual([e for e in self.ui.events if e[0] == "partial"], [("partial", "wha"), ("partial", "what t")])
 
@@ -174,7 +174,7 @@ class FlowTests(Case):
         self.make()
         for _ in range(2):
             self.press_and_wait_streaming()
-            self.turn.feed(b"x" * 8); self.turn.on_button()
+            self.turn.feed(b"x" * 8); self.turn.on_button_released()
             self.wait_idle()
         self.assertEqual(self.main.calls.count("start"), 2)
         self.assertEqual(self.ui.events.count(("over", "finished", False)), 2)
@@ -188,7 +188,7 @@ class FlowTests(Case):
         self.make(tail_seconds=0.3)
         self.press_and_wait_streaming()
         self.turn.feed(b"a" * 8)
-        self.turn.on_button()
+        self.turn.on_button_released()
         time.sleep(0.1)
         self.turn.feed(b"b" * 8)       # still inside the tail
         self.wait_idle()
@@ -197,9 +197,55 @@ class FlowTests(Case):
     def test_odd_bytes_are_never_sent(self):
         self.make()
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 5); self.turn.on_button()
+        self.turn.feed(b"x" * 5); self.turn.on_button_released()
         self.wait_idle()
         self.assertEqual(self.main.sent, [b"x" * 4])
+
+
+class PushToTalkTests(Case):
+
+    def test_a_press_while_streaming_does_not_end_the_audio(self):
+        self.make()
+        self.press_and_wait_streaming()
+        self.assertEqual(self.turn.on_button(), ButtonAction.IGNORED)      # a bounce of the button
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
+
+    def test_a_release_without_a_press_of_a_turn_is_ignored(self):
+        self.make()
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.IGNORED)
+        self.assertEqual(self.turn.state, TurnState.IDLE)
+
+    def test_a_second_release_is_ignored(self):
+        self.make()
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.END)
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.IGNORED)
+        self.wait_idle()
+
+    def test_a_release_while_the_turn_is_being_asked_ends_the_audio_as_soon_as_it_starts(self):
+        main = Main()
+        gate = threading.Event()
+        original = main.start_turn
+        def slow():
+            gate.wait(5)
+            return original()
+        main.start_turn = slow
+        self.make(main=main, tail_seconds=0)
+        self.assertEqual(self.turn.on_button(), ButtonAction.START)
+        self.wait_for(lambda: self.turn.state == TurnState.STARTING)
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.END)
+        gate.set()
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1][0], "over")
+
+    def test_the_release_of_a_press_that_cancelled_does_not_end_the_next_turn(self):
+        self.make()
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
+        # The press that skips or cancels is not the one that started the turn: its release means nothing.
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.IGNORED)
 
 
 class ButtonTests(Case):
@@ -218,14 +264,14 @@ class ButtonTests(Case):
         self.assertEqual(self.turn.on_button(), ButtonAction.IGNORED)
         gate.set()
         self.wait_for(lambda: self.turn.state == TurnState.STREAMING)
-        self.turn.feed(b"x" * 8); self.turn.on_button(); self.wait_idle()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
 
     def test_a_press_while_transcribing_cancels_and_frees_main_at_once(self):
         main = Main()
         main.blocks["end"] = threading.Event()
         self.make(main=main)
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_for(main.blocks["end"].is_set)
         self.assertEqual(self.turn.state, TurnState.TRANSCRIBING)
         self.assertEqual(self.turn.on_button(), ButtonAction.CANCEL)
@@ -241,7 +287,7 @@ class ButtonTests(Case):
         main.blocks["answer"] = threading.Event()
         self.make(main=main)
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_for(main.blocks["answer"].is_set)
         self.assertEqual(self.turn.state, TurnState.ANSWERING)
         self.assertEqual(self.turn.on_button(), ButtonAction.CANCEL)
@@ -260,7 +306,7 @@ class ButtonTests(Case):
         ui.turn_answered = speaking
         self.make(ui=ui)
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_for(lambda: "speaking" in ui.events)
         self.assertEqual(self.turn.state, TurnState.SPEAKING)
         self.assertEqual(self.turn.on_button(), ButtonAction.SKIP_SPEECH)
@@ -272,11 +318,11 @@ class ButtonTests(Case):
     def test_a_press_in_the_hold_time_is_a_normal_new_turn(self):
         self.make()
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_idle()
         self.assertEqual(self.turn.on_button(), ButtonAction.START)
         self.wait_for(lambda: self.turn.state == TurnState.STREAMING)
-        self.turn.feed(b"x" * 8); self.turn.on_button(); self.wait_idle()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
 
 
 class FailureTests(Case):
@@ -307,7 +353,7 @@ class FailureTests(Case):
     def test_nothing_heard_when_no_audio_was_recorded(self):
         self.make()
         self.press_and_wait_streaming()
-        self.turn.on_button(); self.wait_idle()
+        self.turn.on_button_released(); self.wait_idle()
         self.assertEqual(self.kinds(), ["nothing_heard"])
         self.assertIn(("cancel", "t_1"), self.main.calls)
         self.assertNotIn("processing", self.ui.events)
@@ -315,7 +361,7 @@ class FailureTests(Case):
     def test_nothing_understood_by_main(self):
         self.make(main=Main(end={"status": "empty"}))
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button(); self.wait_idle()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
         self.assertEqual(self.kinds(), ["nothing_heard"])
         self.assertNotIn("answer", self.main.calls)
 
@@ -353,7 +399,7 @@ class FailureTests(Case):
                             ("answer", {"status": "error", "error": "chatbot_error"})):
             self.make(main=Main(**{name: reply}))
             self.press_and_wait_streaming()
-            self.turn.feed(b"x" * 8); self.turn.on_button(); self.wait_idle()
+            self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
             self.assertEqual(self.kinds(), [reply["error"]])
             self.assertIn(("cancel", "t_1"), self.main.calls)
 
@@ -363,7 +409,7 @@ class FailureTests(Case):
         main.end_turn = boom
         self.make(main=main)
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button(); self.wait_idle()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
         self.assertEqual(self.kinds(), ["internal_error"])
         self.assertIn(("cancel", "t_1"), main.calls)
 
@@ -373,7 +419,7 @@ class FailureTests(Case):
         ui.turn_partial = broken
         self.make(ui=ui, main=Main(audio={"status": "ok", "partial": "hi"}))
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button(); self.wait_idle()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
         self.assertEqual(ui.events[-1], ("over", "finished", False))
 
 
@@ -382,7 +428,7 @@ class ExitTests(Case):
     def test_a_text_that_asks_to_exit_is_not_sent_to_the_chatbot(self):
         self.make(main=Main(end={"status": "ok", "transcription": "exit"}), ui=Ui(exit_words=("exit",)))
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button(); self.wait_idle()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
         self.assertNotIn("answer", self.main.calls)
         self.assertIn(("cancel", "t_1"), self.main.calls)
         self.assertEqual(self.ui.events[-2:], [("goodbye", "exit"), ("over", "exit", True)])
@@ -410,7 +456,7 @@ class CloseTests(Case):
         main.blocks["end"] = threading.Event()
         self.make(main=main)
         self.press_and_wait_streaming()
-        self.turn.feed(b"x" * 8); self.turn.on_button()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
         self.wait_for(main.blocks["end"].is_set)
         self.turn.close()
         self.assertEqual(self.turn.state, TurnState.IDLE)

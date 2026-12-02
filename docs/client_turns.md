@@ -167,22 +167,22 @@ Client                                   Main
   | <------------------ audio              (lock was released with the answer)
 ```
 
-On the Client the trigger button maps to it: **first press** = `start` and start sending; **second press** = `end`.
-(Later: end by a long pause, with the same endpoints.) There is no hold-to-talk.
+On the Client the trigger button is push to talk: **press** = `start` and start sending; **release** = `end`.
+(Later: end by a long pause, with the same endpoints.) A release that comes while the turn is still being asked is
+remembered, so a quick tap ends the audio as soon as it starts.
 
 The press means what the turn is doing (`pitxu/lib/core/client_turn.py`):
 
 | State | Press |
 |---|---|
 | idle, or the hold time after an answer | a new turn |
-| asking Main for the turn | ignored |
-| the user speaks (audio goes as it is recorded) | the audio ends, Main transcribes |
+| asking Main for the turn, or the user speaks | ignored (a bounce); the release ends the audio, Main transcribes |
 | Main transcribes or the chatbot thinks | cancels the turn: `cancel` goes to Main at once, no answer, no error |
 | the answer is spoken | skips the speech, as the button of Main does |
 
 How it goes: the button and the audio callbacks never block (they note the press, or queue audio); one worker thread per turn
 does the calls to Main in order. The audio waits in a queue of `client.audio_queue_seconds`: if the network is so slow that
-it fills, the turn is cancelled ("the network is too slow"). After the second press the audio goes on for
+it fills, the turn is cancelled ("the network is too slow"). After the release the audio goes on for
 `client.end_tail_seconds` so the end of the sentence is not cut. Any failure after `start` gives the turn back to Main with
 `cancel`, and a closing Client cancels the turn in course; the lease of Main covers a Client that dies.
 
