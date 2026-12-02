@@ -248,6 +248,55 @@ class PushToTalkTests(Case):
         self.assertEqual(self.turn.on_button_released(), ButtonAction.IGNORED)
 
 
+class ReleaseSafetyNetTests(Case):
+
+    def test_a_lost_release_does_not_leave_the_turn_hanging(self):
+        held = [True]
+        self.make(is_held=lambda: held[0], tail_seconds=0)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        held[0] = False                       # the pin says released, the event never came
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+        self.assertTrue(any("release did not arrive" in line for line in self.turn._log.lines))
+
+    def test_while_the_button_is_held_the_audio_goes_on(self):
+        self.make(is_held=lambda: True)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        self.wait_for(lambda: len(self.main.sent) == 1)
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        self.turn.on_button_released(); self.wait_idle()
+
+    def test_the_audio_has_a_limit(self):
+        now = [0.0]
+        self.make(clock=lambda: now[0], max_seconds=120, tail_seconds=0)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        now[0] = 121.0
+        self.wait_idle()
+        self.assertTrue(any("limit of 120s" in line for line in self.turn._log.lines))
+
+    def test_zero_is_no_limit(self):
+        now = [0.0]
+        self.make(clock=lambda: now[0], max_seconds=0)
+        self.press_and_wait_streaming()
+        now[0] = 100000.0
+        time.sleep(0.2)
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
+        now[0] += 1
+        self.wait_idle()
+
+    def test_a_button_that_cannot_be_read_does_not_end_the_audio(self):
+        def broken(): raise RuntimeError("no pin")
+        self.make(is_held=broken)
+        self.press_and_wait_streaming()
+        time.sleep(0.2)
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
+
+
 class ButtonTests(Case):
 
     def test_a_press_while_starting_is_ignored(self):

@@ -394,7 +394,10 @@ class MainClient(BaseMain):
             sample_rate=self._turn_sample_rate(),
             queue_seconds=float(self._xconfig.get("client.audio_queue_seconds", ClientTurn.DEFAULT_QUEUE_SECONDS)),
             tail_seconds=float(self._xconfig.get("client.end_tail_seconds", ClientTurn.DEFAULT_TAIL_SECONDS)),
-            logger=self._xlog)
+            logger=self._xlog,
+            # The release event can get lost: the pin is read while the audio goes.
+            is_held=lambda: self._buttons.is_pressed(self.TRIGGER_BUTTON),
+            max_seconds=float(self._xconfig.get("client.max_turn_seconds", ClientTurn.DEFAULT_MAX_SECONDS)))
 
     async def _initialize_chatbot(self):
         """

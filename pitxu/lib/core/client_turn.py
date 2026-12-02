@@ -65,9 +65,12 @@ class ClientTurn:
     POLL_SECONDS = 0.05
     # A chunk that takes longer than this to send is logged.
     SLOW_CHUNK_SECONDS = 1.0
+    # The longest audio of a turn.
+    DEFAULT_MAX_SECONDS = 120
 
     def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
-                 tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None):
+                 tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None,
+                 is_held: callable = None, max_seconds: float = DEFAULT_MAX_SECONDS):
         """
         Args:
             client: The microservice `Client` (its turn calls).
@@ -78,7 +81,12 @@ class ClientTurn:
             logger: Something with `debug`, `info`, `warning` and `error`.
             clock (callable): Monotonic seconds. For the tests.
             spawn (callable): Runs a function in a thread. For the tests.
+            is_held (callable): Tells if the button is down right now. While the audio goes it is read, so a release
+                event that never arrived does not leave the turn hanging. None: only the release event ends it.
+            max_seconds (float): The audio never goes longer than this. 0 or less: no limit.
         """
+        self._is_held = is_held
+        self._max_seconds = float(max_seconds or 0)
         self._client = client
         self._ui = ui
         self._sample_rate = int(sample_rate)
@@ -310,11 +318,14 @@ class ClientTurn:
     def _stream(self, turn_id: str, chunk_bytes: int) -> int:
         """ Sends the audio as it comes until the user releases the button. Returns how many chunks were sent. """
         buffer, seq, last_partial, end_deadline = bytearray(), 0, "", None
+        began = self._clock()
         while True:
             if self._cancel_requested:
                 raise _Stop("cancelled")
             if self._overflow:
                 self._fail({"status": "error", "error": "network_slow"}, turn_id)
+            if not self._end_requested:
+                self._end_if_not_held_or_too_long(began)
 
             if self._end_requested and end_deadline is None:
                 end_deadline = self._clock() + self._tail_seconds
@@ -336,6 +347,25 @@ class ClientTurn:
             if not drained:
                 self._wakeup.wait(timeout=self.POLL_SECONDS)
                 self._wakeup.clear()
+
+    def _end_if_not_held_or_too_long(self, began: float):
+        """ The safety nets of the release: the button is read (its event may be lost), and the audio has a limit. """
+        reason = None
+        if self._is_held is not None:
+            try:
+                held = bool(self._is_held())
+            except Exception as e:
+                self._warn(f"Could not read the button: {e}")
+                held = True
+            if not held:
+                reason = "The button is not held anymore but its release did not arrive: ending the audio."
+        if reason is None and self._max_seconds > 0 and self._clock() - began > self._max_seconds:
+            reason = f"The audio reached the limit of {self._max_seconds:g}s: ending it."
+        if reason is not None:
+            self._warn(reason)
+            with self._lock:
+                self._holding_button = False
+                self._end_requested = True
 
     def _drain_into(self, buffer: bytearray) -> bool:
         got = False

@@ -50,3 +50,5 @@ client:
   audio_queue_seconds: 8
   # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
   end_tail_seconds: 0.5
+  # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.
+  max_turn_seconds: 120
