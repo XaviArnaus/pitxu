@@ -181,7 +181,8 @@ class CoreInitTests(unittest.TestCase):
         holder._xparams = Dictionary({"execution_mode": "test"})
         FakeAsyncioSleep.run(holder._wait_until_exit())
 
-    def test_the_wait_closes_when_a_signal_asked_and_leaves_the_displays_in_their_final_state(self):
+    def test_the_wait_closes_when_a_signal_asked_and_touches_nothing_after_it(self):
+        # Closing releases the shared memory: reading the idle flag afterwards raised a TypeError.
         calls = []
         holder = self.holder()
         holder._exit_requested, holder._run_loop_active = True, False
@@ -192,7 +193,7 @@ class CoreInitTests(unittest.TestCase):
             wait_for_busy_foreground_display_to_idle=lambda: calls.append("idle"))
         FakeAsyncioSleep.run(holder._wait_until_exit())
         self.assertTrue(holder._run_loop_active)
-        self.assertEqual(calls, ["close", "idle off", "queue", "idle"])
+        self.assertEqual(calls, ["close"])
 
     def test_it_also_leaves_when_the_closing_exits_the_process(self):
         calls = []

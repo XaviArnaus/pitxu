@@ -49,7 +49,8 @@ def make(config=None, exit_words=(), **flags):
             "wait_for_busy_foreground_display_to_idle", "show_networking", "set_communication_busy", "unset_communication_busy",
             "show_thinking", "show_arbitrary_text_on_foreground_while_thinking", "wait_for_background_display_queue_to_empty",
             "set_chatbot_busy", "unset_chatbot_busy", "say", "show_error", "request_speech_interrupt",
-            "show_arbitrary_text_on_foreground_while_networking", "set_idle_mode_on")},
+            "show_arbitrary_text_on_foreground_while_networking", "set_idle_mode_on", "show_interaction_holding_percentage")},
+        is_background_display_busy=lambda: flags.get("background_busy", False),
         get_canvas_from_foreground_display=lambda: types.SimpleNamespace(COLOR_GREEN="green"),
         is_speech_interrupt_by_button_wanted=lambda: flags.get("interrupt_wanted", True),
         is_speaker_busy=lambda: flags.get("speaker_busy", False))
@@ -70,6 +71,9 @@ def make(config=None, exit_words=(), **flags):
     holder.deliver_outcome = lambda **kwargs: calls.append(("deliver", kwargs)) or True
     holder.reset_last_interaction_event_mark = record("reset mark")
     holder.close_nicely = record("close nicely")
+    holder._holding_percentage_for = lambda since: int(100 - since / 15 * 100)
+    holder._end_listening_phase = lambda reason, mute=True, clear_bar=False: calls.append(("end listening", reason, mute, clear_bar))
+    holder._last_processed_interaction_percentage = -1
     holder.get_seconds_since_last_interaction = lambda: flags.get("since", 0)
     holder._reactions = types.SimpleNamespace(react_on_answer=lambda chat_response: calls.append(("react", chat_response)))
     holder._turn = types.SimpleNamespace(on_button=record("button"), feed=record("feed"), is_active=lambda: flags.get("active", False))
@@ -268,13 +272,21 @@ class HoldTimeTests(unittest.TestCase):
     def test_the_screen_goes_idle_when_the_hold_time_is_over(self):
         holder = make(since=16); holder._holding = True; holder._last_interaction_datetime = object()
         holder._every_second_extras()
-        self.assertIn("set_idle_mode_on", names(holder))
+        # Idle first, then the bar is taken away (the order of the base countdown).
+        self.assertEqual(holder.calls, [("set_idle_mode_on",), ("end listening", "hold time over", False, True)])
         self.assertFalse(holder._holding)
 
-    def test_not_before_the_hold_time_is_over(self):
-        holder = make(since=10); holder._holding = True; holder._last_interaction_datetime = object()
+    def test_inside_the_hold_time_the_bar_is_drawn_although_the_microphone_is_closed(self):
+        holder = make(since=6); holder._holding = True; holder._last_interaction_datetime = object()
         holder._every_second_extras()
-        self.assertEqual(names(holder), [])
+        self.assertEqual(holder.calls, [("show_interaction_holding_percentage", 60)])
+        self.assertEqual(holder._last_processed_interaction_percentage, 60)
+        self.assertTrue(holder._holding)
+
+    def test_the_bar_is_not_drawn_while_the_background_display_is_busy(self):
+        holder = make(since=6, background_busy=True); holder._holding = True; holder._last_interaction_datetime = object()
+        holder._every_second_extras()
+        self.assertEqual(holder.calls, [])
         self.assertTrue(holder._holding)
 
     def test_not_while_speaking(self):
@@ -299,6 +311,16 @@ class HoldTimeTests(unittest.TestCase):
         holder = make(since=99); holder._last_interaction_datetime = object()
         holder._every_second_extras()
         self.assertEqual(names(holder), [])
+
+
+class CloseAfterSignalTests(unittest.TestCase):
+
+    def test_after_closing_by_signal_nothing_reads_the_closed_shared_memory(self):
+        source = read_file(os.path.join(REPO, "pitxu/lib/core/base_main.py"))
+        part = source[source.index("async def _wait_until_exit"):]
+        part = part[:part.index("def _before_closing_resources")]
+        closing = part.index("self.close_nicely()")
+        self.assertIn("return", part[closing:part.index("except (KeyboardInterrupt")])
 
 
 class WiringTests(unittest.TestCase):

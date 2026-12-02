@@ -1026,6 +1026,8 @@ class BaseMain(PyXavi):
             # A signal asked to close: it is done here and not inside the signal handler.
             self._xlog.info("🏁 Closing was requested by a signal.")
             self.close_nicely()
+            # Everything is released now (shared memory included): the steps below would read what is not there anymore.
+            return
         except (KeyboardInterrupt, SystemExit):
             self._xlog.info("Pressed Control + C or received termination signal, exiting the run loop.")
 

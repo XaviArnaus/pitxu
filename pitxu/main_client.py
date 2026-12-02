@@ -336,11 +336,21 @@ class MainClient(BaseMain):
             #   must not run: at 0% it would mute the microphone in the middle of what the user is saying.
             self.reset_last_interaction_event_mark()
             return
-        if self._holding and not self._turn.is_active() and not self._interaction.is_speaker_busy() and \
-                self._last_interaction_datetime is not None and \
-                self.get_seconds_since_last_interaction() > self._seconds_to_hold_interaction_answer:
+        if not self._holding or self._interaction.is_speaker_busy() or self._last_interaction_datetime is None:
+            return
+        since = self.get_seconds_since_last_interaction()
+        if since > self._seconds_to_hold_interaction_answer:
             self._holding = False
+            # Same order as the base countdown: idle first, then the bar is taken away.
             self._interaction.set_idle_mode_on()
+            self._end_listening_phase("hold time over", mute=False, clear_bar=True)
+            return
+        # The microphone is closed between turns, so the base countdown does not run: the bar is drawn here.
+        if not self._interaction.is_background_display_busy():
+            percentage = self._holding_percentage_for(since)
+            if percentage >= 0:
+                self._last_processed_interaction_percentage = percentage
+                self._interaction.show_interaction_holding_percentage(percentage)
 
     def _remote_turn_active(self) -> bool:
         """ A turn of the Client is in course: the idle recovery of the minute task must not open the microphone. """
