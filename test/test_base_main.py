@@ -256,7 +256,7 @@ class ClientClosingTests(unittest.TestCase):
                 list_of_processes=lambda: [], finish_processes_and_queues=step("processes and queues")),
             close=step("interaction"))
         holder._scheduler = types.SimpleNamespace(shutdown=step("scheduler"))
-        holder._dictate = types.SimpleNamespace(close=step("speech to text"))
+        holder._turn = types.SimpleNamespace(close=step("client turn"))
         for name, value in only.items():
             setattr(holder, name, value)
         holder._xlog, holder._log_debug = types.SimpleNamespace(info=lambda m: None, warning=lambda m: None, error=lambda m: None,
@@ -275,11 +275,14 @@ class ClientClosingTests(unittest.TestCase):
         calls = []
         with self.assertRaises(SystemExit):
             self.holder(calls).close_nicely()
-        self.assertEqual(calls, ["scheduler", "chatbot busy", "microphone unmute", "vad flag", "buttons", "persist state", "emoji stats",
+        self.assertEqual(calls, ["scheduler",
+                                 # A turn in course is given back to Main before anything it needs is closed.
+                                 "client turn",
+                                 "chatbot busy", "microphone unmute", "vad flag", "buttons", "persist state", "emoji stats",
                                  "idle mode off",
                                  # The displays are cleared and their processes done with it before the processes finish.
                                  "displays cleared", "wait queues", "wait processes",
-                                 "speech to text", "processes and queues",
+                                 "processes and queues",
                                  "shared memory", "interaction", "doorbell"])
 
     def test_the_client_does_not_summarize_the_shared_conversation_when_it_closes(self):

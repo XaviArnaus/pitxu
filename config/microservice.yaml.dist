@@ -37,3 +37,8 @@ client:
   transcription_wait_seconds: 30
   # [Integer] Seconds the server may take to answer, as the client counts them (before adding the margin).
   answer_wait_seconds: 60
+  # [Integer] Seconds of audio that may wait to be sent while the user speaks. If the network is so slow that it fills,
+  # the turn is cancelled ("the network is too slow").
+  audio_queue_seconds: 8
+  # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
+  end_tail_seconds: 0.5

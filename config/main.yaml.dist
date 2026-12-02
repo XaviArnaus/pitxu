@@ -127,8 +127,9 @@ remote:
   # [List] Tools that act on this device (volume, power, screen, language). While a client has the turn they do not run:
   #   the chatbot is told they are not available. An empty list blocks nothing. Without this key, these are blocked.
   #   Restart to apply.
-  #   Be careful: uncomment only for Client run, never for Public or Local.
+  #   Be careful: keep `[]` for no blocking. It only works for Main and only while a Client has the turn
   blocked_tools:
+    []
   #  - set_local_system_speaker_volume_level
   #  - set_local_system_speaker_mute_status
   #  - set_local_system_microphone_volume_level

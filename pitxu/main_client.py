@@ -1,14 +1,10 @@
 from pyxavi import full_stack
 
 from pitxu.lib.core.base_main import BaseMain
-from pitxu.lib.utils.text import Text
+from pitxu.lib.core.client_turn import ClientTurn
 from pitxu.lib.utils.emoji_stats import EmojiStats
-from pitxu.lib.utils.reminders import Reminders
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
-from pitxu.lib.interaction.interaction import Interaction
 from pitxu.lib.interaction.reactions import Reactions
-from pitxu.lib.speech_to_text.speech_to_text import SpeechToText, SpeechToTextException
-from pitxu.lib.chatbot.generic_chatbot import GenericChatbot
 from pitxu.lib.objects import ChatbotResponse
 from pitxu.lib.microservice.client import Client
 
@@ -19,18 +15,20 @@ import asyncio
 
 class MainClient(BaseMain):
     """
-    The Client: the extension of Pitxu that runs in another device (a small one). It records what the user says and
-    asks the Pitxu server (the Main) for the transcription, the answer and the voice.
+    The Client: the extension of Pitxu that runs in another device (a small one). The user presses the trigger button,
+    speaks, and presses it again: the audio goes to Main as it is recorded, and Main (with its own transcription, the
+    shared conversation and its tools) answers. The Client shows the answer and says it.
+
+    The flow of the turn is `ClientTurn` (pitxu/lib/core/client_turn.py), that calls the `turn_*` methods below to
+    show, say and mute. See docs/client_turns.md.
     The life cycle (state, signals, closing, language statics, buttons) is the one of BaseMain.
     """
 
     _last_connectivity_check_within_interaction: datetime = None
     _seconds_before_check_within_interaction: int = 5
 
-    _chatbot: GenericChatbot = None
     _chatbot_session_manager: ChatbotSessionManager = None
-    _dictate: SpeechToText = None
-    _raw_input_stream: sounddevice.RawInputStream = None
+    _client_stream: sounddevice.RawInputStream = None
 
     _execution_mode: str = "client"
 
@@ -38,15 +36,17 @@ class MainClient(BaseMain):
 
     _reactions: Reactions = None
 
-    _reminders: Reminders = None
-
     _client: Client = None
+    _turn: ClientTurn = None
 
     TRIGGER_BUTTON: str = "side"
 
+    # The screen stays on, after an answer, for the hold time. Then it goes idle.
+    _holding: bool = False
+    # The partial transcription is shown at most this often, so the display is not flooded with paints.
+    PARTIAL_EVERY_SECONDS: float = 1.0
+    _last_partial_shown_at: float = 0.0
 
-
-    
     async def run(self):
 
         sw_init = self._stopwatch.start(name="init")
@@ -60,10 +60,9 @@ class MainClient(BaseMain):
         # This is the only one that initializes BEFORE showing the phase. We need interaction() to be ready!
         self._interaction.show_init_phases(1, text="💬 Interactions")
 
-        # Initialise the SpeechToText module,
-        # that will be responsible for recognizing the audio and sending it to the server for transcription.
-        self._interaction.show_init_phases(2, text="🗣️  Speech-to-Text")
-        self._initialize_speech_to_text()
+        # Who this device is for Main, and the turn that follows the trigger button.
+        self._interaction.show_init_phases(2, text="🗣️  Turns")
+        self._initialize_turn()
 
         # Load all language statics, like the exit words and the greeting / goodbye sentences
         self._interaction.show_init_phases(3, text="🔤 Language Statics")
@@ -74,27 +73,21 @@ class MainClient(BaseMain):
         self._initialize_trigger_button()
 
         try:
-            # Read from microphone.
-            # with self._raw_input_stream() as input_stream:
             self._interaction.show_init_phases(5, text="🎙️  Microphone")
 
-            # Set the samplerate that we're going to settle for the Client (ensure that the server has the EXACT SAME VALUE)
-            # Fall back to what the Vosk's Kaldi Recognizer is using if the config value is not set.
-            samplerate = self._xconfig.get("client.input_samplerate", self._dictate.samplerate)
+            # The samplerate that the Client records at: Main asks for it, and refuses the turn if it differs.
+            # Main wants 16kHz, mono, 16 bit.
+            samplerate = self._turn_sample_rate()
 
-            # Vosk wants the following parameters: 16kHz, mono, 16 bit.
             with sounddevice.RawInputStream(
-                            # samplerate=self._dictate.samplerate,
-                            # Tried like this, the server side is unable to transcribe.
                             samplerate=samplerate,
-                            # samplerate=16000,
-                            # samplerate=44100,
-                            blocksize=0, 
-                            device=self._dictate.device,
-                            dtype="int16", 
+                            blocksize=0,
+                            device=self._xconfig.get("speech-to-text.input_device", None),
+                            dtype="int16",
                             channels=1,
-                            callback=self._dictate.callback) as input_stream:
-                
+                            callback=self._microphone_callback) as input_stream:
+                self._client_stream = input_stream
+
                 # Load the Chatbot Callbacks definitions,
                 #   that are needed to react on the possible tool calls in the answers.
                 self._interaction.show_init_phases(6, text="🤖 Chatbot")
@@ -104,327 +97,16 @@ class MainClient(BaseMain):
                 self._interaction.show_init_phases(7, text="⚡️ Reactions")
                 self._initialize_reactions(input_stream=input_stream)
 
-                # The callback approach
-                # ---------------------
-                #
-                # The idea here is to set all callbacks for all actions, to avoid running a forever loop.
-                #
+                # The trigger button: one callback, on the press. It never blocks: ClientTurn works in its own thread.
                 self._interaction.show_init_phases(8, text="↩️  Button Callbacks")
-
-                # Initialize the flags
-                dictate_count = 0
-                answer_count = 0
-                recording_audio = False
-
-                # The callbacks are the old loop iteration, happening when we want it to react (that's the button pressed/released for PTT).
-
-                # The actual idea was to have 2 different callbacks for the PPT button, one for the press and another for the release,
-                # But I was unable to make it work correctly with the gpiozero buttons callback support.
-                # I found that both were being called at the same time no matter what, so I ended it setting the same callback for both
-                # and checking the button state inside the callback to know if it's a press or a release.
-                # Also I did tests with the "when_held" besides "when pressed", and work as expected but still calls the callback 
-                # when pressing, repeating the call to the callback, and being then weak on the control.
-
-                def on_button_interact(button, cls: MainClient = None, button_name: str = None, flags: dict = {}):
-
-                    # Init.
-                    question = ""
-                    is_pressed = cls._buttons.is_pressed(button_name)
-                    is_recording = flags.get("recording_audio", False)
-                    has_connection = flags.get("have_connection", None)
-
-                    # Stupid trick to avoid misfires.
-                    if (is_pressed and is_recording == True) or (not is_pressed and is_recording == False):
-                        # This means that we are in a state where the button is being pressed but we are already recording, 
-                        #   or the button is released but we are not recording.
-                        # In both cases, we should not do anything, because we are already in the correct state for the button.
-                        # cls._log_debug(f"🎙️ Button [{button_name}] interact callback triggered, but was a misfire. Ignoring")
-                        return
-
-                    # Now comes the real callback logic involving the buttons and the recording state.
-                    # cls._log_debug(f"🎙️ Button [{button_name}] interact callback triggered: \n" +
-                    #                 "   - " + ("recording audio." if is_recording else "Not recording audio.") + "\n" +
-                    #                 "   - Button state is " + ("PRESSED." if is_pressed else "RELEASED."))
-                    
-                    # Now, if we already know that there is no connectivity with the server, we don't even accept to start recording.
-                    # But use the chance to retry, at least once every 5 seconds.
-                    if has_connection == False and \
-                        (
-                            cls._last_connectivity_check_within_interaction is None or \
-                            (datetime.now() - cls._last_connectivity_check_within_interaction).total_seconds() > cls._seconds_before_check_within_interaction
-                        ):
-                            cls._log_debug(f"🎙️ No connectivity with the server for the last {cls._seconds_before_check_within_interaction} seconds, retrying connectivity check...")
-                            cls._last_connectivity_check_within_interaction = datetime.now()
-                            # Retry connectivity check here
-                            has_connection = flags["have_connection"] = cls.check_connectivity()
-
-                    # Here we want to start recording the audio.
-                    # We don't accept to start recording if we don't have connection with the server.
-                    # We accept not knowing it (None), so we can check it while the user is talking.
-                    if is_pressed and not is_recording and has_connection != False:
-
-                        cls._log_debug(f"🎙️ Starting to record audio for button [{button_name}] press. Connectivity is " + 
-                                       ("unknown, will check while talking..." if has_connection is None else \
-                                        "available." if has_connection else "unavailable"))
-                        flags["recording_audio"] = True
-                        cls._interaction.unmute_microphone(input_stream=input_stream)
-                        # Because the input stream starts with it, it may take a bit extra. That's why we wait.
-                        cls._interaction.wait_for_microphone_to_be_unmuted()
-                        cls._interaction.show_arbitrary_icon_on_foreground(
-                            icon="🎙️", 
-                            text="SPEAK NOW", 
-                            color=cls._interaction.get_canvas_from_foreground_display().COLOR_GREEN)
-                        cls._interaction.wait_for_foreground_display_queue_to_empty()
-
-                        # Because network can be slow, identify this button event as an interaction, so we avoid any idle status being
-                        #   shown while the user is in the middle of an interaction.
-                        cls._last_interaction_datetime = datetime.now()
-
-                        # While the user is talking, we also check if there is connectivity with the server, 
-                        # and if not, we show an error and cancel the interaction.
-                        if has_connection is None:
-                            cls._log_debug(f"🎙️ Connectivity with the server is unknown at the moment of starting recording, checking connectivity...")
-                            has_connection = cls.check_connectivity()
-                        if not has_connection:
-
-                            # Register this state in the flags
-                            flags["have_connection"] = False
-
-                            # Stop recording.
-                            flags["recording_audio"] = False
-                            cls._interaction.mute_microphone(input_stream=input_stream)
-                            cls._interaction.wait_for_microphone_to_be_muted()
-                            cls._dictate.wipe_audio_queue()
-
-                            # Show an error.
-                            cls._interaction.clear_foreground_display()
-                            error_message = cls._xconfig.get("language.connectivity_error." + cls._xparams.get("language"))
-                            cls._interaction.show_error(
-                                text=error_message,
-                                for_seconds=5
-                            )
-                            cls._interaction.wait_for_foreground_display_queue_to_empty()
-                            cls._interaction.wait_for_busy_foreground_display_to_idle()
-                            time.sleep(6)
-
-                            # Clear the display.
-                            cls._interaction.clear_foreground_display()
-                            cls._interaction.wait_for_foreground_display_queue_to_empty()
-                            cls._interaction.wait_for_busy_foreground_display_to_idle()
-                        else:
-                            # We set have_connection to True so we don't continuously check for it while recording.
-                            flags["have_connection"] = True
-
-                    # Here we want to stop recording and start the interaction pipeline:
-                    #   Transcribe > Chatbot > Tools / React > Answer / Show > Wait for next interaction.
-                    if not is_pressed and is_recording:
-
-                        # Before anything, ensure that we have connection.
-                        if not has_connection:
-                            cls._log_debug(f"🎙️ Stopping recording for button [{button_name}] release, but there is no connectivity with the server, aborting.")
-                            flags["recording_audio"] = False
-                            cls._interaction.clear_foreground_display()
-                            cls._dictate.wipe_audio_queue()
-                            error_message = cls._xconfig.get("language.connectivity_error." + cls._xparams.get("language"))
-                            cls._interaction.show_error(
-                                text=error_message,
-                                for_seconds=5
-                            )
-                            cls._interaction.wait_for_foreground_display_queue_to_empty()
-                            cls._interaction.wait_for_busy_foreground_display_to_idle()
-                            cls._interaction.mute_microphone(input_stream=input_stream)
-                            cls._interaction.wait_for_microphone_to_be_muted()
-                            return
-
-                        cls._log_debug(f"Delaying one second the stop audio registration for button [{button_name}] release")
-                        time.sleep(1)
-                    
-                        cls._log_debug(f"🎙️ Stopping audio registration for button [{button_name}] release and starting recognition.")
-                        flags["recording_audio"] = False
-                        cls._interaction.clear_foreground_display()
-                        cls._interaction.wait_for_foreground_display_queue_to_empty()
-                        cls._interaction.wait_for_busy_foreground_display_to_idle()
-                        cls._interaction.mute_microphone(input_stream=input_stream)
-                        cls._interaction.wait_for_microphone_to_be_muted()
-                        
-                        # Place some feedback to the user so that it knows that the audio has been registered and is being processed.
-                        cls._interaction.show_networking()
-                        cls._interaction.set_communication_busy()
-
-                        # Recognize what comes from the microphone
-                        sw_dictate = cls._stopwatch.continue_or_start(name="dictate" + str(flags.get("dictate_count", 0)))
-                        error = None
-                        try:
-                            question = cls._dictate.recognize()
-                        except SpeechToTextException as stte:
-
-                            if len(stte.args) > 1 and stte.args[1] is not None and isinstance(stte.args[1], dict):
-                                error = stte.args[1].get("error", "Unknown error during transcription")
-                            else:
-                                error = str(stte)
-
-                            cls._xlog.error("🛑 Error during SpeechToText recognition in MainClient: " + error)
-                            question = None
-
-                        # We have the answer, unset the busy state.
-                        cls._interaction.unset_communication_busy()
-
-                        if question is None:
-                            cls._xlog.debug(f"🎙️ Nothing recognized")
-                            if error is None:
-                                # This way we trigger a UX feedback saying that nothing was recognized.
-                                cls._interaction.show_error(
-                                    text="Nothing recognized",
-                                    for_seconds=3
-                                )
-                                # Also we can make it say it.
-                                cls._interaction.say(cls._xconfig.get("language.transcription_error." + cls._xparams.get("language"), "I didn't understand you."))
-                    
-                        # Let's show any possible error in the screen
-                        if error is not None:
-                            cls._interaction.show_error(
-                                text=error,
-                                for_seconds=3
-                            )
-                    
-                    # If at this point we still not have a question, finish the iteration here and loop again.
-                    if (question is None or (question is not None and question.strip() == "")):
-                        # Nothing recognized, nothing to process.
-                        return
-
-                    # Still here? Then something got recognised.
-                    cls._log_debug("💬 Recognised dictate: " + question)
-                    if sw_dictate is not None:
-                        cls._xlog.debug("⏱️  Dictate " + str(flags.get("dictate_count", 0)) + ": " + str(cls._stopwatch.stop(sw_dictate)))
-                    else:
-                        cls._xlog.warning("🟠 Dictate " + str(flags.get("dictate_count", 0)) + ": Stopwatch was not started for this dictate. That should not happen.")
-                    flags["dictate_count"] = flags.get("dictate_count", 0) + 1
-
-                    # Initialize the answer that collects until interaction.
-                    answer = None
-
-                    # Analyze the question to see what to do.
-                    text_has_exit_intention = cls._text_has_exit_intention(question)
-
-                    # Avoid calling the Chatbot when we can exit directly.
-                    if text_has_exit_intention:
-                        # Just assume a goodbye
-                        answer = cls._goodbye_sentence
-
-                    else:
-
-                        # Here we start with the Chatbot.
-                        # -------------------------------
-
-                        # We set it as busy in shared memory, so the Background Display can show the thinking effect
-                        # Apparently, in the Raspberry Pi, the TTS starts too fast and the display does not get time
-                        #   to react on the busy flag changes and be displayed on time.
-                        cls._interaction.show_thinking()
-                        # I am going to try to show the question while thinking.
-                        # It may give some time to the LCD to show the previous called thinking effect.
-                        cls._interaction.show_arbitrary_text_on_foreground_while_thinking(
-                            icon="👤",
-                            text=question,
-                            font_size=24,
-                        )
-                        cls._interaction.wait_for_background_display_queue_to_empty()
-                        cls._interaction.set_chatbot_busy()
-                        chat_response: ChatbotResponse = asyncio.run(cls._chatbot.ask_async(question))
-                        cls._interaction.unset_chatbot_busy()
-
-                        try:
-                            # We react on the answer received from the Chatbot, that may include function call responses and code blocks,
-                            # or instructions for us to react, beyond the text to speak.
-                            # For example, we may have to execute a Shutdown.
-                            #
-                            # Keep in mind that:
-                            #   - repeating a question that involves a tool does not mean that in the second time the tool gets called.
-                            #       It may just take the previous question and answer again.
-                            #       There may not be a second function call response.
-                            #   - by taking get_last(), we may be showing a previous response that does not fit to the question.
-                            #       So the second time we may not be able to show the time on the screen, for example.
-                            cls._xlog.info(f"Reacting to a Chatbot answer: \n\t- Text: {chat_response.text}\n\t- Function Calls: {chat_response.function_call_history.get_names()}\n\t- Code blocks: {len(chat_response.code) if chat_response.code else 0}")
-                            cls._reactions.react_on_answer(chat_response=chat_response)
-                        except Exception as e:
-                            cls._xlog.error("🛑 Error reacting to function call: " + str(e))
-                        
-                        # Finally, this is the answer string that moves on.
-                        answer = chat_response.text
-
-                        # This waiting happens BEFORE we reached the answering phase with the interaction.say().
-                        # If the react_on_last_function_call() involved a show_arbitrary_text_on_foreground_while_speaking(),
-                        # It will be waiting forever because the TTS has not started yet.
-                        # - Commenting it out to see how it goes.
-                        # - Uncommenting again because seems like the block happens in interaction.say() instead.
-                        cls._interaction.wait_for_foreground_display_queue_to_empty()
-
-                    # Do we actually have any answer?
-                    if answer is not None and answer.strip() != "":
-                    
-                        # Clean the answer first, just in case
-                        answer = Text.remove_emojis(answer)
-                        # For the voice: no syntax, no line breaks, and the tables spoken as the config says
-                        answer = Text.markdown_for_speech(answer, tables=cls._xconfig.get("text-to-speech.tables", "rows"))
-                        answer = Text.replace_known_text(answer, cls._xconfig.get("language.text_replacements." + cls._xparams.get("language"), {}))
-
-                        # The Client first needs to gather the answer from the server. Meanwhile, show the question as an overlay
-                        cls._interaction.show_arbitrary_text_on_foreground_while_networking(
-                            icon="👤",
-                            text=question,
-                            font_size=24,
-                        )
-
-                        # Answer
-                        sw_answer = cls._stopwatch.start(name="answer" + str(flags.get("answer_count", 0)))
-                        cls._interaction.say(answer)
-                        cls._xlog.debug("⏱️  Answer " + str(flags.get("answer_count", 0)) + ": " + str(cls._stopwatch.stop(sw_answer)))
-                        flags["answer_count"] += 1
-
-                        # If we were communicating an error, it's over and start new
-                        if cls._interaction.is_chatbot_error():
-                            cls._interaction.unset_chatbot_error()
-                        
-                        # Last thing to do is to remember this as the last interaction.
-                        # Has to happen at the very last otherwise the time is consumed by the possible answering process.
-                        cls._last_interaction_datetime = datetime.now()
-                    
-                    # Now that we spoke the answer, behave according to the exit intention of the text.
-                    if text_has_exit_intention:
-                        cls._xlog.info("Exit intention detected in the transcription, closing MainClient nicely.")
-                        cls.close_nicely()
-
-                # Embedding the general flags into a var to be passed into the callbacks.
-                flags = {
-                    "recording_audio": recording_audio,
-                    "dictate_count": dictate_count,
-                    "answer_count": answer_count,
-                    "have_connection": None
-                }
-
-                # Set the press callback for the trigger button
                 self._buttons.set_pressed_callback(
-                    button_name=self.TRIGGER_BUTTON, 
-                    callback=on_button_interact, 
-                    kargs={
-                        "cls": self,
-                        "button_name": self.TRIGGER_BUTTON,
-                        "flags": flags
-                    })
-                # Set the release callback for the trigger button
-                self._buttons.set_released_callback(
-                    button_name=self.TRIGGER_BUTTON, 
-                    callback=on_button_interact, 
-                    kargs={
-                        "cls": self,
-                        "button_name": self.TRIGGER_BUTTON,
-                        "flags": flags
-                    })
+                    button_name=self.TRIGGER_BUTTON,
+                    callback=self._on_trigger_button,
+                    kargs={"cls": self, "button_name": self.TRIGGER_BUTTON})
 
                 # Just to support the mocked buttons, we start listening for events.
                 self._buttons.start_listening()
 
-                # TODO: We need to have a way to set callbacks by time, for the reminders and the maintenance tasks. 
-                #   That would be the equivalent of the do_every_minute_tasks() and do_every_second_tasks() that we had in the loop.
                 self._interaction.show_init_phases(9, text="⏱️  Schedulers")
                 self._initialize_schedulers()
 
@@ -440,10 +122,16 @@ class MainClient(BaseMain):
                                 for_seconds=5
                             )
                             already_shown_connectivity_error = True
-                        
+
                         await asyncio.sleep(self._seconds_before_check_within_interaction)
                     except (KeyboardInterrupt, SystemExit):
                         raise KeyboardInterrupt("Pressed Control + C while waiting for connectivity in MainClient run loop.")
+
+                # Without its credentials the Client cannot use Main: it tells so, instead of waiting for the first press.
+                if not self._client.has_credentials():
+                    self._xlog.error("🛑 PITXU_CLIENT_ID and PITXU_SERVER_TOKEN are not in the .env: Main will not accept this Client. "
+                                     "`bin/pitxu generate_token <client_id>` in Main gives them.")
+                    self._interaction.show_error(text=self._turn_message("no_credentials"), for_seconds=8)
 
                 # Welcome greeting
                 sw_greeting = self._stopwatch.start(name="greeting")
@@ -454,10 +142,9 @@ class MainClient(BaseMain):
                 self._interaction.say(self._greeting_sentence)
                 self._xlog.debug("⏱️  Greeting: " + str(self._stopwatch.stop(sw_greeting)))
 
-                # Before we start with the loop, let's set the last interaction time to now
-                # It just started, there was a greating after all.
-                # Maybe the user wants to talk straight away without the trigger words.
+                # It just started, there was a greeting after all: the hold time starts now.
                 self._last_interaction_datetime = datetime.now()
+                self._holding = True
 
                 # Clean background after initialisation.
                 self._log_debug("Clearing displays after initialisation.")
@@ -466,27 +153,199 @@ class MainClient(BaseMain):
                 self._xlog.debug("⏱️  Initialisations: " + str(self._stopwatch.stop(sw_init)))
 
                 # At this point, all initialisations are done.
-                # Because we work this callbacks, this is the last point before the signal.pause() stops and waits
                 self._interaction.show_init_phases(11, text="✅ Ready")
                 self._xlog.info("✅ All initialisations done, entering idle state, waiting for interactions...")
 
                 # Wait until a signal asks to close.
                 await self._wait_until_exit()
 
-                # --------- End of the callback approach ---------
-
         except KeyboardInterrupt:
             self._xlog.info("Pressed Control + C from MainClient")
         except Exception as e:
             self._xlog.error("🛑 Error in MainClient run loop: " + str(e))
-            self._xlog.error(full_stack())  
-        
+            self._xlog.error(full_stack())
+
         # However it happened, just close nicely.
         self.close_nicely()
 
     # ------------- End of the main method run() -------------
 
-    
+    # ------------- The trigger button and the microphone -------------
+
+    @staticmethod
+    def _on_trigger_button(button, cls: "MainClient" = None, button_name: str = None):
+        """ The press of the trigger button. All the flow is in ClientTurn: this only hands it over. """
+        cls._turn.on_button()
+
+    def _microphone_callback(self, indata, frames, time_info, status):
+        """ Called from the audio thread for every block: the turn takes it if it is listening. """
+        if status:
+            self._xlog.debug(f"*️⃣  Audio input callback's status: {status}")
+        self._turn.feed(indata)
+
+    # ------------- What ClientTurn asks the Client to do (see client_turn.py) -------------
+
+    def turn_starting(self):
+        # Pressing it is a certain interaction: the screen leaves the idle mode now and the hold time stops counting.
+        self._holding = False
+        self._wake_up("trigger button pressed")
+
+    def turn_started(self):
+        self._interaction.unmute_microphone(input_stream=self._client_stream)
+        # Because the input stream starts with it, it may take a bit extra. That's why we wait.
+        self._interaction.wait_for_microphone_to_be_unmuted()
+        self._interaction.show_arbitrary_icon_on_foreground(
+            icon="🎙️",
+            text="SPEAK NOW",
+            color=self._interaction.get_canvas_from_foreground_display().COLOR_GREEN)
+        self._interaction.wait_for_foreground_display_queue_to_empty()
+
+    def turn_partial(self, text: str):
+        now = time.monotonic()
+        if now - self._last_partial_shown_at < self.PARTIAL_EVERY_SECONDS:
+            return
+        self._last_partial_shown_at = now
+        self._interaction.show_arbitrary_icon_on_foreground(
+            icon="🎙️",
+            text=text[-60:],
+            color=self._interaction.get_canvas_from_foreground_display().COLOR_GREEN)
+
+    def turn_processing(self):
+        self._stop_listening()
+        self._interaction.clear_foreground_display()
+        self._interaction.wait_for_foreground_display_queue_to_empty()
+        self._interaction.wait_for_busy_foreground_display_to_idle()
+        # Feedback to the user: the audio is registered and is being processed.
+        self._interaction.show_networking()
+        self._interaction.set_communication_busy()
+
+    def turn_transcribed(self, question: str):
+        self._interaction.unset_communication_busy()
+        self._log_debug("💬 Recognised dictate: " + question)
+        self._interaction.show_thinking()
+        # The question is shown while thinking.
+        self._interaction.show_arbitrary_text_on_foreground_while_thinking(icon="👤", text=question, font_size=24)
+        self._interaction.wait_for_background_display_queue_to_empty()
+        self._interaction.set_chatbot_busy()
+
+    def turn_exit_requested(self, question: str) -> bool:
+        return self._text_has_exit_intention(question)
+
+    def turn_goodbye(self, question: str):
+        self._interaction.unset_chatbot_busy()
+        self._interaction.say(self._goodbye_sentence)
+
+    def turn_answered(self, question: str, answer: dict) -> bool:
+        """ Reacts to what Main answered (animation, tools) and says it. True if the conversation is over. """
+        self._interaction.unset_chatbot_busy()
+        chat_response = ChatbotResponse.from_dict({
+            "text": answer.get("text", ""),
+            "emotion": answer.get("emotion"),
+            # The tools that act on the device of Main were not run there: their callbacks must not show anything here.
+            "function_call_history": self._without_blocked_tools(answer.get("function_calls") or []),
+        })
+        try:
+            self._xlog.info(f"Reacting to a Chatbot answer: \n\t- Text: {chat_response.text}\n\t- Function Calls: {chat_response.function_call_history.get_names()}")
+            self._reactions.react_on_answer(chat_response=chat_response)
+        except Exception as e:
+            self._xlog.error("🛑 Error reacting to function call: " + str(e))
+
+        # This waiting happens BEFORE the answering phase: the reaction may have queued something on the display.
+        self._interaction.wait_for_foreground_display_queue_to_empty()
+
+        # The Client first needs to gather the voice from the server. Meanwhile, show the question as an overlay.
+        if chat_response.text is not None and chat_response.text.strip() != "":
+            self._interaction.show_arbitrary_text_on_foreground_while_networking(icon="👤", text=question, font_size=24)
+
+        # The text was analysed by ClientTurn already: the exit is not decided here.
+        self.deliver_outcome(question=question, answer=chat_response.text, exit_requested=False)
+        return bool(answer.get("end_of_conversation"))
+
+    def turn_interrupt_speech(self):
+        # The speaker flag is the guard: a press when nothing is being said can never skip the next speech.
+        if self._interaction.is_speech_interrupt_by_button_wanted() and self._interaction.is_speaker_busy():
+            self._xlog.info("Button pressed while speaking. Interrupting the speech.")
+            self._interaction.request_speech_interrupt()
+
+    def turn_failed(self, kind: str, reply: dict):
+        self._stop_listening()
+        self._interaction.unset_communication_busy()
+        self._interaction.unset_chatbot_busy()
+        self._interaction.clear_foreground_display()
+        message = self._turn_message(kind, reply)
+        self._interaction.show_error(text=message, for_seconds=5)
+        if kind == "nothing_heard":
+            # It is also said, as it always was: the user may not be looking.
+            self._interaction.say(message)
+        self._interaction.wait_for_foreground_display_queue_to_empty()
+        self._interaction.wait_for_busy_foreground_display_to_idle()
+
+    def turn_over(self, outcome: str, conversation_ended: bool):
+        self._stop_listening()
+        self._interaction.unset_communication_busy()
+        self._interaction.unset_chatbot_busy()
+        if outcome == "exit":
+            self._xlog.info("Exit intention detected in the transcription, closing MainClient nicely.")
+            self.close_nicely()
+            return
+        if conversation_ended:
+            # Nothing is expected after the ending sentence: the screen goes idle right away.
+            self._holding = False
+            self._interaction.set_idle_mode_on()
+            return
+        # The screen stays on for the hold time. A press inside it is a normal new turn.
+        self._holding = True
+        self.reset_last_interaction_event_mark()
+
+    # ------------- Helpers of the turn -------------
+
+    def _stop_listening(self):
+        """ The microphone is closed (and its stream stopped). Safe to call when it already is. """
+        self._interaction.mute_microphone(input_stream=self._client_stream)
+        self._interaction.wait_for_microphone_to_be_muted()
+
+    def _turn_sample_rate(self) -> int:
+        return int(self._xconfig.get("client.input_samplerate", 16000))
+
+    def _turn_message(self, kind: str, reply: dict = None) -> str:
+        """ What the user reads (and hears, if it is said) for what happened. `reply` is what Main said, if it did. """
+        language = self._xparams.get("language")
+        if kind == "busy" and (reply or {}).get("reason") == "another_client":
+            kind = "another_client"
+        elif kind in ("unreachable", "timeout"):
+            return self._xconfig.get("language.connectivity_error." + language)
+        elif kind == "nothing_heard":
+            return self._xconfig.get("language.transcription_error." + language, "I didn't understand you.")
+        known = ("busy", "another_client", "unauthorized", "no_credentials", "network_slow")
+        key = kind if kind in known else "failed"
+        return self._xconfig.get(f"language.client_turn.{key}.{language}", self._xconfig.get(f"language.client_turn.{key}.en", "Something went wrong."))
+
+    def _without_blocked_tools(self, function_calls: list) -> list:
+        """ The calls of the tools that Main does not run for a Client. """
+        blocked = self._xconfig.get("remote.blocked_tools", None)
+        if blocked is None:
+            blocked = ChatbotSessionManager.DEFAULT_REMOTE_BLOCKED_TOOLS
+        blocked = set(blocked or ())
+        return [pair for pair in function_calls
+                if ((pair.get("function_call") or pair.get("function_response") or {}).get("name")) not in blocked]
+
+    def _every_second_extras(self):
+        """ The hold time of the Client: after an answer the screen stays on, and then it goes idle. """
+        if self._holding and not self._turn.is_active() and not self._interaction.is_speaker_busy() and \
+                self._last_interaction_datetime is not None and \
+                self.get_seconds_since_last_interaction() > self._seconds_to_hold_interaction_answer:
+            self._holding = False
+            self._interaction.set_idle_mode_on()
+
+    def _remote_turn_active(self) -> bool:
+        """ A turn of the Client is in course: the idle recovery of the minute task must not open the microphone. """
+        return self._turn is not None and self._turn.is_active()
+
+    def _before_closing_resources(self):
+        # A turn in course is given back to Main, so it is not left waiting for this device.
+        if self._turn is not None:
+            self._safe_step("client turn", self._turn.close)
+
     # ------------ Initializations and closings -------------
 
     def _instantiate(self):
@@ -496,37 +355,33 @@ class MainClient(BaseMain):
         """
         super()._instantiate()
 
-        # The Reminders functionality
-        self._reminders = Reminders(config=self._xconfig, params=self._xparams)
-
         # Interaction with the Pitxu server
         self._client = Client(config=self._xconfig, params=self._xparams)
 
-
-    
-    def _initialize_speech_to_text(self):
+    def _initialize_turn(self):
         """
-        Initializes the Speech-to-Text module that will call the server to transcribe the audio.
+        The turn that follows the trigger button. It needs the microservice Client (the calls to Main) and this class
+        for what is shown, said and muted.
         """
-
-        self._dictate = SpeechToText(config=self._xconfig, params=self._xparams)
-        self._dictate.initialize()
+        self._turn = ClientTurn(
+            client=self._client,
+            ui=self,
+            sample_rate=self._turn_sample_rate(),
+            queue_seconds=float(self._xconfig.get("client.audio_queue_seconds", ClientTurn.DEFAULT_QUEUE_SECONDS)),
+            tail_seconds=float(self._xconfig.get("client.end_tail_seconds", ClientTurn.DEFAULT_TAIL_SECONDS)),
+            logger=self._xlog)
 
     async def _initialize_chatbot(self):
         """
-        Initializes the Generic Chatbot and the Session Manager and gathers the callbacks definition.
-        that manages the session context for the Chatbot and the MCP tools.
+        Initializes the Session Manager and gathers the callbacks definition.
 
-        The idea is that we don't need the Chatbot,
-        but it returns answers that may involve tools that we want to react on.
+        The Client does not ask any chatbot: Main does. But the answers may involve tools that the Client reacts on
+        (the screen of a list, an animation), and their callbacks are defined by the tools.
         """
-        self._chatbot = GenericChatbot(config=self._xconfig, params=self._xparams)
-        self._chatbot.initialize()
-
         chatbot_session_manager = ChatbotSessionManager(config=self._xconfig, params=self._xparams)
         await chatbot_session_manager.initialize()
         self._chatbot_client_callbacks = chatbot_session_manager.get_client_callbacks_by_function_name()
-    
+
     def _initialize_trigger_button(self):
         """
         Initializes the buttons (BaseMain) and chooses the one that triggers the recording.
@@ -575,10 +430,6 @@ class MainClient(BaseMain):
         #   before the processes finish.
         steps["displays clearing"] = self._clear_displays_and_wait
 
-        # Close the SpeechToText
-        if self._dictate is not None:
-            steps["speech to text"] = self._dictate.close
-
         return steps
 
     def _clear_displays_and_wait(self):
@@ -600,38 +451,6 @@ class MainClient(BaseMain):
         self._interaction.clear_background_display()
         self._log_debug("Clearing the Animations Display.")
         self._interaction.clear_animations_display()
-
-    # ------- Reminders (legacy: they live in Main, this goes away with the shared conversation) -------
-
-    def announce_due_reminders(self):
-        """ The minute tick of the parent asks for it. """
-        # The reminders whose time has come. It includes the ones that should have been announced before.
-        for reminder in self._reminders.get_due():
-            self._log_debug("📝 Reminder found for now: " + str(reminder))
-            try:
-                # Show reminder in eInk and say it
-                reminder_text_for_speaking = self._xconfig.get("language.reminders.reminder_announcement." + self._xparams.get("language")) % reminder.get("text", "")
-                self._interaction.set_idle_mode_off()
-                self._interaction.wait_for_foreground_display_queue_to_empty()
-                self._interaction.wait_for_busy_foreground_display_to_idle()
-                self._interaction.show_arbitrary_text_on_foreground_while_speaking(
-                    icon="📝",
-                    text=reminder.get("text", ""),
-                    font_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG)
-                self._interaction.mute_microphone(input_stream=self._input_stream)
-                self._interaction.say(reminder_text_for_speaking)
-                # TODO: Would be wonderful to integrate this spoken reminder to the history of the chatbot
-                self._interaction.unmute_microphone(input_stream=self._input_stream)
-                # Reset the last interaction time, as we just spoke
-                self._last_interaction_datetime = datetime.now()
-            except Exception as e:
-                self._xlog.error(f"🛑 Error announcing the reminder [{reminder.get('id')}]: {e}")
-            finally:
-                # Announced, or failed: it is not pending anymore, otherwise it would fail again every minute.
-                try:
-                    self._reminders.mark_announced([reminder["id"]])
-                except Exception as e:
-                    self._xlog.error(f"🛑 Could not mark the reminder [{reminder.get('id')}] as announced: {e}")
 
     def do_at_night_tasks(self):
 

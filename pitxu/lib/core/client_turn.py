@@ -1,0 +1,380 @@
+"""
+The turn of the Client, from its trigger button to the answer. See docs/client_turns.md.
+
+    press (idle)          asks Main for the turn and starts sending the audio
+    press (streaming)     the user finished: the audio ends, Main transcribes
+    press (thinking)      cancels the turn (the answer is not wanted)
+    press (speaking)      skips the speech, as the button does in Main
+
+It is the state machine only: no hardware, no screen and no network of its own. The microservice `Client` (the calls to Main)
+and the `ui` (what is shown, said, muted) are given, and the clock too, so everything is tested without a device.
+
+Threads: the button callback and the audio callback are fast and never block (they only note what happened, or queue
+audio). One worker thread per turn does the calls to Main, in order. The only call made out of that thread is the
+cancel of a turn that waits for Main, so Main is free at once and the blocked call comes back by itself.
+
+The `ui` has these methods:
+    turn_starting()                      the button was pressed: the turn is being asked
+    turn_started()                       granted: start listening (unmute the microphone, "speak now")
+    turn_partial(text)                   what Main understands so far
+    turn_processing()                    the audio is over: stop listening, show the network
+    turn_transcribed(question)           what Main understood
+    turn_exit_requested(question)->bool  the text asks to close the application: it is not sent to the chatbot
+    turn_goodbye(question)               say goodbye and close
+    turn_answered(question, answer)->bool  react to the answer, say it. True if the conversation ended
+    turn_interrupt_speech()              the button while it speaks
+    turn_failed(kind, reply)             something went wrong (`kind` is the error, or `busy`, `nothing_heard`, `network_slow`...)
+    turn_over(outcome, conversation_ended)   the turn is done: `finished`, `cancelled`, `failed` or `exit`
+"""
+from __future__ import annotations
+
+import queue
+import threading
+import time
+
+
+class TurnState:
+    IDLE = "IDLE"
+    STARTING = "STARTING"          # asking Main for the turn
+    STREAMING = "STREAMING"        # the user speaks, the audio goes
+    TRANSCRIBING = "TRANSCRIBING"  # the audio is over, Main transcribes
+    ANSWERING = "ANSWERING"        # Main asks the chatbot
+    SPEAKING = "SPEAKING"          # the answer is on its way to the user
+
+
+class ButtonAction:
+    START = "start"
+    END = "end"
+    CANCEL = "cancel"
+    SKIP_SPEECH = "skip_speech"
+    IGNORED = "ignored"
+
+
+class _Stop(Exception):
+    """ Unwinds the turn with its outcome. """
+    def __init__(self, outcome: str):
+        self.outcome = outcome
+
+
+class ClientTurn:
+
+    DEFAULT_QUEUE_SECONDS = 8
+    DEFAULT_TAIL_SECONDS = 0.5
+    # How long the worker sleeps waiting for audio.
+    POLL_SECONDS = 0.05
+
+    def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
+                 tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None):
+        """
+        Args:
+            client: The microservice `Client` (its turn calls).
+            ui: What shows, says and mutes (see the top of this file).
+            sample_rate (int): What the microphone records. It must be what Main asks for.
+            queue_seconds (float): How much audio may wait to be sent. If the network is so slow that it fills, the turn is cancelled.
+            tail_seconds (float): Audio kept after the user pressed to end, so the end of the sentence is not cut.
+            logger: Something with `debug`, `info`, `warning` and `error`.
+            clock (callable): Monotonic seconds. For the tests.
+            spawn (callable): Runs a function in a thread. For the tests.
+        """
+        self._client = client
+        self._ui = ui
+        self._sample_rate = int(sample_rate)
+        self._max_queued_bytes = int(self._sample_rate * 2 * float(queue_seconds))
+        self._tail_seconds = float(tail_seconds)
+        self._log = logger
+        self._clock = clock or time.monotonic
+        self._spawn = spawn or self._spawn_thread
+
+        self._lock = threading.RLock()
+        self._state = TurnState.IDLE
+        self._turn_id: str | None = None
+        self._cancel_requested = False
+        self._end_requested = False
+        self._accepting = False
+        self._overflow = False
+        self._queue: queue.Queue = queue.Queue()
+        self._queued_bytes = 0
+        self._wakeup = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ------------- What the callbacks tell -------------
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    def is_active(self) -> bool:
+        return self._state != TurnState.IDLE
+
+    def on_button(self) -> str:
+        """ The trigger button was pressed. It does not block. Returns what it meant (`ButtonAction`). """
+        with self._lock:
+            state = self._state
+            if state == TurnState.IDLE:
+                self._reset_for_new_turn()
+                self._state = TurnState.STARTING
+                action = ButtonAction.START
+            elif state == TurnState.STREAMING:
+                self._end_requested = True
+                self._wakeup.set()
+                return ButtonAction.END
+            elif state in (TurnState.TRANSCRIBING, TurnState.ANSWERING):
+                self._cancel_requested = True
+                turn_id = self._turn_id
+                action = ButtonAction.CANCEL
+            elif state == TurnState.SPEAKING:
+                action = ButtonAction.SKIP_SPEECH
+            else:
+                self._debug(f"Button pressed while [{state}]: ignored.")
+                return ButtonAction.IGNORED
+
+        if action == ButtonAction.START:
+            self._spawn(self._run)
+        elif action == ButtonAction.CANCEL:
+            # Main is waiting for the audio, the transcription or the chatbot: free now, the blocked call comes back by itself.
+            self._debug("Button pressed while waiting for Main: cancelling the turn.")
+            self._cancel_on_main(turn_id)
+            self._wakeup.set()
+        elif action == ButtonAction.SKIP_SPEECH:
+            self._ui.turn_interrupt_speech()
+        return action
+
+    def feed(self, data) -> None:
+        """ A block of audio from the microphone (raw 16 bit mono). Called from the audio thread: it never blocks. """
+        if not self._accepting:
+            return
+        data = bytes(data)
+        with self._lock:
+            if self._queued_bytes + len(data) > self._max_queued_bytes:
+                # The network does not keep up. What is lost cannot be recovered: the turn is over.
+                self._overflow = True
+                self._wakeup.set()
+                return
+            self._queued_bytes += len(data)
+        self._queue.put(data)
+        self._wakeup.set()
+
+    def close(self, timeout: float = 5):
+        """ The application closes: a turn in course is cancelled, so Main is not left waiting for it. """
+        with self._lock:
+            if self._state == TurnState.IDLE:
+                return
+            self._cancel_requested = True
+            self._accepting = False
+            turn_id = self._turn_id
+        self._cancel_on_main(turn_id)
+        self._wakeup.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+
+    # ------------- The turn -------------
+
+    def _reset_for_new_turn(self):
+        self._turn_id = None
+        self._cancel_requested = False
+        self._end_requested = False
+        self._accepting = False
+        self._overflow = False
+        self._queue = queue.Queue()
+        self._queued_bytes = 0
+        self._wakeup.clear()
+
+    def _spawn_thread(self, target: callable):
+        self._thread = threading.Thread(target=target, name="client-turn", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        outcome, ended = "failed", False
+        try:
+            try:
+                ended, outcome = self._turn()
+            except _Stop as stop:
+                outcome = stop.outcome
+            except Exception as e:
+                self._error(f"The turn failed: {e}")
+                turn_id = self._turn_id
+                if turn_id is not None and not self._cancel_requested:
+                    self._cancel_on_main(turn_id)
+                if not self._cancel_requested:
+                    self._safely(self._ui.turn_failed, "internal_error", {"error": str(e)})
+                outcome = "cancelled" if self._cancel_requested else "failed"
+        finally:
+            with self._lock:
+                self._accepting = False
+            try:
+                self._ui.turn_over(outcome, ended)
+            except Exception as e:
+                self._error(f"turn_over failed: {e}")
+            with self._lock:
+                self._state = TurnState.IDLE
+                self._turn_id = None
+
+    def _turn(self) -> tuple[bool, str]:
+        self._ui.turn_starting()
+
+        # 1. The turn
+        reply = self._client.start_turn()
+        if reply.get("status") != "ok" or not reply.get("turn_id"):
+            self._fail(reply)
+        turn_id = reply["turn_id"]
+        audio = reply.get("audio") or {}
+        with self._lock:
+            self._turn_id = turn_id
+        if int(audio.get("sample_rate", self._sample_rate)) != self._sample_rate:
+            self._error(f"Main asks for {audio.get('sample_rate')} Hz and the microphone is at {self._sample_rate} Hz.")
+            self._fail({"status": "error", "error": "format_mismatch"}, turn_id)
+        chunk_bytes = max(int(audio.get("chunk_bytes") or 4000) // 2 * 2, 2)
+
+        # 2. The audio, while the user speaks
+        with self._lock:
+            if self._cancel_requested:
+                self._cancel_on_main(turn_id)
+                raise _Stop("cancelled")
+            self._state = TurnState.STREAMING
+            self._accepting = True
+        self._ui.turn_started()
+        sent = self._stream(turn_id, chunk_bytes)
+
+        # 3. The audio is over: the transcription
+        with self._lock:
+            self._accepting = False
+            if self._cancel_requested:
+                raise _Stop("cancelled")
+            self._state = TurnState.TRANSCRIBING
+        if sent == 0:
+            self._fail({"status": "empty"}, turn_id)
+        self._ui.turn_processing()
+        reply = self._client.end_turn(turn_id, sent - 1)
+        self._stop_if_cancelled()
+        if reply.get("status") == "empty":
+            # Main is free already: nothing to cancel.
+            self._fail(reply)
+        if reply.get("status") != "ok":
+            self._fail(reply, turn_id)
+        question = reply.get("transcription") or ""
+        self._ui.turn_transcribed(question)
+
+        # The text may ask to close the application: then the chatbot is not asked.
+        if self._ui.turn_exit_requested(question):
+            self._cancel_on_main(turn_id)
+            with self._lock:
+                self._state = TurnState.SPEAKING
+            self._ui.turn_goodbye(question)
+            return True, "exit"
+
+        # 4. The answer
+        with self._lock:
+            self._state = TurnState.ANSWERING
+        reply = self._client.answer(turn_id)
+        self._stop_if_cancelled()
+        if reply.get("status") != "ok":
+            self._fail(reply, turn_id)
+
+        # 5. To the user
+        with self._lock:
+            if self._cancel_requested:
+                raise _Stop("cancelled")
+            self._state = TurnState.SPEAKING
+        ended = bool(self._ui.turn_answered(question, reply))
+        return ended, "finished"
+
+    def _stream(self, turn_id: str, chunk_bytes: int) -> int:
+        """ Sends the audio as it comes until the user presses again. Returns how many chunks were sent. """
+        buffer, seq, last_partial, end_deadline = bytearray(), 0, "", None
+        while True:
+            if self._cancel_requested:
+                raise _Stop("cancelled")
+            if self._overflow:
+                self._fail({"status": "error", "error": "network_slow"}, turn_id)
+
+            if self._end_requested and end_deadline is None:
+                end_deadline = self._clock() + self._tail_seconds
+            finishing = end_deadline is not None and self._clock() >= end_deadline
+
+            drained = self._drain_into(buffer)
+            while len(buffer) >= chunk_bytes:
+                seq, last_partial = self._send(turn_id, seq, bytes(buffer[:chunk_bytes]), last_partial)
+                del buffer[:chunk_bytes]
+
+            if finishing:
+                # What is left of the last block goes too (whole samples only).
+                drained = self._drain_into(buffer)
+                rest = bytes(buffer[:len(buffer) // 2 * 2])
+                if rest:
+                    seq, last_partial = self._send(turn_id, seq, rest, last_partial)
+                return seq
+
+            if not drained:
+                self._wakeup.wait(timeout=self.POLL_SECONDS)
+                self._wakeup.clear()
+
+    def _drain_into(self, buffer: bytearray) -> bool:
+        got = False
+        while True:
+            try:
+                data = self._queue.get_nowait()
+            except queue.Empty:
+                return got
+            with self._lock:
+                self._queued_bytes -= len(data)
+            buffer.extend(data)
+            got = True
+
+    def _send(self, turn_id: str, seq: int, data: bytes, last_partial: str) -> tuple[int, str]:
+        reply = self._client.send_audio(turn_id, seq, data)
+        if self._cancel_requested:
+            raise _Stop("cancelled")
+        if reply.get("status") != "ok":
+            self._fail(reply, turn_id)
+        partial = reply.get("partial") or ""
+        if partial and partial != last_partial:
+            self._safely(self._ui.turn_partial, partial)
+            last_partial = partial
+        return seq + 1, last_partial
+
+    # ------------- Failing and cancelling -------------
+
+    def _stop_if_cancelled(self):
+        if self._cancel_requested:
+            raise _Stop("cancelled")
+
+    def _fail(self, reply: dict, turn_id: str = None):
+        """ Tells the user what went wrong, gives the turn back to Main if it was granted, and unwinds. """
+        if self._cancel_requested:
+            raise _Stop("cancelled")
+        if turn_id is not None:
+            self._cancel_on_main(turn_id)
+        status = reply.get("status")
+        kind = {"busy": "busy", "empty": "nothing_heard"}.get(status) or reply.get("error") or "unknown"
+        self._warn(f"The turn failed: [{kind}] {reply}")
+        self._safely(self._ui.turn_failed, kind, reply)
+        raise _Stop("failed")
+
+    def _cancel_on_main(self, turn_id: str | None):
+        if turn_id is None:
+            return
+        try:
+            self._client.cancel(turn_id)
+        except Exception as e:
+            self._error(f"The cancel of the turn [{turn_id}] failed: {e}")
+
+    def _safely(self, function: callable, *args):
+        try:
+            function(*args)
+        except Exception as e:
+            self._error(f"The screen failed in {getattr(function, '__name__', function)}: {e}")
+
+    # ------------- Logging -------------
+
+    def _debug(self, message: str):
+        if self._log is not None:
+            self._log.debug(message)
+
+    def _warn(self, message: str):
+        if self._log is not None:
+            self._log.warning("🟠 " + message)
+
+    def _error(self, message: str):
+        if self._log is not None:
+            self._log.error("🛑 " + message)

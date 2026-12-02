@@ -116,6 +116,10 @@ class ConfigTests(unittest.TestCase):
     def test_without_the_key_the_default_list_is_used(self):
         self.assertEqual(make_manager()._blocked_remote_tool_names(), {"set_volume"})
 
+    def test_a_key_with_no_value_is_the_same_as_no_key(self):
+        # `blocked_tools:` with its list commented out is None in the YAML: the defaults apply. Only `[]` blocks nothing.
+        self.assertEqual(make_manager(**{"remote.blocked_tools": None})._blocked_remote_tool_names(), {"set_volume"})
+
     def test_the_config_replaces_the_list(self):
         self.assertEqual(make_manager(**{"remote.blocked_tools": ["a", "b"]})._blocked_remote_tool_names(), {"a", "b"})
 
@@ -127,7 +131,10 @@ class ConfigTests(unittest.TestCase):
         block = source[source.index("DEFAULT_REMOTE_BLOCKED_TOOLS = ("):]
         defaults = re.findall(r'"(\w+)"', block[:block.index(")")])
         self.assertTrue(defaults)
-        dist = read_yaml(os.path.join(REPO, "config/main.yaml.dist"))["remote"]["blocked_tools"]
+        # The list in the dist file may be commented out (then the defaults apply): the names must be the same either way.
+        dist_text = read_file(os.path.join(REPO, "config/main.yaml.dist"))
+        dist_text = dist_text[dist_text.index("  blocked_tools:"):]
+        dist = re.findall(r"^\s*#?\s*-\s*(\w+)\s*$", dist_text.split("\n\n")[0], re.MULTILINE)
         self.assertEqual(sorted(defaults), sorted(dist))
         # Every one is a tool that a command offers, so a typo cannot leave the device unprotected.
         commands = "".join(read_file(os.path.join(REPO, "pitxu/lib/command/system", name))

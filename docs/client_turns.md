@@ -1,6 +1,6 @@
 # Client turns: the contract between the Client and Main
 
-**Status: DESIGN, decisions taken (2026-11-30). Nothing of this is implemented yet.**
+**Status: implemented (Main side: endpoints, token registry, turn lock; Client side: `ClientTurn`). Decisions taken 2026-11-30. Not yet tried on the hardware.**
 
 The Client (Pi Zero) is an extension of Main (Pi 5): one chatbot session, one memory, the same lists and reminders. The
 Client captures a **turn** (the user speaks, the Client sends the audio), Main transcribes it with its own
@@ -168,7 +168,29 @@ Client                                   Main
 ```
 
 On the Client the trigger button maps to it: **first press** = `start` and start sending; **second press** = `end`.
-(Later: end by a long pause, with the same endpoints.)
+(Later: end by a long pause, with the same endpoints.) There is no hold-to-talk.
+
+The press means what the turn is doing (`pitxu/lib/core/client_turn.py`):
+
+| State | Press |
+|---|---|
+| idle, or the hold time after an answer | a new turn |
+| asking Main for the turn | ignored |
+| the user speaks (audio goes as it is recorded) | the audio ends, Main transcribes |
+| Main transcribes or the chatbot thinks | cancels the turn: `cancel` goes to Main at once, no answer, no error |
+| the answer is spoken | skips the speech, as the button of Main does |
+
+How it goes: the button and the audio callbacks never block (they note the press, or queue audio); one worker thread per turn
+does the calls to Main in order. The audio waits in a queue of `client.audio_queue_seconds`: if the network is so slow that
+it fills, the turn is cancelled ("the network is too slow"). After the second press the audio goes on for
+`client.end_tail_seconds` so the end of the sentence is not cut. Any failure after `start` gives the turn back to Main with
+`cancel`, and a closing Client cancels the turn in course; the lease of Main covers a Client that dies.
+
+The answer is reacted to as in Main (`Reactions.react_on_answer`, the emotion animation) and said with `deliver_outcome`.
+The calls of the tools that Main did not run for a Client (`remote.blocked_tools`) are dropped from the reactions. A text with
+the exit words closes the Client and does not go to the chatbot (the turn is cancelled). The hold time on the Client is
+the screen on after the answer for `hold time`, then idle; the end of the conversation (tool) goes idle at once. The Client has
+no reminders of its own: they live in Main.
 
 ## 4. Inside Main
 
@@ -269,3 +291,13 @@ poetry run test -t remote_turn -a path/to/question.wav
 
 The WAV must be mono, 16 bit, 16 kHz (it is refused with the reason otherwise). The test follows the whole turn (start,
 audio in chunks, end, answer, synthesis) and cancels it if a step fails, so Main is free again.
+
+## 10. The Client, in short (Chapter 3)
+
+- `MainClient` (`pitxu/main_client.py`) is the screen of the turn: it implements the `turn_*` methods that `ClientTurn` calls
+  (mute, show, say) and the hold time. It does not use `SpeechToText` or `GenericChatbot` anymore (they stay for the `server` mode).
+- The microphone is a `sounddevice.RawInputStream` at `client.input_samplerate` (16000), and its callback feeds the turn. Main refuses
+  a turn if the rate it asks for differs.
+- `.env`: `PITXU_CLIENT_ID` and `PITXU_SERVER_TOKEN`. Without them the Client says so on the screen when it starts and at every press.
+- Messages for the user: `language.client_turn.*` (busy, another_client, unauthorized, no_credentials, network_slow, failed), and
+  the existing `connectivity_error` and `transcription_error`.
