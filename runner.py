@@ -213,6 +213,10 @@ def run():
 #         Xtime.patch_time()
 
 def initialize() -> tuple[Config, Logger, Dictionary]:
+    # Before anything else: the libraries must be the ones that this version needs (`poetry install` is easy to forget,
+    #   and an old library does not fail, it misbehaves).
+    from pitxu.lib.utils.requirements_guard import ensure_requirements
+    ensure_requirements()
     load_environment()
     # patch_time()
     config = ConfigLoader.load_config_files()
