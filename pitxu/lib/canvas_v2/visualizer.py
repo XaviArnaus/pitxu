@@ -1140,7 +1140,9 @@ class Visualizer(PyXavi):
 
                         # Painting the area empty is just housekeeping: it must never wake up a screen
                         #   that is deliberately blank (the idle mode starting). It is shown at the next draw.
-                        trigger_draw_when_blank=len(param.get("entries", [])) > 0,
+                        # Neither does a line that was added without anyone in front of the screen (wake_screen False):
+                        #   it is in the history and it is shown at the next draw.
+                        trigger_draw_when_blank=len(param.get("entries", [])) > 0 and bool(param.get("wake_screen", True)),
 
                         overwrite_current_interaction_with_same_type=False,
 

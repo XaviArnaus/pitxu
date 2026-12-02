@@ -31,7 +31,8 @@ class Interaction:
     def is_transcriber_busy(self): return self._flag("transcriber")
     def set_chatbot_busy(self): self.calls.append("chatbot busy")
     def unset_chatbot_busy(self): self.calls.append("chatbot free")
-    def add_new_status_line(self, text, color=None): self.calls.append(("status", text))
+    def add_new_status_line(self, text, color=None, wake_screen=None): self.calls.append(("status", text))
+    def set_status_lines_wake_screen(self, wake_screen): self.calls.append(("status wakes screen", wake_screen))
 
 
 class StateMachine:
@@ -114,15 +115,27 @@ class TurnStartAndEndTests(unittest.TestCase):
     def test_the_start_silences_main_and_does_not_wake_it_up(self):
         holder = app()
         holder.begin_remote_turn(TURN)
-        self.assertEqual(holder.calls, [("end listening", "remote turn", True, True), ("status", "📡 Remote use via Client")])
+        # From here on the status lines of the turn (the tools too) are kept but do not wake the screen up.
+        self.assertEqual(holder.calls, [("end listening", "remote turn", True, True), ("status wakes screen", False),
+                                        ("status", "📡 Remote use via Client")])
         self.assertEqual(holder._remote_turn_client, "zero-1")
 
     def test_the_end_leaves_main_idle_with_no_hold_time(self):
         holder = app()
         holder._remote_turn_client = "zero-1"
         holder.end_remote_turn(TURN, "answered")
-        self.assertEqual(holder.calls, [("status", "📡 Remote turn finished (answered)"), ("idle", "Remote turn ended")])
+        # The finish line does not wake it either; after it everything is as it was.
+        self.assertEqual(holder.calls, [("status", "📡 Remote turn finished (answered)"), ("idle", "Remote turn ended"),
+                                        ("status wakes screen", True)])
         self.assertIsNone(holder._remote_turn_client)
+
+    def test_the_status_lines_wake_the_screen_again_even_if_going_idle_fails(self):
+        holder = app()
+        def fails(reason): raise RuntimeError("boom")
+        holder._go_idle_now = fails
+        with self.assertRaises(RuntimeError):
+            holder.end_remote_turn(TURN, "answered")
+        self.assertEqual(holder.calls[-1], ("status wakes screen", True))
 
     def test_when_main_is_closing_it_does_not_go_idle(self):
         holder = app()

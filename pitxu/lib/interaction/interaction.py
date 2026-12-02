@@ -719,7 +719,7 @@ class Interaction(PyXavi):
         # No logging here: the Background shortcut already logs it.
         self.background.end_interaction_holding_percentage()
     
-    def add_new_status_line(self, text: str, color: str | tuple | int = None):
+    def add_new_status_line(self, text: str, color: str | tuple | int = None, wake_screen: bool | None = None):
         """
         Adds a new status line on the status display.
 
@@ -727,8 +727,13 @@ class Interaction(PyXavi):
             text (str): The text to show in the status line. It should start with an icon.
             color (str | tuple | int): The color of this line: a Canvas color name (like "red"),
                 a Canvas color value (like canvas.COLOR_RED), or None for the default one.
+            wake_screen (bool | None): False to not wake up a blank screen with it. None: the default (see set_status_lines_wake_screen()).
         """
-        self.status.add_new_status_line(text, color)
+        self.status.add_new_status_line(text, color, wake_screen)
+
+    def set_status_lines_wake_screen(self, wake_screen: bool):
+        """ False: the status lines added from now on do not wake up a blank screen (the idle mode). See Status.set_lines_wake_screen(). """
+        self.status.set_lines_wake_screen(wake_screen)
 
     def clear_status_startup_screen(self):
         """

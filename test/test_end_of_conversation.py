@@ -166,6 +166,7 @@ class StatusLinesTests(unittest.TestCase):
         shortcut = Holder()
         shortcut._xlog = Log()
         shortcut.status_lines = []
+        shortcut.lines_wake_screen = True
         shortcut.how_many_status_lines_to_keep = 2
         shortcut.startup_screen_pending = True
         shortcut.process_pool = Pool()

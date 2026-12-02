@@ -271,4 +271,4 @@ class DsiLcd(XprocessDisplayCombined):
         if added is not None:
             self._xlog.info(f"👀 Showing status line on DSI LCD: {added[0]} (color: {added[1]})")
 
-        self.visualizer.show_status_line({"entries": param.get("entries", [])})
+        self.visualizer.show_status_line({"entries": param.get("entries", []), "wake_screen": param.get("wake_screen", True)})

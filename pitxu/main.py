@@ -1647,15 +1647,21 @@ class Main(BaseMain):
         self._xlog.info(f"📡 Remote turn [{turn.turn_id}] of [{turn.client_id}] starts.")
         self._remote_turn_client = turn.client_id
         self._end_listening_phase("remote turn", mute=True, clear_bar=True)
+        # Nobody is in front of this screen: the status lines of the turn (this one, the tools, the end) do not wake it up.
+        self._interaction.set_status_lines_wake_screen(False)
         self._interaction.add_new_status_line("📡 Remote use via Client", color="blue")
 
     def end_remote_turn(self, turn, outcome: str):
         """ The turn is over: Main is idle again, with the hold time over (and its microphone for the trigger words, if it is wanted). """
         self._xlog.info(f"📡 Remote turn [{turn.turn_id}] of [{turn.client_id}] ends: {outcome}.")
         self._remote_turn_client = None
-        self._interaction.add_new_status_line(f"📡 Remote turn finished ({outcome})", color="blue")
-        if self._is_pitxu_active:
-            self._go_idle_now("Remote turn ended")
+        try:
+            self._interaction.add_new_status_line(f"📡 Remote turn finished ({outcome})", color="blue")
+            if self._is_pitxu_active:
+                self._go_idle_now("Remote turn ended")
+        finally:
+            # Back to normal: the lines of Main's own use wake the screen as ever.
+            self._interaction.set_status_lines_wake_screen(True)
 
     def partial_transcription(self) -> str:
         return getattr(self._dictate, "ongoing_transcription", "") or ""
