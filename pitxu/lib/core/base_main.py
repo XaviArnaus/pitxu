@@ -1031,6 +1031,11 @@ class BaseMain(PyXavi):
         except (KeyboardInterrupt, SystemExit):
             self._xlog.info("Pressed Control + C or received termination signal, exiting the run loop.")
 
+        # close_nicely() ends with sys.exit(): it arrives here as a SystemExit, with everything released already
+        #   (shared memory included), so there is nothing left to leave in a final state.
+        if not self._is_pitxu_active:
+            return
+
         # Now that the pause has resumed, means that we are meant to close.
         # Make sure we leave the state properly
         self._xlog.debug("🏁 Exit signal detected.")

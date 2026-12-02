@@ -118,6 +118,7 @@ class CoreInitTests(unittest.TestCase):
         holder = methods_of(BASE, self.NAMES, {"Dictionary": Dictionary, "asyncio": FakeAsyncioSleep, **namespace})()
         holder._xconfig, holder._xparams = None, Dictionary({"language": "en", "app_version": "1", "execution_mode": "public"})
         holder._xlog = types.SimpleNamespace(info=lambda m: None, debug=lambda m: None)
+        holder._is_pitxu_active = True
         return holder
 
     def stand_ins(self, calls):
@@ -195,7 +196,23 @@ class CoreInitTests(unittest.TestCase):
         self.assertTrue(holder._run_loop_active)
         self.assertEqual(calls, ["close"])
 
-    def test_it_also_leaves_when_the_closing_exits_the_process(self):
+    def test_when_the_closing_exits_the_process_nothing_is_touched_after_it(self):
+        # close_nicely() ends with sys.exit(0): everything is released already, shared memory included.
+        calls = []
+        holder = self.holder()
+        holder._exit_requested = True
+
+        def closing():
+            holder._is_pitxu_active = False
+            raise SystemExit(0)
+        holder.close_nicely = closing
+        holder._interaction = types.SimpleNamespace(
+            set_idle_mode_off=lambda: calls.append("idle off"), wait_for_foreground_display_queue_to_empty=lambda: calls.append("queue"),
+            wait_for_busy_foreground_display_to_idle=lambda: calls.append("idle"))
+        FakeAsyncioSleep.run(holder._wait_until_exit())
+        self.assertEqual(calls, [])
+
+    def test_it_still_leaves_the_state_when_it_was_not_closed_yet(self):
         calls = []
         holder = self.holder()
         holder._exit_requested = True
