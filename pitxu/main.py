@@ -694,8 +694,7 @@ class Main(BaseMain):
                 self._end_of_conversation_requested = False
                 self._go_idle_now("Conversation ended")
             else:
-                self._start_listening_phase("answer delivered" if answer_was_delivered else "transcript ignored",
-                                            reset_mark=answer_was_delivered)
+                self._listen_again_after_outcome(answer_was_delivered)
 
             # Just to be sure, if reaching this point naturally, we are not in an error state, so we can reset the flag.
             we_are_in_error_state = False

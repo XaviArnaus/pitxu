@@ -46,7 +46,7 @@ class FakeInteraction:
 
 
 PHASE_METHODS = ["get_seconds_since_last_interaction", "reset_last_interaction_event_mark", "_holding_percentage_for", "_wake_up",
-                 "_start_listening_phase", "_end_listening_phase", "_go_idle_now", "_show_holding_bar_now"]
+                 "_start_listening_phase", "_listen_again_after_outcome", "_end_listening_phase", "_go_idle_now", "_show_holding_bar_now"]
 
 
 def app(seconds_since=None, **interaction):
@@ -111,6 +111,25 @@ class StartAndEndTests(unittest.TestCase):
         self.assertEqual(holder.calls[:2], ["idle off", ("unmute", "stream")])
         self.assertIn(holder.calls[2], [("bar", 100), ("bar", 99)])
         self.assertEqual(len(holder.calls), 3)
+
+    def test_speech_that_is_ignored_while_idle_does_not_wake_the_screen_up(self):
+        holder = app(seconds_since=100, idle=True, muted=True)    # the hold time is over, the outcome step muted the microphone
+        holder._listen_again_after_outcome(answer_was_delivered=False)
+        self.assertEqual(holder.calls, [("unmute", "stream")])
+        self.assertTrue(holder._interaction.idle)
+        self.assertGreater(holder.get_seconds_since_last_interaction(), 90)
+
+    def test_an_ignored_transcript_in_the_middle_of_a_conversation_keeps_listening_as_before(self):
+        holder = app(seconds_since=5, idle=False, muted=True)
+        holder._listen_again_after_outcome(answer_was_delivered=False)
+        self.assertEqual(holder.calls[:2], ["idle off", ("unmute", "stream")])
+        self.assertGreater(holder.get_seconds_since_last_interaction(), 4)      # the hold time keeps counting
+
+    def test_an_answer_wakes_up_even_if_the_screen_was_idle(self):
+        holder = app(seconds_since=100, idle=True, muted=True)
+        holder._listen_again_after_outcome(answer_was_delivered=True)
+        self.assertEqual(holder.calls[:2], ["idle off", ("unmute", "stream")])
+        self.assertLess(holder.get_seconds_since_last_interaction(), 1)
 
     def test_the_bar_is_drawn_where_the_time_is_if_the_mark_is_kept(self):
         holder = app(seconds_since=7.5)

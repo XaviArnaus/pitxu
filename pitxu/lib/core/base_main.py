@@ -429,6 +429,23 @@ class BaseMain(PyXavi):
         # 3. Show it.
         self._show_holding_bar_now(reason)
 
+    def _listen_again_after_outcome(self, answer_was_delivered: bool):
+        """
+        The turn is the user's again after an outcome was delivered (see _start_listening_phase()), except for one case:
+          speech that was heard while the system was idle and that was not meant for it (a call, the TV, a person talking
+          near it, a client's user, noise that was transcribed) is ignored, and it must NOT wake the screen up. The microphone
+          is unmuted again (the outcome step muted it) and the system stays idle, as it was.
+
+        Args:
+            answer_was_delivered (bool): False when the transcript was ignored (there was no answer).
+        """
+        if not answer_was_delivered and self._interaction.is_idle_mode_on():
+            self._log_debug("💤 Transcript ignored while idle: staying idle, the screen is not woken up.")
+            self._interaction.unmute_microphone(input_stream=self._input_stream)
+            return
+        self._start_listening_phase("answer delivered" if answer_was_delivered else "transcript ignored",
+                                    reset_mark=answer_was_delivered)
+
     def _end_listening_phase(self, reason: str, mute: bool = True, clear_bar: bool = False):
         """
         The single control point to take the turn away from the user. Counterpart of _start_listening_phase().

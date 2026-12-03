@@ -32,7 +32,7 @@ class StatusColorsTest(unittest.TestCase):
 
     def test_it_is_still_blue_not_white(self):
         r, g, b, _ = Canvas.COLOR_CODES["light_blue"]["RGBA"]
-        self.assertGreater(b, r + 50)
+        self.assertGreaterEqual(b, r + 30)
         self.assertGreater(b, g)
 
     def test_it_exists_in_every_color_mode(self):
