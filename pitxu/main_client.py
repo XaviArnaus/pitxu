@@ -220,6 +220,13 @@ class MainClient(BaseMain):
             text=text[-60:],
             color=self._interaction.get_canvas_from_foreground_display().COLOR_GREEN)
 
+    def turn_audio_ended(self):
+        """ The button was released. Called from the button callback: it must not wait for anything. The microphone stays
+        open for the tail, `turn_processing` closes it. This only tells the user that the release was noticed. """
+        self._interaction.clear_foreground_display()
+        self._interaction.show_networking()
+        self._interaction.set_communication_busy()
+
     def turn_processing(self):
         self._stop_listening()
         self._interaction.clear_foreground_display()

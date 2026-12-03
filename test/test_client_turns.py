@@ -186,8 +186,17 @@ class AudioRetryTests(Case):
             result = make_client().send_audio("t_1", 0, b"x")
         self.assertEqual((result["status"], result["error"]), ("error", "timeout"))
         self.assertIn("ConnectTimeout", result["detail"])
-        self.assertEqual(post.call_count, 3)       # the first one and 2 retries
-        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(post.call_count, 2)       # the first one and 1 retry
+        self.assertEqual(sleep.call_count, 1)
+
+    def test_a_chunk_has_a_short_timeout_and_the_others_keep_theirs(self):
+        with mock.patch("requests.post", return_value=Response({"status": "ok", "partial": ""})) as post:
+            make_client().send_audio("t_1", 0, b"x")
+            make_client({"client.audio_request_timeout_seconds": 2}).send_audio("t_1", 0, b"x")
+            make_client().start_turn()
+        self.assertEqual(post.call_args_list[0][1]["timeout"], (3, 4))
+        self.assertEqual(post.call_args_list[1][1]["timeout"], (2, 2))
+        self.assertEqual(post.call_args_list[2][1]["timeout"], (3, 10))
 
     def test_the_retries_come_from_the_config(self):
         for retries, calls in ((0, 1), (1, 2), (4, 5)):

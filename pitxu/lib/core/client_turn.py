@@ -4,7 +4,7 @@ The turn of the Client, from its trigger button to the answer. See docs/client_t
 Push to talk:
     press (idle)          asks Main for the turn and starts sending the audio
     release               the user finished: the audio ends, Main transcribes
-    press (thinking)      cancels the turn (the answer is not wanted)
+    press (after release, audio not ended yet, or thinking)   cancels the turn (the answer is not wanted)
     press (speaking)      skips the speech, as the button does in Main
 
 It is the state machine only: no hardware, no screen and no network of its own. The microservice `Client` (the calls to Main)
@@ -18,6 +18,8 @@ The `ui` has these methods:
     turn_starting()                      the button was pressed: the turn is being asked
     turn_started()                       granted: start listening (unmute the microphone, "speak now")
     turn_partial(text)                   what Main understands so far
+    turn_audio_ended()                   the button was released: show at once that it was noticed (called from the
+                                         button callback, so it must not block; the microphone is still open for the tail)
     turn_processing()                    the audio is over: stop listening, show the network
     turn_transcribed(question)           what Main understood
     turn_exit_requested(question)->bool  the text asks to close the application: it is not sent to the chatbot
@@ -136,9 +138,15 @@ class ClientTurn:
                 self._holding_button = True
                 action = ButtonAction.START
             elif state in (TurnState.STARTING, TurnState.STREAMING):
-                # Push to talk: the user is holding the button already, what ends the audio is its release.
-                self._debug(f"Button pressed while [{state}]: ignored (the release ends the audio).")
-                return ButtonAction.IGNORED
+                if not self._end_requested:
+                    # Push to talk: the user is holding the button already, what ends the audio is its release.
+                    self._debug(f"Button pressed while [{state}]: ignored (the release ends the audio).")
+                    return ButtonAction.IGNORED
+                # The user already let go, but the audio did not end yet (a stalled network blocks the worker): this new
+                # press means "forget it". Without it the button would look dead until the network answers.
+                self._cancel_requested = True
+                turn_id = self._turn_id
+                action = ButtonAction.CANCEL
             elif state in (TurnState.TRANSCRIBING, TurnState.ANSWERING):
                 self._cancel_requested = True
                 turn_id = self._turn_id
@@ -174,7 +182,13 @@ class ClientTurn:
                 return ButtonAction.IGNORED
             self._end_requested = True
             self._wakeup.set()
-            return ButtonAction.END
+        # Out of the lock and before the worker does anything: the user sees at once that the release was noticed,
+        # even if the worker is blocked in a call to a network that does not answer.
+        try:
+            self._ui.turn_audio_ended()
+        except Exception as e:
+            self._warn(f"turn_audio_ended failed: {e}")
+        return ButtonAction.END
 
     def feed(self, data) -> None:
         """ A block of audio from the microphone (raw 16 bit mono). Called from the audio thread: it never blocks. """

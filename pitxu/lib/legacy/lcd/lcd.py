@@ -111,6 +111,10 @@ class Lcd(XprocessDisplayCombined):
         #     self.show_networking()
         pass
     
+    def show_status_line(self, param: dict):
+        # This display has no status area: the status lines are for the Main screens. Nothing to do (and no warning).
+        pass
+
     def show_arbitrary_icon_on_foreground(self, param: dict):
         self._xlog.info(f"👀 Showing arbitrary icon on LCD.")
         self.painter.just_paint(foreground_interaction=ArbitraryIconForegroundPaint(parameter=param))

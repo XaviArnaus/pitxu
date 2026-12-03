@@ -28,6 +28,7 @@ class Ui:
     def turn_starting(self): self.events.append("starting")
     def turn_started(self): self.events.append("started")
     def turn_partial(self, text): self.events.append(("partial", text))
+    def turn_audio_ended(self): self.events.append("audio_ended")
     def turn_processing(self): self.events.append("processing")
     def turn_transcribed(self, question): self.events.append(("transcribed", question))
     def turn_exit_requested(self, question): return question in self.exit_words
@@ -113,7 +114,7 @@ class FlowTests(Case):
         # 18 bytes in chunks of 8: 8, 8 and the rest (2).
         self.assertEqual(self.main.sent, [b"aaaaaabb", b"bbbbcccc", b"cc"])
         self.assertEqual(self.main.calls, ["start", ("audio", 0), ("audio", 1), ("audio", 2), ("end", 2), "answer"])
-        self.assertEqual(self.ui.events, ["starting", "started", "processing", ("transcribed", "what time is it"),
+        self.assertEqual(self.ui.events, ["starting", "started", "audio_ended", "processing", ("transcribed", "what time is it"),
                                           ("answered", "what time is it", "It is ten."), ("over", "finished", False)])
 
     def test_the_steps_are_logged_with_what_they_took(self):
@@ -246,6 +247,69 @@ class PushToTalkTests(Case):
         self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
         # The press that skips or cancels is not the one that started the turn: its release means nothing.
         self.assertEqual(self.turn.on_button_released(), ButtonAction.IGNORED)
+
+
+class ReleaseFeedbackTests(Case):
+    """ The release is shown at once, and a press after it cancels, even if the network blocks the worker. """
+
+    def stalled_main(self):
+        main, entered = Main(), threading.Event()
+        def stalled(turn_id, seq, data):
+            main.calls.append(("audio", seq))
+            entered.set()
+            main.released.wait(5)              # a link that does not answer: cancel frees it
+            return {"status": "error", "error": "timeout"}
+        main.send_audio = stalled
+        return main, entered
+
+    def test_the_release_is_shown_before_the_worker_does_anything(self):
+        main, entered = self.stalled_main()
+        self.make(main=main)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        self.wait_for(entered.is_set)          # the worker is stuck in the chunk
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.END)
+        self.assertEqual(self.ui.events[-1], "audio_ended")
+        self.assertNotIn("processing", self.ui.events)
+        main.released.set(); self.wait_idle()
+
+    def test_a_release_that_means_nothing_shows_nothing(self):
+        self.make()
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.IGNORED)
+        self.assertNotIn("audio_ended", self.ui.events)
+
+    def test_a_failing_screen_does_not_break_the_release(self):
+        self.make(ui=Ui())
+        def boom(): raise RuntimeError("screen")
+        self.ui.turn_audio_ended = boom
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        self.assertEqual(self.turn.on_button_released(), ButtonAction.END)
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+
+    def test_a_press_after_the_release_cancels_while_the_network_blocks(self):
+        main, entered = self.stalled_main()
+        self.make(main=main)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        self.wait_for(entered.is_set)
+        self.turn.on_button_released()
+        self.assertEqual(self.turn.on_button(), ButtonAction.CANCEL)
+        self.wait_idle()
+        self.assertIn(("cancel", "t_1"), main.calls)
+        self.assertEqual(self.ui.events[-1], ("over", "cancelled", False))
+        self.assertFalse(any(e[0] == "failed" for e in self.ui.events if isinstance(e, tuple)))
+
+    def test_a_press_before_the_release_is_still_a_bounce(self):
+        main, entered = self.stalled_main()
+        self.make(main=main)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        self.wait_for(entered.is_set)
+        self.assertEqual(self.turn.on_button(), ButtonAction.IGNORED)
+        self.turn.on_button_released()
+        main.released.set(); self.wait_idle()
 
 
 class ReleaseSafetyNetTests(Case):

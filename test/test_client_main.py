@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
 FILE = "pitxu/main_client.py"
-NAMES = ["turn_starting", "turn_started", "turn_partial", "turn_processing", "turn_transcribed", "turn_exit_requested",
+NAMES = ["turn_starting", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
          "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening",
          "_turn_message", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
          "_microphone_callback", "_turn_sample_rate"]
@@ -150,6 +150,13 @@ class StepsTests(unittest.TestCase):
         order = names(holder)
         self.assertLess(order.index("mute_microphone"), order.index("show_networking"))
         self.assertIn("set_communication_busy", order)
+
+    def test_audio_ended_shows_the_network_at_once_and_does_not_wait_or_mute(self):
+        holder = make()
+        holder.turn_audio_ended()
+        order = names(holder)
+        self.assertEqual(order, ["clear_foreground_display", "show_networking", "set_communication_busy"])
+        self.assertNotIn("mute_microphone", order)   # the tail of the audio is still being recorded
 
     def test_transcribed_shows_thinking_with_the_question(self):
         holder = make()

@@ -42,9 +42,13 @@ client:
   connect_timeout_seconds: 3
   # [Integer] How many times a chunk of audio that failed in the transport is sent again (Main takes it as a duplicate if it
   # had arrived). 0 disables it.
-  audio_retries: 2
+  audio_retries: 1
   # [Float] Seconds between those retries.
   audio_retry_delay_seconds: 0.2
+  # [Float] Seconds to wait for the answer of one chunk of audio. A chunk is a fraction of a second: if Main does not
+  # answer in this time the link is dead, and waiting longer only freezes the button. Worst case for a chunk:
+  # (audio_retries + 1) * this, which must stay far below the 20 s that Main gives to a turn.
+  audio_request_timeout_seconds: 4
   # [Integer] Seconds of audio that may wait to be sent while the user speaks. If the network is so slow that it fills,
   # the turn is cancelled ("the network is too slow").
   audio_queue_seconds: 8

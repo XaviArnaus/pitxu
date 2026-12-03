@@ -23,8 +23,11 @@ class Client(PyXavi, MicroserviceBase):
     # Seconds to wait for the connection alone: a network that does not even connect fails fast, instead of after the long wait.
     DEFAULT_CONNECT_TIMEOUT_SECONDS: float = 3
     # A chunk of audio that failed in the transport is sent again this many times (Main takes a repeated chunk as a retry).
-    DEFAULT_AUDIO_RETRIES: int = 2
+    DEFAULT_AUDIO_RETRIES: int = 1
     DEFAULT_AUDIO_RETRY_DELAY_SECONDS: float = 0.2
+    # A chunk is a fraction of a second of audio: if it does not go through in this time, the link is dead. The worst case
+    # for a chunk is (retries + 1) * this, which must stay far below the 20 s lease that Main gives to a turn.
+    DEFAULT_AUDIO_REQUEST_TIMEOUT_SECONDS: float = 4
     TRANSPORT_ERRORS: tuple = ("timeout", "unreachable")
 
     VERBOSE_DEBUG: bool = False
@@ -94,9 +97,10 @@ class Client(PyXavi, MicroserviceBase):
         payload = {"seq": seq, "data_b64": base64.b64encode(data).decode("utf-8")}
         retries = max(0, int(self._xconfig.get("client.audio_retries", self.DEFAULT_AUDIO_RETRIES)))
         delay = float(self._xconfig.get("client.audio_retry_delay_seconds", self.DEFAULT_AUDIO_RETRY_DELAY_SECONDS))
+        timeout = float(self._xconfig.get("client.audio_request_timeout_seconds", self.DEFAULT_AUDIO_REQUEST_TIMEOUT_SECONDS))
         reply = {}
         for attempt in range(retries + 1):
-            reply = self._turn_request("POST", f"turn/{turn_id}/audio", payload)
+            reply = self._turn_request("POST", f"turn/{turn_id}/audio", payload, timeout=timeout)
             # Only the transport is retried: what Main says is final. Main takes the same seq again as a duplicate: it is fine.
             if reply.get("status") != "error" or reply.get("error") not in self.TRANSPORT_ERRORS:
                 return reply
