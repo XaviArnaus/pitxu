@@ -60,6 +60,10 @@ class MainClient(BaseMain):
         # This is the only one that initializes BEFORE showing the phase. We need interaction() to be ready!
         self._interaction.show_init_phases(1, text="💬 Interactions")
 
+        # The animations (the emojis, the thinking one...) are loaded by the display, and only when asked: without it the
+        #   first animation to show fails. Main does the same.
+        self._interaction.initialize_animations()
+
         # Who this device is for Main, and the turn that follows the trigger button.
         self._interaction.show_init_phases(2, text="🗣️  Turns")
         self._initialize_turn()
