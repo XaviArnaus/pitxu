@@ -24,7 +24,9 @@ class ClientImportsTest(unittest.TestCase):
             if "ModuleNotFoundError" in result.stderr or "ImportError" in result.stderr:
                 self.skipTest("The Client can not be imported here (dependencies missing): " + result.stderr.strip().splitlines()[-1])
             self.fail(result.stderr)
-        return [m for m in result.stdout.strip().splitlines()[-1].split(",") if m]
+        # The last line is the report, empty when nothing heavy was loaded (the libraries may print warnings before it).
+        lines = result.stdout.splitlines()
+        return [m for m in (lines[-1] if lines else "").split(",") if m]
 
     def test_client_does_not_load_the_main_only_libraries(self):
         self.assertEqual([], self._loaded_after_importing_client())
