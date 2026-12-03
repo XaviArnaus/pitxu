@@ -22,6 +22,14 @@ class DsiLcd(XprocessDisplayCombined):
     def get_process_name(self) -> str:
         return "DsiLcd"
 
+    def _config_prefix(self) -> str:
+        """ The section of the config of this display. It is the name that the Interaction gave it (`dsi_lcd`, `lcd`...). """
+        return self._xparams.get("device_config_prefix", "dsi_lcd")
+
+    def _create_device(self):
+        """ The device that handles the hardware (or its mock). The displays that are not a DSI one give theirs here. """
+        return DeviceWrapper(config=self._xconfig, params=self._xparams)
+
     def get_canvas_handler(self) -> Canvas | None:
         if self.canvas is not None:
             return self.canvas
@@ -31,11 +39,11 @@ class DsiLcd(XprocessDisplayCombined):
         self._xlog.info("Initializing LCD Worker")
 
         # Just have the display size handy
-        self._display_size = Point(self._xconfig.get("dsi_lcd.size.x"), self._xconfig.get("dsi_lcd.size.y"))
+        self._display_size = Point(self._xconfig.get(f"{self._config_prefix()}.size.x"), self._xconfig.get(f"{self._config_prefix()}.size.y"))
         self._xparams.set("screen_size", self._display_size)
 
         # The given device. It handles the interaction with the actual hardware or the mocking.
-        self.device = DeviceWrapper(config=self._xconfig, params=self._xparams)
+        self.device = self._create_device()
         self._xparams.set("device", self.device)
         # The canvas to draw on
         self.canvas = Canvas(config=self._xconfig, params=self._xparams)
@@ -61,7 +69,7 @@ class DsiLcd(XprocessDisplayCombined):
         self._xlog.info("Initializing LCD Worker from Main Process")
 
         # Just have the display size handy
-        self._display_size = Point(self._xconfig.get("dsi_lcd.size.x"), self._xconfig.get("dsi_lcd.size.y"))
+        self._display_size = Point(self._xconfig.get(f"{self._config_prefix()}.size.x"), self._xconfig.get(f"{self._config_prefix()}.size.y"))
         self._xparams.set("screen_size", self._display_size)
 
         # The canvas to draw on, but basically to let it be available in the main process

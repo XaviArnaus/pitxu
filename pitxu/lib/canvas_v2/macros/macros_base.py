@@ -73,7 +73,7 @@ class MacrosBase(PyXavi):
                 self._xconfig.get("fonts.mono_filename", "Font.ttc"))
             # Same switch as the Painter loop: where the time of every block goes is logged when it is on.
             timings = PainterTimings(
-                enabled=bool(self._xconfig.get("dsi_lcd.painter.timing_log", False)),
+                enabled=bool(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.timing_log", False)),
                 log_callback=lambda title, lines: self.log_summary(title, lines, log_level=logging.INFO))
             with timings.measure("renderer_creation"):
                 self._markdown_renderer = MarkdownRenderer(
@@ -180,10 +180,21 @@ class MacrosBase(PyXavi):
                     rectangle.to_image_rectangle(),
                     outline=outline,
                     fill=fill)
-            
+
+            # The portrait profile has a line between its areas. It belongs to the frame, so it is never lost when the area is cleared.
+            self._draw_divider(draw, display_area)
+
         else:
             self._xlog.warning(f"Unrecognized display area [{display_area}] for soft clear.")
             return
+
+    def _draw_divider(self, draw: ImageDraw.ImageDraw, display_area: str):
+        divider = self.layout_info.get("divider")
+        if divider is None or divider["area"] != display_area:
+            return
+        color = self.canvas.COLOR_CODES[divider["color"]][str(self.canvas.COLOR_MODE)]
+        rectangle: Rectangle = divider["rectangle"]
+        draw.rectangle((rectangle.point_1.x, rectangle.point_1.y, rectangle.point_2.x - 1, rectangle.point_2.y - 1), fill=color)
             
     
     def soft_full_clear(self, draw: ImageDraw.ImageDraw, params: dict[str, any]):

@@ -165,15 +165,15 @@ class Painter(PyXavi):
         self._screen_valid: bool = False
         self._composed_image: Image.Image | None = None
         # Debug: compose the whole screen apart on every partial one, compare, and log (and fix) if they differ.
-        self._verify_partial: bool = bool(self._xconfig.get("dsi_lcd.painter.verify_partial", False))
+        self._verify_partial: bool = bool(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.verify_partial", False))
         # To go back to the whole screen every time (as before partial composition): dsi_lcd.painter.partial_composition: False
-        self._partial_composition: bool = bool(self._xconfig.get("dsi_lcd.painter.partial_composition", True))
+        self._partial_composition: bool = bool(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.partial_composition", True))
 
         # Where the time of the loop goes. Off unless the config asks for it, then it costs nothing.
         self.timings = PainterTimings(
-            enabled=bool(self._xconfig.get("dsi_lcd.painter.timing_log", False)),
+            enabled=bool(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.timing_log", False)),
             log_callback=lambda title, lines: self.log_summary(title, lines, log_level=logging.INFO),
-            interval=float(self._xconfig.get("dsi_lcd.painter.timing_log_interval", 10.0)))
+            interval=float(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.timing_log_interval", 10.0)))
 
         # Before setting the worker, we create the event.
         self._thread_event = threading.Event()

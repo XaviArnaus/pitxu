@@ -88,13 +88,14 @@ class Interaction(PyXavi):
     # Also. the display name IS ASSUMED TO BE THE SAME AS THE device_config_prefix passed to the display process.
     # The legacy displays are given as "module:Class" and imported only if they are used, so the main pipeline
     #   does not depend on them (nor on their drivers) unless they are configured.
-    # ⚠️ The legacy displays (eink, matrix_led, lcd) are DEPRECATED: they are behind the current implementation
+    # ⚠️ The legacy displays (eink, matrix_led) are DEPRECATED: they are behind the current implementation
     #   (for example, they know nothing about the Animations area). They need to be updated according to the
     #   current implementation before using them.
     map_display_name_to_instance_data = {
         "eink": ("pitxu.lib.legacy.eink.display:Display", QUEUE_EINK),
         "matrix_led": ("pitxu.lib.legacy.matrix_led:MatrixLed", QUEUE_MATRIX),
-        "lcd": ("pitxu.lib.legacy.lcd.lcd:Lcd", QUEUE_LCD),
+        # The SPI LCD (ST7789): a Canvas V2 display, as the DSI one. Imported only if it is used, as its driver is for the Raspberry Pi.
+        "lcd": ("pitxu.lib.spi_lcd.spi_lcd:SpiLcd", QUEUE_LCD),
         "dsi_lcd": (DsiLcd, QUEUE_DSI_LCD),
     }
 

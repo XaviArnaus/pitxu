@@ -100,6 +100,9 @@ class Visualizer(PyXavi):
         #   - canvas: to know where to paint to.
         layout_info_class: LayoutInfo = LayoutInfo(config, params)
         self.layout_info = layout_info_class.get_layout_info()
+        # What this layout shows: the display asks it to know what to ignore (a small screen shows only two areas).
+        self.layout_profile: str = layout_info_class.get_profile()
+        self.enabled_areas: list[str] = layout_info_class.get_enabled_areas()
         params.set("layout_info_class", layout_info_class)
         params.set("layout_info", self.layout_info)
         
@@ -230,7 +233,11 @@ class Visualizer(PyXavi):
         #   - SHARED_NETWORK_BUSY: to trigger a network animation when the network is busy for too long.
         #   - other status-like flags that we want to monitor to trigger some visualization when they are activated.
         # The idea is to set them up only once here, in the Visualizer, and never worry about them again, without needing to set them up on every interaction that needs them.
-        self._setup_buttons_monitoring()
+        # The buttons only exist where the layout has their areas (a small screen may show none).
+        if DisplayArea.BUTTONS_LEFT in self.enabled_areas or DisplayArea.BUTTONS_RIGHT in self.enabled_areas:
+            self._setup_buttons_monitoring()
+        else:
+            self._xlog.info("The layout has no areas for buttons: they are not monitored.")
         self._setup_countdown_cleanup()
         self._setup_idle_dimming()
 

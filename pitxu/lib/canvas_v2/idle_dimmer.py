@@ -13,7 +13,7 @@ class IdleDimmer(PyXavi):
 
     It needs:
         - params["device"]: the device that sets the brightness.
-        - config `dsi_lcd.idle_dimming`: `enabled`, `brightness_percent` (while idle) and `active_percent` (when awake).
+        - config `<display>.idle_dimming`: `enabled`, `brightness_percent` (while idle) and `active_percent` (when awake).
 
     - The level to come back to is configured, never read from the device: if the app died while dimmed,
       reading it at the next start would take the dim level as the normal one.
@@ -23,6 +23,7 @@ class IdleDimmer(PyXavi):
     Every change goes through `_apply()`, which is where a fade would take place in the future.
     """
 
+    DEFAULT_CONFIG_PREFIX: str = "dsi_lcd"
     DEFAULT_ENABLED: bool = True
     DEFAULT_DIM_PERCENT: float = 5
     DEFAULT_ACTIVE_PERCENT: float = 100
@@ -36,9 +37,11 @@ class IdleDimmer(PyXavi):
             raise ValueError("'device' parameter is required for IdleDimmer.")
         self._device = params.get("device")
 
-        self._enabled = self._xconfig.get("dsi_lcd.idle_dimming.enabled", self.DEFAULT_ENABLED)
-        self._dim_percent = self._xconfig.get("dsi_lcd.idle_dimming.brightness_percent", self.DEFAULT_DIM_PERCENT)
-        self._active_percent = self._xconfig.get("dsi_lcd.idle_dimming.active_percent", self.DEFAULT_ACTIVE_PERCENT)
+        # Each display has its own section (dsi_lcd, lcd...), named by the prefix that it was given.
+        prefix = params.get("device_config_prefix", self.DEFAULT_CONFIG_PREFIX)
+        self._enabled = self._xconfig.get(f"{prefix}.idle_dimming.enabled", self.DEFAULT_ENABLED)
+        self._dim_percent = self._xconfig.get(f"{prefix}.idle_dimming.brightness_percent", self.DEFAULT_DIM_PERCENT)
+        self._active_percent = self._xconfig.get(f"{prefix}.idle_dimming.active_percent", self.DEFAULT_ACTIVE_PERCENT)
 
         self._lock = threading.Lock()
         self._applied: float | None = None

@@ -2,7 +2,7 @@
 displays:
   # [List] List of displays available to be used.
   # The root keys of this file are the available displays, but needs to be said explicitly here.
-  # ⚠️ eink, matrix_led and lcd are legacy and DEPRECATED: they are behind the current implementation.
+  # ⚠️ eink and matrix_led are legacy and DEPRECATED: they are behind the current implementation.
   #   Before using them, they need to be updated according to it (see pitxu/lib/legacy/README.md).
   available_displays:
     - eink
@@ -93,17 +93,32 @@ matrix_led:
     speaking: 0.06
 
 lcd:
-  # [Bool] Generates a PNG instead of outcoming through the ST7789P3 Display
+  # [Bool] Generates a PNG instead of outcoming through the ST7789 Display (the SPI LCD of the PiSugar Whisplay HAT).
   mock: True
   image: 
     # [String] Defines the image mode to base the canvas on. 1 for 1-bit B&W, L for greyscale, RGB for color, RGBA for color with transparency
     mode: RGBA
-  # Size of the display
+  # Size of the display, in the orientation that it is USED: the one of the images that are drawn. The panel is 240x280 (portrait).
+  # It has to match `rotate`: 240x280 with 0 or 180, and 280x240 with 90 or 270.
   size:
-    x: 280
-    y: 240
-  # [Integer] Rotate the display these degrees.
-  rotate: 90
+    x: 240
+    y: 280
+  # [Integer] Degrees (counterclockwise) that the image is turned to fit the panel: 0, 90, 180 or 270.
+  # 0 is the portrait use. For a landscape use (a case that puts it on its side), the size is 280x240 and this is 90 or 270.
+  # ⚠️ The layout is made for a portrait screen: another orientation needs its own tuning of the layout.
+  rotate: 0
+  # [Integer] Backlight in percent (0-100) while the driver starts. With idle_dimming enabled, `active_percent` takes over right after.
+  brightness: 50
+  # [Integer] Speed of the SPI bus in Hz. Defaults to 100000000. Lower it if the screen shows noise.
+  spi_speed_hz: 100000000
+  # Dim the backlight while the app is in idle mode, and restore it when it wakes up.
+  idle_dimming:
+    # [Bool] Enable the dimming. Defaults to True
+    enabled: True
+    # [Number] Brightness in percent (0-100) while idle. Defaults to 5
+    brightness_percent: 5
+    # [Number] Brightness in percent (0-100) to restore when awake (also applied at startup). Defaults to 100
+    active_percent: 50
   # Configuration regarding the fonts
   fonts:
     ultra: 85
@@ -121,16 +136,51 @@ lcd:
     foreground_notification: 3.0
     # [Float] Time showing the "startup splash" screen. Defaults to 3.0 secs
     startup_splash: 4.0
-    # [Float] Time showing a code block in the foreground. Defaults to 10.0 secs
-    code_block_foreground_notification: 10.0
     # [Float] Time showing an error message in the foreground. Defaults to 3.0 secs
     error: 3.0
     # [Float] General delay between frames when animating. Defaults to 0.05 secs
     default_delay_between_frames: 0.05
     # [Float] Delay for the "thinking" animation frames. Defaults to default_delay_between_frames
-    thinking: 0.06
+    thinking: 0.08
     # [Float] Delay for the "speaking" animation frames. Defaults to default_delay_between_frames
-    speaking: 0.01
+    speaking: 0.05
+    # [Float] Delay for the "idle" animation frames. Defaults to default_delay_between_frames
+    idle: 0.05
+  # Configuration of the Painter loop (see dsi_lcd.painter).
+  painter:
+    timing_log: False
+    timing_log_interval: 10.0
+    partial_composition: True
+    verify_partial: False
+  # Configuration of the layout of the screen.
+  layout:
+    # [String] `portrait`: two areas, the animations above and the background below, and nothing else (no texts, no status,
+    #   no buttons). `grid`: the areas of the big screens (for a bigger SPI LCD).
+    profile: portrait
+    # The `portrait` profile.
+    portrait:
+      # [Float] Share of the height taken by the top area (the animations), from 0.2 to 0.9. The background gets the rest.
+      top_height_share: 0.7
+      # [Integer] Pixels between the edges of the screen and what is drawn: the panel has rounded corners.
+      margin: 10
+      # [Integer] Pixels between what is drawn and the line that separates the areas.
+      gap: 4
+      # The line between the two areas.
+      divider:
+        # [Bool] Draw it.
+        enabled: True
+        # [Integer] Thickness in pixels.
+        thickness: 1
+        # [String] A color name of the canvas (see COLOR_CODES): orange, white, blue...
+        color: orange
+    # How the effects of the background area (the mouth, the countdown and the scanner) look. See dsi_lcd.layout.center_left.
+    center_left:
+      mouth_columns: 3
+      mouth_column_gap: 2.0
+      corner_radius: 1
+  # What this display shows for each state (see dsi_lcd.effects).
+  effects:
+    thinking: thinking
 
 dsi_lcd:
   # [Bool] Generates a PNG instead of outcoming through the ST7789P3 Display
