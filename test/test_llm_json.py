@@ -6,6 +6,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
+from google import genai  # noqa: E402
+from google.genai.errors import ServerError  # noqa: E402
 from pitxu.lib.utils import llm_json  # noqa: E402
 from pitxu.lib.utils.llm_json import LlmJson  # noqa: E402
 
@@ -31,7 +33,7 @@ class FakeClient:
 
 
 def server_error():
-    error = llm_json.ServerError.__new__(llm_json.ServerError)
+    error = ServerError.__new__(ServerError)
     Exception.__init__(error, "boom")
     error.code, error.message = 500, "boom"
     return error
@@ -58,10 +60,10 @@ class RequestTests(unittest.TestCase):
     def setUp(self):
         FakeClient.script, FakeClient.calls, FakeClient.timeouts = [], [], []
         self.slept = []
-        self._client, self._sleep = llm_json.genai.Client, llm_json.time.sleep
-        llm_json.genai.Client = FakeClient
+        self._client, self._sleep = genai.Client, llm_json.time.sleep
+        genai.Client = FakeClient
         llm_json.time.sleep = self.slept.append
-        self.addCleanup(lambda: (setattr(llm_json.genai, "Client", self._client), setattr(llm_json.time, "sleep", self._sleep)))
+        self.addCleanup(lambda: (setattr(genai, "Client", self._client), setattr(llm_json.time, "sleep", self._sleep)))
         self.config = cfg(tempfile.mkdtemp())
 
     def llm(self, api_key="key"):
