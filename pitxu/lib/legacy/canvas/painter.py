@@ -1,5 +1,5 @@
 from __future__ import annotations
-from threading import Thread
+from threading import Thread, Event
 
 from pyxavi import Config, Dictionary
 from pitxu.lib.abstract.pyxavi import PyXavi
@@ -54,6 +54,10 @@ class Painter(PyXavi, Thread):
             raise ValueError(f"No macros provided to {self.__class__.__name__}")
         
         self.painter_busy_flags = PainterBusyFlags(config=config, params=params)
+
+        # The thread sleeps on this event while there is nothing to paint (it used to spin, pegging one core at 100%).
+        #   It is set when the loop is asked to run and when the thread has to finish.
+        self._wake_event = Event()
 
         # Initialize the Thread and start it. It won't paint anything until we set the running flag to True.
         Thread.__init__(self, name="Painter", daemon=True)
@@ -154,7 +158,8 @@ class Painter(PyXavi, Thread):
 
             # Set the running flag to True, so the loop starts painting
             self.running = True
-    
+            self._wake_event.set()
+
     def stop(self):
         # This stops the loop
         self.running = False
@@ -168,6 +173,7 @@ class Painter(PyXavi, Thread):
         
         # This finishes the thread
         self.should_finish = True
+        self._wake_event.set()
 
         self._xlog.debug("PainterLoop closed.")
     
@@ -592,6 +598,13 @@ class Painter(PyXavi, Thread):
             # We need an overall loop that keeps the thread alive.
             # The close() method will set the should_finish flag to True, which will break this loop.
             while not self.should_thread_finish():
+
+                # Nothing to paint: sleep until we are asked to run or to finish, without burning the CPU.
+                # Clear BEFORE checking the flags: a wake-up that comes in between finds running already True.
+                self._wake_event.clear()
+                if not self.is_running() and not self.should_thread_finish():
+                    self._wake_event.wait()
+                    continue
 
                 # Each time we enter this loop, we reset the iteration counter.
                 current_iteration = None

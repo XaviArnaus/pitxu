@@ -14,7 +14,7 @@
 #   link            Wi-Fi signal and bitrate (a low bitrate is a bad link)
 #   sta             Wi-Fi counters: tx retries / tx failed / beacon loss / inactive time
 #   gw_ms, dns      latency to the gateway (gw=FAIL if it does not answer) and what the DNS took for the host
-#   top, D          the busiest processes, and the ones stuck in I/O (state D)
+#   top, D          the busiest processes (name/pid:%cpu), and the ones stuck in I/O (state D)
 # Nothing here may wait for ever: a stuck DNS must not stop the recording, as that is what we want to see.
 #
 # BLACKBOX_HOST     the name to resolve (default: pitxu.arnaus.net)
@@ -67,7 +67,7 @@ while true; do
   t1=$(date +%s.%N)
   dns="dns=$ok $(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.2f", b - a}')s"
 
-  top3=$(timeout 4 top -bn2 -d0.5 2>/dev/null | awk '/^top -/ {n++} n == 2 && $1 ~ /^[0-9]+$/ && c < 3 {printf "%s:%s%% ", $12, $9; c++}')
+  top3=$(timeout 4 top -bn2 -d0.5 2>/dev/null | awk '/^top -/ {n++} n == 2 && $1 ~ /^[0-9]+$/ && c < 3 {printf "%s/%s:%s%% ", $12, $1, $9; c++}')
   dstate=$(ps -eo stat=,comm= 2>/dev/null | awk '$1 ~ /^D/ {printf "%s,", $2}')
 
   logger -t blackbox "load=[$load] $mem $swap_rate ${cpu}${arm} $temp $thr link=[$link] sta=[$sta] $gw_ms $dns top=[$top3] D=[$dstate] ${psi:+psi=[$psi]}"
