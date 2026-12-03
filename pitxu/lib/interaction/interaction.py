@@ -959,12 +959,23 @@ class Interaction(PyXavi):
     def set_idle_mode_on(self):
         if self.is_idle_mode_on():
             return
+        # Only when it really changes, so it is rare: who put the screen to idle.
+        self._xlog.info(f"🌙 Idle mode ON, asked by {self._caller_chain()}")
         self.process_pool.get_memory_manager().write_shared_memory_flag(SHARED_DSI_LCD_IDLE_MODE, True)
 
     def set_idle_mode_off(self):
         if not self.is_idle_mode_on():
             return
+        # Only when it really changes, so it is rare: who woke the screen up.
+        self._xlog.info(f"☀️ Idle mode OFF, asked by {self._caller_chain()}")
         self.process_pool.get_memory_manager().write_shared_memory_flag(SHARED_DSI_LCD_IDLE_MODE, False)
+
+    @staticmethod
+    def _caller_chain(depth: int = 3) -> str:
+        """ The last callers of the method that calls this one, newest first, like `main.py:623 begin_x <- base_main.py:397 _wake_up`. """
+        import traceback
+        frames = traceback.extract_stack()[:-2][-depth:]
+        return " <- ".join(f"{frame.filename.rsplit('/', 1)[-1]}:{frame.lineno} {frame.name}" for frame in reversed(frames))
 
     def is_background_display_busy(self):
         return self.process_pool.get_memory_manager().read_shared_memory_flag(self._get_active_background_display_busy_flag())

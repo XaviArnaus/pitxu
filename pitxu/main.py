@@ -1649,14 +1649,14 @@ class Main(BaseMain):
         self._end_listening_phase("remote turn", mute=True, clear_bar=True)
         # Nobody is in front of this screen: the status lines of the turn (this one, the tools, the end) do not wake it up.
         self._interaction.set_status_lines_wake_screen(False)
-        self._interaction.add_new_status_line("📡 Remote use via Client", color="blue")
+        self._interaction.add_new_status_line("📡 Remote use via Client", color="light_blue")
 
     def end_remote_turn(self, turn, outcome: str):
         """ The turn is over: Main is idle again, with the hold time over (and its microphone for the trigger words, if it is wanted). """
         self._xlog.info(f"📡 Remote turn [{turn.turn_id}] of [{turn.client_id}] ends: {outcome}.")
         self._remote_turn_client = None
         try:
-            self._interaction.add_new_status_line(f"📡 Remote turn finished ({outcome})", color="blue")
+            self._interaction.add_new_status_line(f"📡 Remote turn finished ({outcome})", color="light_blue")
             if self._is_pitxu_active:
                 self._go_idle_now("Remote turn ended")
         finally:
@@ -1728,7 +1728,7 @@ class Main(BaseMain):
             return
 
         self._support.consolidate_memory(reason)
-        self._interaction.add_new_status_line("🌙 Memory Consolidation (nightly) requested", color="blue")
+        self._interaction.add_new_status_line("🌙 Memory Consolidation (nightly) requested", color="light_blue")
 
     def request_memory_consolidation_if_overdue(self):
         """
@@ -1758,7 +1758,7 @@ class Main(BaseMain):
             self._xlog.info("🌙 The memory was never consolidated: doing it now.")
 
         self.request_memory_consolidation(reason="overdue")
-        self._interaction.add_new_status_line("🌙 Memory Consolidation (overdue) requested", color="blue")
+        self._interaction.add_new_status_line("🌙 Memory Consolidation (overdue) requested", color="light_blue")
 
     # ------------- Stuff to do daily -------------
 
