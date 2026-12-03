@@ -156,7 +156,8 @@ class StepsTests(unittest.TestCase):
         holder = make()
         holder.turn_audio_ended()
         order = names(holder)
-        self.assertEqual(order, ["clear_foreground_display", "show_networking", "set_communication_busy"])
+        self.assertEqual(order, ["clear_foreground_display", "show_networking", "set_communication_busy",
+                                 "show_thinking", "set_chatbot_busy"])
         self.assertNotIn("mute_microphone", order)   # the tail of the audio is still being recorded
 
     def test_the_network_effect_is_shown_once_per_stage(self):
@@ -165,6 +166,9 @@ class StepsTests(unittest.TestCase):
         holder.turn_processing()
         self.assertEqual(names(holder).count("show_networking"), 1)
         self.assertEqual(names(holder).count("set_communication_busy"), 1)
+        # The thinking animation goes with it: one registration, or the painter keeps a callback that never removes it.
+        self.assertEqual(names(holder).count("show_thinking"), 1)
+        self.assertEqual(names(holder).count("set_chatbot_busy"), 1)
 
     def test_processing_shows_it_if_the_release_did_not(self):
         # The audio can end without a release event (the safety net, the limit): the effect still has to appear.
@@ -182,12 +186,15 @@ class StepsTests(unittest.TestCase):
         holder.turn_over("finished", False); holder.turn_audio_ended()
         self.assertEqual(names(holder).count("show_networking"), 4)
 
-    def test_transcribed_shows_thinking_with_the_question(self):
+    def test_transcribed_shows_the_question_and_does_not_start_thinking_again(self):
+        # The thinking started with the release: a second registration while its flag is up would never be removed.
         holder = make()
         holder.turn_transcribed("what time is it")
         order = names(holder)
-        self.assertEqual([o for o in order if o in ("unset_communication_busy", "show_thinking", "set_chatbot_busy")],
-                         ["unset_communication_busy", "show_thinking", "set_chatbot_busy"])
+        self.assertIn("unset_communication_busy", order)
+        self.assertIn("show_arbitrary_text_on_foreground_while_thinking", order)
+        self.assertNotIn("show_thinking", order)
+        self.assertNotIn("set_chatbot_busy", order)
 
     def test_the_exit_words_are_asked_to_the_parent(self):
         holder = make(exit_words=("exit",))

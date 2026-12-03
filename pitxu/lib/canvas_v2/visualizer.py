@@ -1001,8 +1001,14 @@ class Visualizer(PyXavi):
             return
 
         # The countdown asks for it at every tick, and an animation that is already running must not restart.
-        current = self.painter.get_current_interaction(PainterQueue.ANIMATIONS)
-        if current is not None and current.name == self.LISTENING_PAINT_NAME:
+        # Nor does it take a turn behind another one: a tick that comes late (after the button was released, while the
+        #   chatbot thinks or speaks) would queue it, and it would show up when that animation ends, and stay.
+        # It is only shown in an empty area, when nothing is going on.
+        if not self.painter.is_area_free(PainterQueue.ANIMATIONS):
+            return
+        shared_memory = self.painter.get_painter_shared_memory().shared_memory
+        if any(shared_memory.read_shared_memory_flag(flag) for flag in (
+                SHARED_NETWORK_BUSY, SHARED_CHATBOT_BUSY, SHARED_SPEAKER_BUSY, SHARED_ANNOUNCEMENT_BUSY)):
             return
 
         self.painter.paint(

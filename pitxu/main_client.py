@@ -245,11 +245,10 @@ class MainClient(BaseMain):
         self._interaction.unset_communication_busy()
         self._networking_shown = False
         self._log_debug("💬 Recognised dictate: " + question)
-        self._interaction.show_thinking()
+        # The thinking animation and the chatbot flag are up since the release (see _show_network_effect).
         # The question is shown while thinking.
         self._interaction.show_arbitrary_text_on_foreground_while_thinking(icon="👤", text=question, font_size=24)
         self._interaction.wait_for_background_display_queue_to_empty()
-        self._interaction.set_chatbot_busy()
 
     def turn_exit_requested(self, question: str) -> bool:
         return self._text_has_exit_intention(question)
@@ -337,6 +336,10 @@ class MainClient(BaseMain):
         self._networking_shown = True
         self._interaction.show_networking()
         self._interaction.set_communication_busy()
+        # From the release on the answer is being prepared: the thinking animation is there while the audio travels,
+        #   is transcribed and answered, not only for the last part. The same stage, so the same single registration.
+        self._interaction.show_thinking()
+        self._interaction.set_chatbot_busy()
 
     def _stop_listening(self):
         """ The microphone is closed (and its stream stopped). Safe to call when it already is. """

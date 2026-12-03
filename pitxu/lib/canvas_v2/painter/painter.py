@@ -936,6 +936,15 @@ class Painter(PyXavi):
     def get_current_interaction(self, queue_name: PainterQueue) -> BasePaint | None:
         return self.areas[queue_name].current()
 
+    def is_area_free(self, queue_name: PainterQueue) -> bool:
+        """
+        Nothing is shown in the area, nor waits to be (a paint that was asked for but the loop did not process yet counts).
+        """
+        if self.areas[queue_name].has_paints():
+            return False
+        return not any(action == IntermediatePainterQueueAction.SET and queue == queue_name
+                       for action, queue, _ in list(self.intermediate_interactions_queue))
+
     def request_removal(self, interaction: BasePaint, queue_name: PainterQueue, blank_screen: bool = False, blank_only_if_removed: bool = False):
         """
         The thread-safe way to remove an interaction: it only asks the loop to do it.
