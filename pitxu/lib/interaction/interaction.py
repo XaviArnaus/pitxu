@@ -8,7 +8,6 @@ from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.core.xprocess_pool import XprocessPool
 from pitxu.lib.objects import XprocAction
 
-from pitxu.lib.text_to_speech.piper import Piper
 from pitxu.lib.text_to_speech.text_to_speech import TextToSpeech
 from pitxu.lib.dsi_lcd.dsi_lcd import DsiLcd
 from pitxu.lib.utils.text import Text
@@ -134,6 +133,8 @@ class Interaction(PyXavi):
             # We also grab the output queue details for the audio bytes,
             #   so we allow the server to generate the audio bytes and return them through the endpoint.
             self._xlog.debug("Initialising the Text-to-Speech with language [" + self._xparams.get("language") + "]")
+            # Imported here: Piper brings onnxruntime (~15 MB) and the Client speaks through the remote TextToSpeech.
+            from pitxu.lib.text_to_speech.piper import Piper
             output_queue_params = self.process_pool.new_and_start(self.speech_queue, target=Piper, params=Dictionary({
                 "initialize_from_main": False,
                 "use_output_queue": True

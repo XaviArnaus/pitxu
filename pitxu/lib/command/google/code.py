@@ -7,9 +7,6 @@ from pitxu.lib.utils.text import Code
 
 import logging
 
-from google import genai
-from google.genai import types
-
 class GoogleCode(PyXavi, Command):
 
     model_name: str = None
@@ -35,6 +32,10 @@ class GoogleCode(PyXavi, Command):
         Returns:
             str: The generated code block from Google Gemini as a string.
         '''
+        # Imported here, not at the top: the Gemini SDK is heavy and only needed when the tool is actually used.
+        from google import genai
+        from google.genai import types
+
         # Apparently the prompt always comes in English, so no need to translate it.
         # Still, looking at the logs, it's not always the case.
         self._xlog.debug(f"Getting Gemini generated code for prompt: [{prompt}] using model [{self.model_name}] and language [{self._xparams.get('language')}]")

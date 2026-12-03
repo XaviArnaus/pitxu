@@ -14,7 +14,7 @@ from pitxu.lib.utils.emoji_stats import EmojiStats
 from pitxu.lib.utils.reminders import Reminders
 from pitxu.lib.utils.lists import Lists
 from pitxu.lib.utils.fan_control import FanControl
-from pitxu.lib.chatbot import GeminiChatbot
+from pitxu.lib.chatbot.gemini_chatbot import GeminiChatbot
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
 from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.support_process.support import Support
