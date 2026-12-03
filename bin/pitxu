@@ -112,6 +112,39 @@ link_service() {
     esac
 }
 
+# Commandline to install the blackbox recorder as a service (see bin/blackbox)
+link_blackbox() {
+    echo "Installing the blackbox recorder service"
+
+    read -p "Link the Blackbox service to /etc/systemd/system/blackbox.service? (y)Yes/(n)No/(c)Cancel:- " choice
+    case $choice in
+        [yY]* ) sudo ln -sf ~/pitxu/config/system/blackbox.service /etc/systemd/system/blackbox.service ;;
+        [nN]* ) echo "Skipping." ;;
+        [cC]* ) exit ;;
+        *) exit ;;
+    esac
+
+    read -p "Reload systemctl daemon and enable + start it now? (y)Yes/(n)No/(c)Cancel:- " choice
+    case $choice in
+        [yY]* ) sudo systemctl daemon-reload && sudo systemctl enable --now blackbox ;;
+        [nN]* ) echo "Skipping." ;;
+        [cC]* ) exit ;;
+        *) exit ;;
+    esac
+}
+
+# Commandline to read what the blackbox recorded.
+#   previous (default): the end of the previous boot, to know what happened before a hard reset.
+#   current: the end of this boot. follow: live.
+blackbox_tail() {
+    case "$1" in
+        ""|"previous") sudo journalctl -b -1 -t blackbox -o short-iso | tail -80 ;;
+        "current") sudo journalctl -b 0 -t blackbox -o short-iso -n 40 ;;
+        "follow") sudo journalctl -t blackbox -o short-iso -n 20 -f ;;
+        *) echo "Usage: pitxu blackbox [previous|current|follow]" ;;
+    esac
+}
+
 # Commandline to clear the Pitxu screen
 clear_pitxu_screen() {
     cd "$DIR/.." && poetry run util -u clear_displays
@@ -208,6 +241,8 @@ case "$1" in
     "system") system_status ;;
     "link_alsa") link_alsa ;;
     "link_service") link_service ;;
+    "link_blackbox") link_blackbox ;;
+    "blackbox") blackbox_tail "$2" ;;
     "add_ssd_crontab") add_anti_standby_ssd_crontab ;;
     "generate_token") generate_client_token "$@" ;;
     "clients") list_clients ;;
@@ -228,7 +263,7 @@ case "$1" in
         ;;
     "test") test_pitxu_foreground $@;;
     "util") utils $@;;
-    "help") echo "Usage: pitxu [start|stop|restart|status|help|clear|sounddevices|battery|system|link_alsa|link_service|cursor|dsi_backlight|test|util|add_ssd_crontab|generate_token|clients|revoke_token]" ;;
+    "help") echo "Usage: pitxu [start|stop|restart|status|help|clear|sounddevices|battery|system|link_alsa|link_service|link_blackbox|blackbox|cursor|dsi_backlight|test|util|add_ssd_crontab|generate_token|clients|revoke_token]" ;;
     *) echo "Command unknown" ;;
 esac
 
