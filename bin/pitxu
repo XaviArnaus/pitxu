@@ -139,7 +139,7 @@ link_blackbox() {
 blackbox_tail() {
     case "$1" in
         ""|"previous") sudo journalctl -b -1 -t blackbox -o short-iso | tail -80 ;;
-        "current") sudo journalctl -b 0 -t blackbox -o short-iso -n 40 ;;
+        "current") sudo journalctl -b 0 -t blackbox -o short-iso -n 100 ;;
         "follow") sudo journalctl -t blackbox -o short-iso -n 20 -f ;;
         *) echo "Usage: pitxu blackbox [previous|current|follow]" ;;
     esac

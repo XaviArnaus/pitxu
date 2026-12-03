@@ -1,10 +1,20 @@
 #!/bin/bash
 # Blackbox recorder: every few seconds, one line in the journal with what is needed to know why a device became unusable
-#   (a Zero that stays alive but does not answer: memory? Wi-Fi? DNS? power?).
+#   (a Zero that stays alive but does not answer: memory? Wi-Fi? DNS? CPU? power?).
 # It runs as a service (config/system/blackbox.service, `pitxu link_blackbox`) and it is read with `pitxu blackbox`.
 #
-# Every line has: load, memory and swap, memory pressure (psi), temperature, throttling (0x0 is fine), the Wi-Fi link,
-#   the latency to the gateway and what the DNS took for the host.
+# Every line has:
+#   load            load average (a process waiting in uninterruptible I/O counts in it, a busy one too)
+#   mem_used avail swap    memory (MB) and swap in use
+#   swap_in swap_out       pages swapped in/out since the previous line (thrashing)
+#   cpu[...]               % of the time since the previous line, for all the cores and for core 0 (where the interrupts
+#                            of the Wi-Fi usually are): us user, sy system, io I/O wait, irq, si softirq (network)
+#   arm             clock of the CPU (it changes with the load)
+#   temp, throttled temperature and throttling (0x0 is fine)
+#   link            Wi-Fi signal and bitrate (a low bitrate is a bad link)
+#   sta             Wi-Fi counters: tx retries / tx failed / beacon loss / inactive time
+#   gw_ms, dns      latency to the gateway (gw=FAIL if it does not answer) and what the DNS took for the host
+#   top, D          the busiest processes, and the ones stuck in I/O (state D)
 # Nothing here may wait for ever: a stuck DNS must not stop the recording, as that is what we want to see.
 #
 # BLACKBOX_HOST     the name to resolve (default: pitxu.arnaus.net)
@@ -15,14 +25,38 @@ HOST="${BLACKBOX_HOST:-pitxu.arnaus.net}"
 INTERVAL="${BLACKBOX_INTERVAL:-5}"
 IFACE="${BLACKBOX_IFACE:-wlan0}"
 
+prev_cpu=""
+prev_swap=""
+
+# The % of time of each state between two snapshots of /proc/stat: "name user sys idle iowait irq softirq" per line.
+cpu_report() {
+  awk -v prev="$1" '
+    BEGIN { n = split(prev, lines, "\n"); for (i = 1; i <= n; i++) { split(lines[i], f, " "); for (j = 2; j <= 7; j++) p[f[1], j] = f[j] } }
+    { t = 0; for (j = 2; j <= 7; j++) { d[j] = $j - p[$1, j]; t += d[j] }
+      if (t > 0) printf "%s[us=%d sy=%d io=%d irq=%d si=%d] ", $1, 100 * d[2] / t, 100 * d[3] / t, 100 * d[5] / t, 100 * d[6] / t, 100 * d[7] / t }'
+}
+
 while true; do
   GW=$(ip route | awk '/default/ {print $3; exit}')
   mem=$(free -m | awk '/Mem:/ {printf "mem_used=%s avail=%s ", $3, $7} /Swap:/ {printf "swap=%s", $3}')
   load=$(cut -d' ' -f1-3 /proc/loadavg)
   psi=$(head -1 /proc/pressure/memory 2>/dev/null)
+
+  cur_cpu=$(awk '/^cpu0? / {print $1, $2 + $3, $4, $5, $6, $7, $8}' /proc/stat)
+  cpu=$(cpu_report "$prev_cpu" <<< "$cur_cpu")
+  prev_cpu="$cur_cpu"
+
+  cur_swap=$(awk '/^pswpin|^pswpout/ {printf "%s ", $2}' /proc/vmstat)
+  swap_rate=$(awk -v p="$prev_swap" -v c="$cur_swap" 'BEGIN {split(p, a, " "); split(c, b, " "); printf "swap_in=%d swap_out=%d", b[1] - a[1], b[2] - a[2]}')
+  prev_swap="$cur_swap"
+
+  arm=$(timeout 3 vcgencmd measure_clock arm 2>/dev/null | awk -F= '{printf "arm=%dMHz", $2 / 1000000}')
   temp=$(timeout 3 vcgencmd measure_temp 2>/dev/null)
   thr=$(timeout 3 vcgencmd get_throttled 2>/dev/null)
   link=$(timeout 3 iw dev "$IFACE" link 2>&1 | tr '\n' ' ' | grep -oE "(Not connected|signal: [-0-9]+ dBm|tx bitrate: [0-9.]+ [A-Za-z/]+)" | tr '\n' ';')
+  sta=$(timeout 3 iw dev "$IFACE" station dump 2>/dev/null | awk -F: '/tx retries|tx failed|beacon loss|inactive time/ {
+    gsub(/^[ \t]+|[ \t]+$/, "", $1); gsub(/^[ \t]+|[ \t]+$/, "", $2); gsub(/ /, "_", $1); gsub(/ /, "", $2); printf "%s=%s ", $1, $2 }')
+
   if [ -n "$GW" ]; then
     gw_ms=$(timeout 4 ping -c1 -W2 "$GW" 2>&1 | grep -oE "time=[0-9.]+" || echo "gw=FAIL")
   else
@@ -32,6 +66,10 @@ while true; do
   timeout 5 getent hosts "$HOST" >/dev/null 2>&1 && ok=ok || ok=FAIL
   t1=$(date +%s.%N)
   dns="dns=$ok $(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.2f", b - a}')s"
-  logger -t blackbox "load=[$load] $mem psi=[$psi] $temp $thr link=[$link] $gw_ms $dns"
+
+  top3=$(timeout 4 top -bn2 -d0.5 2>/dev/null | awk '/^top -/ {n++} n == 2 && $1 ~ /^[0-9]+$/ && c < 3 {printf "%s:%s%% ", $12, $9; c++}')
+  dstate=$(ps -eo stat=,comm= 2>/dev/null | awk '$1 ~ /^D/ {printf "%s,", $2}')
+
+  logger -t blackbox "load=[$load] $mem $swap_rate ${cpu}${arm} $temp $thr link=[$link] sta=[$sta] $gw_ms $dns top=[$top3] D=[$dstate] ${psi:+psi=[$psi]}"
   sleep "$INTERVAL"
 done
