@@ -39,7 +39,7 @@ class SpiLcd(DsiLcd):
     FOREGROUND_METHODS: tuple[str, ...] = (
         "show", "show_arbitrary_image_while_speaking", "splash_ready",
         "show_arbitrary_text_while_speaking", "show_arbitrary_text_while_announcing", "show_arbitrary_text_while_thinking",
-        "show_arbitrary_text_while_networking", "show_arbitrary_text_while_idle",
+        "show_arbitrary_text_while_networking",
         "show_arbitrary_icon_on_foreground", "show_arbitrary_icon_on_foreground_while_user_speaking",
         "show_arbitrary_text_on_foreground",
         "show_code_block", "show_code_block_while_speaking", "show_text_block", "show_text_block_while_speaking",
@@ -62,6 +62,16 @@ class SpiLcd(DsiLcd):
             ("areas shown", ", ".join(self.visualizer.enabled_areas)),
             ("rotation", f"{self._xconfig.get('lcd.rotate', 0)} degrees"),
         ])
+
+    def show_arbitrary_text_while_idle(self, param: dict):
+        # The idle status is a text (the network, the server...) and the sleeping animation. Without a place for the text,
+        #   the animation is what says that it sleeps: it is shown for the same time, and the screen is blank the rest of it.
+        if self._is_area_enabled(DisplayArea.MESSAGES):
+            return super(SpiLcd, self).show_arbitrary_text_while_idle(param)
+        self._xlog.info("👀 Showing the sleeping animation on the LCD while idle (there is no place for the text).")
+        if "for_seconds" not in param:
+            param["for_seconds"] = self.interaction_delays.get("idle_status_foreground_notification", 15.0)
+        self.visualizer.arbitrary_text_while_idle(param, with_text=False)
 
     def init_phase(self, phase: int, text: str = None):
         # The startup phases are texts (and a progress bar): there is no place for them here.

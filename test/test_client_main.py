@@ -9,7 +9,7 @@ from support import *  # noqa: F401,F403
 
 FILE = "pitxu/main_client.py"
 NAMES = ["turn_starting", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
-         "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening",
+         "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening", "_show_network_effect",
          "_turn_message", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
          "_microphone_callback", "_turn_sample_rate"]
 
@@ -65,6 +65,7 @@ def make(config=None, exit_words=(), **flags):
     holder._seconds_to_hold_interaction_answer = 15
     holder._last_interaction_datetime = None
     holder._holding = False
+    holder._networking_shown = False
     holder.PARTIAL_EVERY_SECONDS, holder._last_partial_shown_at = 1.0, 0.0
     holder._text_has_exit_intention = lambda text: text in exit_words
     holder._wake_up = record("wake up")
@@ -157,6 +158,29 @@ class StepsTests(unittest.TestCase):
         order = names(holder)
         self.assertEqual(order, ["clear_foreground_display", "show_networking", "set_communication_busy"])
         self.assertNotIn("mute_microphone", order)   # the tail of the audio is still being recorded
+
+    def test_the_network_effect_is_shown_once_per_stage(self):
+        holder = make()
+        holder.turn_audio_ended()
+        holder.turn_processing()
+        self.assertEqual(names(holder).count("show_networking"), 1)
+        self.assertEqual(names(holder).count("set_communication_busy"), 1)
+
+    def test_processing_shows_it_if_the_release_did_not(self):
+        # The audio can end without a release event (the safety net, the limit): the effect still has to appear.
+        holder = make()
+        holder.turn_processing()
+        self.assertEqual(names(holder).count("show_networking"), 1)
+
+    def test_the_network_effect_can_be_shown_again_in_the_next_stage_and_turn(self):
+        holder = make()
+        holder.turn_audio_ended(); holder.turn_transcribed("hi")
+        holder.turn_audio_ended()
+        self.assertEqual(names(holder).count("show_networking"), 2)
+        holder.turn_failed("timeout", {}); holder.turn_audio_ended()
+        self.assertEqual(names(holder).count("show_networking"), 3)
+        holder.turn_over("finished", False); holder.turn_audio_ended()
+        self.assertEqual(names(holder).count("show_networking"), 4)
 
     def test_transcribed_shows_thinking_with_the_question(self):
         holder = make()
@@ -258,6 +282,8 @@ class FailureAndOverTests(unittest.TestCase):
         holder.turn_over("finished", True)
         self.assertFalse(holder._holding)
         self.assertIn("set_idle_mode_on", names(holder))
+        # The bar is taken away and the screen blanked, as when the hold time is over: no leftovers of the last effect.
+        self.assertIn(("end listening", "conversation ended", False, True), holder.calls)
 
     def test_exit_closes_the_application(self):
         holder = make()

@@ -37,7 +37,7 @@ def make_display(enabled_areas):
     display.visualizer = types.SimpleNamespace(
         enabled_areas=list(enabled_areas),
         **{name: (lambda *a, _n=name, **k: calls.append(_n)) for name in (
-            "arbitrary_text", "arbitrary_text_while_speaking", "error", "startup_initial", "show_status_line", "clear_foreground",
+            "arbitrary_text", "arbitrary_text_while_speaking", "arbitrary_text_while_idle", "error", "startup_initial", "show_status_line", "clear_foreground",
             "code_block", "text_block", "thinking", "speaking", "networking", "holding_percentage", "clear_background")})
     display.calls = calls
     return display
@@ -71,6 +71,15 @@ class PortraitDisplayTests(unittest.TestCase):
         self.display.init_phase(1, "text")
         self.assertEqual(self.display.calls, [])
 
+    def test_the_idle_shows_the_sleeping_animation_without_the_text(self):
+        seen = []
+        self.display.visualizer.arbitrary_text_while_idle = lambda params, with_text=True: seen.append((params, with_text))
+        self.display.show_arbitrary_text_while_idle({"text": "wifi", "header": "Idle"})
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0][1])
+        # The same time as the text would be there.
+        self.assertEqual(seen[0][0]["for_seconds"], 15.0)
+
     def test_an_error_is_not_shown_but_it_is_not_lost_either(self):
         self.display.show_error("I can't connect", 5)
         self.assertEqual(self.display.calls, [])
@@ -98,6 +107,10 @@ class GridDisplayTests(unittest.TestCase):
         self.display.show_error("oops", 3)
         self.display.show_status_line({"entries": []})
         self.assertEqual(self.display.calls, ["arbitrary_text", "error", "show_status_line"])
+
+    def test_the_idle_text_is_shown_with_the_animation(self):
+        self.display.show_arbitrary_text_while_idle({"text": "wifi"})
+        self.assertEqual(self.display.calls, ["arbitrary_text_while_idle"])
 
     def test_nothing_is_ignored_so_nothing_is_warned(self):
         self.display.show_error("oops", 3)

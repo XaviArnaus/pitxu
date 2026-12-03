@@ -387,11 +387,16 @@ class Visualizer(PyXavi):
             )
         )
     
-    def arbitrary_text_while_idle(self, params: dict):
+    def arbitrary_text_while_idle(self, params: dict, with_text: bool = True):
+        """
+        The idle status: a text in the foreground, and the sleeping animation in the animations area, for as long as the idle
+        mode lasts (and at most `for_seconds`).
 
-        self.painter.paint(
-            PaintObject(
-                paints_by_queue={
+        Args:
+            with_text: False for a screen that has no place for the text: only the sleeping animation is shown.
+        """
+
+        paints_by_queue = {
                     PainterQueue.FOREGROUND: ForegroundPaint(
                         name="ArbitraryContentWhileIdleForegroundPaint",
                         command=ForegroundCommand(ForegroundCommand.ARBITRARY_TEXT_ICON),
@@ -429,9 +434,11 @@ class Visualizer(PyXavi):
                         drawing_callback_parameters={**params, "animation": "sleeping"},
                         cache_control_parameters=["current_loop_iteration"],
                     )
-                }
-            )
-        )
+        }
+        if not with_text:
+            del paints_by_queue[PainterQueue.FOREGROUND]
+
+        self.painter.paint(PaintObject(paints_by_queue=paints_by_queue))
     
     def arbitrary_while_user_speaking(self, params: dict):
 

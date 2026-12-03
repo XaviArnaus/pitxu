@@ -45,6 +45,9 @@ class MainClient(BaseMain):
     _holding: bool = False
     # The partial transcription is shown at most this often, so the display is not flooded with paints.
     PARTIAL_EVERY_SECONDS: float = 1.0
+
+    # The network effect is already on the screen for this turn (it is shown once: see _show_network_effect()).
+    _networking_shown: bool = False
     _last_partial_shown_at: float = 0.0
 
     async def run(self):
@@ -228,20 +231,19 @@ class MainClient(BaseMain):
         """ The button was released. Called from the button callback: it must not wait for anything. The microphone stays
         open for the tail, `turn_processing` closes it. This only tells the user that the release was noticed. """
         self._interaction.clear_foreground_display()
-        self._interaction.show_networking()
-        self._interaction.set_communication_busy()
+        self._show_network_effect()
 
     def turn_processing(self):
         self._stop_listening()
         self._interaction.clear_foreground_display()
         self._interaction.wait_for_foreground_display_queue_to_empty()
         self._interaction.wait_for_busy_foreground_display_to_idle()
-        # Feedback to the user: the audio is registered and is being processed.
-        self._interaction.show_networking()
-        self._interaction.set_communication_busy()
+        # Feedback to the user: the audio is registered and is being processed (already shown, if the release was seen).
+        self._show_network_effect()
 
     def turn_transcribed(self, question: str):
         self._interaction.unset_communication_busy()
+        self._networking_shown = False
         self._log_debug("💬 Recognised dictate: " + question)
         self._interaction.show_thinking()
         # The question is shown while thinking.
@@ -291,6 +293,7 @@ class MainClient(BaseMain):
     def turn_failed(self, kind: str, reply: dict):
         self._stop_listening()
         self._interaction.unset_communication_busy()
+        self._networking_shown = False
         self._interaction.unset_chatbot_busy()
         self._interaction.clear_foreground_display()
         message = self._turn_message(kind, reply)
@@ -304,6 +307,7 @@ class MainClient(BaseMain):
     def turn_over(self, outcome: str, conversation_ended: bool):
         self._stop_listening()
         self._interaction.unset_communication_busy()
+        self._networking_shown = False
         self._interaction.unset_chatbot_busy()
         if outcome == "exit":
             self._xlog.info("Exit intention detected in the transcription, closing MainClient nicely.")
@@ -311,14 +315,28 @@ class MainClient(BaseMain):
             return
         if conversation_ended:
             # Nothing is expected after the ending sentence: the screen goes idle right away.
+            #   Same order as when the hold time is over: idle first, then the bar is taken away and the screen blanked.
             self._holding = False
             self._interaction.set_idle_mode_on()
+            self._end_listening_phase("conversation ended", mute=False, clear_bar=True)
             return
         # The screen stays on for the hold time. A press inside it is a normal new turn.
         self._holding = True
         self.reset_last_interaction_event_mark()
 
     # ------------- Helpers of the turn -------------
+
+    def _show_network_effect(self):
+        """
+        The network effect (the scanner) and its flag, ONCE per stage.
+        The release of the button shows it at once, and the end of the audio asks for it again: a second registration
+        while the flag is already up leaves the painter with a pair of callbacks that never takes the effect away.
+        """
+        if self._networking_shown:
+            return
+        self._networking_shown = True
+        self._interaction.show_networking()
+        self._interaction.set_communication_busy()
 
     def _stop_listening(self):
         """ The microphone is closed (and its stream stopped). Safe to call when it already is. """
