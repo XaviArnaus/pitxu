@@ -681,6 +681,9 @@ class Visualizer(PyXavi):
                     },
 
                         # final_screen_clearing=False,
+                        # Clearing is taking something off the screen: it must be drawn in the idle mode too, or what was there stays
+                        #   (like the last frame of the mouth) until something else is drawn. It does not wake a blank screen.
+                        show_during_idle_mode=True,
                         remove_interaction_after_painting=True
                     )
                 }
@@ -706,6 +709,9 @@ class Visualizer(PyXavi):
                         },
 
                         # final_screen_clearing=False,
+                        # Clearing is taking something off the screen: it must be drawn in the idle mode too, or what was there stays
+                        #   (like the last frame of the mouth) until something else is drawn. It does not wake a blank screen.
+                        show_during_idle_mode=True,
                         remove_interaction_after_painting=True
                     )
                 }
@@ -726,6 +732,9 @@ class Visualizer(PyXavi):
                             "display_area": DisplayArea.ANIMATIONS,
                         },
 
+                        # Clearing is taking something off the screen: it must be drawn in the idle mode too, or what was there stays
+                        #   (like the last frame of the mouth) until something else is drawn. It does not wake a blank screen.
+                        show_during_idle_mode=True,
                         remove_interaction_after_painting=True
                     )
                 }
