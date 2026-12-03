@@ -67,10 +67,14 @@ class ClientTurn:
     SLOW_CHUNK_SECONDS = 1.0
     # The longest audio of a turn.
     DEFAULT_MAX_SECONDS = 120
+    # How long the pin must read "not held" before we believe the release event got lost: the event itself comes some
+    #   tens of milliseconds after the pin changes (debounce), and it is the normal way to end the audio.
+    DEFAULT_RELEASE_GRACE_SECONDS = 1.0
 
     def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
                  tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None,
-                 is_held: callable = None, max_seconds: float = DEFAULT_MAX_SECONDS):
+                 is_held: callable = None, max_seconds: float = DEFAULT_MAX_SECONDS,
+                 release_grace_seconds: float = DEFAULT_RELEASE_GRACE_SECONDS):
         """
         Args:
             client: The microservice `Client` (its turn calls).
@@ -84,8 +88,11 @@ class ClientTurn:
             is_held (callable): Tells if the button is down right now. While the audio goes it is read, so a release
                 event that never arrived does not leave the turn hanging. None: only the release event ends it.
             max_seconds (float): The audio never goes longer than this. 0 or less: no limit.
+            release_grace_seconds (float): The pin must read "not held" this long, without a release event, to end the audio.
         """
         self._is_held = is_held
+        self._release_grace_seconds = float(release_grace_seconds or 0)
+        self._not_held_since: float | None = None
         self._max_seconds = float(max_seconds or 0)
         self._client = client
         self._ui = ui
@@ -319,6 +326,7 @@ class ClientTurn:
         """ Sends the audio as it comes until the user releases the button. Returns how many chunks were sent. """
         buffer, seq, last_partial, end_deadline = bytearray(), 0, "", None
         began = self._clock()
+        self._not_held_since = None
         while True:
             if self._cancel_requested:
                 raise _Stop("cancelled")
@@ -357,8 +365,15 @@ class ClientTurn:
             except Exception as e:
                 self._warn(f"Could not read the button: {e}")
                 held = True
-            if not held:
-                reason = "The button is not held anymore but its release did not arrive: ending the audio."
+            if held:
+                self._not_held_since = None
+            else:
+                now = self._clock()
+                if self._not_held_since is None:
+                    self._not_held_since = now
+                # The release event normally arrives within a few tens of ms: only a pin that stays up is a lost event.
+                if now - self._not_held_since >= self._release_grace_seconds:
+                    reason = "The button is not held anymore but its release did not arrive: ending the audio."
         if reason is None and self._max_seconds > 0 and self._clock() - began > self._max_seconds:
             reason = f"The audio reached the limit of {self._max_seconds:g}s: ending it."
         if reason is not None:

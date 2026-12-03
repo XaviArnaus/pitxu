@@ -251,14 +251,42 @@ class PushToTalkTests(Case):
 class ReleaseSafetyNetTests(Case):
 
     def test_a_lost_release_does_not_leave_the_turn_hanging(self):
-        held = [True]
-        self.make(is_held=lambda: held[0], tail_seconds=0)
+        held, now = [True], [0.0]
+        self.make(is_held=lambda: held[0], tail_seconds=0, clock=lambda: now[0], release_grace_seconds=1.0)
         self.press_and_wait_streaming()
         self.turn.feed(b"x" * 8)
         held[0] = False                       # the pin says released, the event never came
+        time.sleep(0.2)                       # the worker reads the pin: it is not believed yet
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        now[0] += 1.5                         # and the pin stays up
         self.wait_idle()
         self.assertEqual(self.ui.events[-1], ("over", "finished", False))
         self.assertTrue(any("release did not arrive" in line for line in self.turn._log.lines))
+
+    def test_the_release_event_that_comes_a_moment_later_is_the_normal_end(self):
+        held, now = [True], [0.0]
+        self.make(is_held=lambda: held[0], tail_seconds=0, clock=lambda: now[0], release_grace_seconds=1.0)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        held[0] = False
+        time.sleep(0.2)
+        self.turn.on_button_released()        # the debounced event, within the grace
+        now[0] += 0.05
+        self.wait_idle()
+        self.assertFalse(any("release did not arrive" in line for line in self.turn._log.lines))
+
+    def test_a_pin_that_comes_back_up_within_the_grace_does_not_end_the_audio(self):
+        held, now = [True], [0.0]
+        self.make(is_held=lambda: held[0], tail_seconds=0, clock=lambda: now[0], release_grace_seconds=1.0)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8)
+        held[0] = False; time.sleep(0.2)      # a bounce
+        now[0] += 0.5
+        held[0] = True; time.sleep(0.2)
+        now[0] += 5.0                         # long after: the not-held time started again from zero
+        time.sleep(0.2)
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        self.turn.on_button_released(); now[0] += 1; self.wait_idle()
 
     def test_while_the_button_is_held_the_audio_goes_on(self):
         self.make(is_held=lambda: True)

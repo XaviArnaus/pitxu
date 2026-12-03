@@ -52,3 +52,6 @@ client:
   end_tail_seconds: 0.5
   # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.
   max_turn_seconds: 120
+  # [Float] Seconds that the button pin must read "released", without the release event arriving, before the audio is ended
+  # as if the event had been lost. The event normally arrives within tens of milliseconds, so keep it above that.
+  release_grace_seconds: 1.0
