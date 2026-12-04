@@ -150,7 +150,8 @@ class MainClient(BaseMain):
                 # Welcome greeting
                 sw_greeting = self._stopwatch.start(name="greeting")
                 self._interaction.show_init_phases(10, text="👋 Greeting")
-                self._interaction.show_idle()
+                # No idle mode here: it only dims the screen, and the screen has to be on for the greeting and for the hold time
+                #   that follows it. The idle mode comes when that time is over (see _every_second_extras).
                 # The greeting does not come from the chatbot, so there is no emotion: the default animation goes with it.
                 self._reactions.show_animation(Reactions.DEFAULT_ANIMATION)
                 self._interaction.say(self._greeting_sentence)
