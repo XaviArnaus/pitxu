@@ -246,6 +246,7 @@ class Interaction(PyXavi):
                     "thinking": self.map_actions_to_delays.get(XprocAction.THINKING),
                     "speaking": self.map_actions_to_delays.get(XprocAction.SAY),
                     "idle": self.map_actions_to_delays.get(XprocAction.SHOW_IDLE),
+                    **self._extra_frame_delays(display_name),
                 })
 
                 # Don't forget the parameters that the display process needs to know about the execution mode and language, so it can load the correct resources.
@@ -954,6 +955,18 @@ class Interaction(PyXavi):
     def unset_chatbot_error(self):
         self.process_pool.get_memory_manager().write_shared_memory_flag(SHARED_CHATBOT_ANSWER_IS_ERROR, False)
     
+    # The delays that the displays read besides the ones above. They only go if the display configures them,
+    #   otherwise each one falls back to its own default as it always did.
+    #   `foreground_notification` and `idle_status_foreground_notification` are durations; the rest are delays between frames.
+    EXTRA_FRAME_DELAYS: tuple[str, ...] = ("networking", "emotion", "listening",
+                                           "foreground_notification", "idle_status_foreground_notification")
+
+    def _extra_frame_delays(self, display_name: str) -> dict:
+        """ The `<display>.delays.*` of the effects that have their own speed or duration (the scanner, the emojis, the notifications), only the configured ones. """
+        return {key: self._xconfig.get(f"{display_name}.delays.{key}")
+                for key in self.EXTRA_FRAME_DELAYS
+                if self._xconfig.key_exists(f"{display_name}.delays.{key}")}
+
     def is_idle_mode_on(self) -> bool:
         return self.process_pool.get_memory_manager().read_shared_memory_flag(SHARED_DSI_LCD_IDLE_MODE)
 

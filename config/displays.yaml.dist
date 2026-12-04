@@ -134,6 +134,8 @@ lcd:
   delays:
     # [Float] Time showing the any foreground not attached to a Busy Flag event. Defaults to 3.0 secs
     foreground_notification: 3.0
+    # [Float] Time showing the idle status (the sleeping emoji) in the foreground. Defaults to 15.0 secs
+    idle_status_foreground_notification: 15.0
     # [Float] Time showing the "startup splash" screen. Defaults to 3.0 secs
     startup_splash: 4.0
     # [Float] Time showing an error message in the foreground. Defaults to 3.0 secs
@@ -141,11 +143,17 @@ lcd:
     # [Float] General delay between frames when animating. Defaults to 0.05 secs
     default_delay_between_frames: 0.05
     # [Float] Delay for the "thinking" animation frames. Defaults to default_delay_between_frames
-    thinking: 0.08
-    # [Float] Delay for the "speaking" animation frames. Defaults to default_delay_between_frames
+    thinking: 0.05
+    # [Float] Delay for the "speaking" animation frames (the mouth). Defaults to default_delay_between_frames
     speaking: 0.05
     # [Float] Delay for the "idle" animation frames. Defaults to default_delay_between_frames
     idle: 0.05
+    # [Float] Delay for the emojis shown while speaking (the animation that goes with the answer). Defaults to default_delay_between_frames
+    emotion: 0.04
+    # [Float] Delay for the emoji shown while the user can speak (listening). Defaults to `emotion`, then to default_delay_between_frames
+    listening: 0.04
+    # [Float] Delay for the scanner of the network effect. Defaults to default_delay_between_frames. Bigger is slower.
+    networking: 0.10
   # Configuration of the Painter loop (see dsi_lcd.painter).
   painter:
     timing_log: False
