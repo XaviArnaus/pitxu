@@ -165,6 +165,8 @@ class MainClient(BaseMain):
                 self._log_debug("Clearing displays after initialisation.")
                 self._interaction.clear_combined_display()
                 self._interaction.wait_for_all_queues_to_empty()
+                # The bar of the hold time comes now, not at the next tick: no empty moment after the greeting.
+                self._show_hold_bar_now()
                 self._xlog.debug("⏱️  Initialisations: " + str(self._stopwatch.stop(sw_init)))
 
                 # At this point, all initialisations are done.
@@ -329,8 +331,27 @@ class MainClient(BaseMain):
         # The screen stays on for the hold time. A press inside it is a normal new turn.
         self._holding = True
         self.reset_last_interaction_event_mark()
+        # The bar is drawn now, not at the next one-second tick: the speech effects end with the speaker, and until the bar
+        #   comes the screen would show their last frame (the mouth) or nothing at all.
+        self._show_hold_bar_now()
 
     # ------------- Helpers of the turn -------------
+
+    def _show_hold_bar_now(self):
+        """
+        Draws the countdown bar of the hold time right away, with the percentage of this moment. The tick of every second
+        keeps it going afterwards. Nothing if there is no hold time running.
+        """
+        if not self._holding or self._last_interaction_datetime is None:
+            return
+        seconds = self.get_seconds_since_last_interaction()
+        if seconds is None:
+            return
+        percentage = self._holding_percentage_for(seconds)
+        if percentage < 0:
+            return
+        self._last_processed_interaction_percentage = percentage
+        self._interaction.show_interaction_holding_percentage(percentage)
 
     def _show_network_effect(self):
         """

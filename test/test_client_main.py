@@ -11,7 +11,7 @@ from support import *  # noqa: F401,F403
 FILE = "pitxu/main_client.py"
 NAMES = ["turn_starting", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
          "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening", "_show_network_effect",
-         "_turn_message", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
+         "_turn_message", "_show_hold_bar_now", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
          "_microphone_callback", "_turn_sample_rate"]
 
 
@@ -295,6 +295,27 @@ class FailureAndOverTests(unittest.TestCase):
         self.assertTrue(holder._holding)
         self.assertIn("reset mark", names(holder))
         self.assertNotIn("set_idle_mode_on", names(holder))
+
+    def test_the_bar_is_drawn_right_away_when_the_hold_time_starts(self):
+        # Not at the next one-second tick: until then the screen would keep the last frame of the speech effects.
+        holder = make(since=0); holder._last_interaction_datetime = object()
+        holder.turn_over("finished", False)
+        self.assertEqual(names(holder)[-2:], ["reset mark", "show_interaction_holding_percentage"])
+        self.assertEqual(holder.calls[-1], ("show_interaction_holding_percentage", 100))
+        self.assertEqual(holder._last_processed_interaction_percentage, 100)
+
+    def test_the_bar_is_not_drawn_when_there_is_no_hold_time(self):
+        holder = make(since=0)   # no interaction yet
+        holder.turn_over("finished", False)
+        self.assertNotIn("show_interaction_holding_percentage", names(holder))
+        holder = make(since=99); holder._last_interaction_datetime = object()   # more than the hold time
+        holder.turn_over("finished", False)
+        self.assertNotIn("show_interaction_holding_percentage", names(holder))
+
+    def test_the_bar_is_not_drawn_when_the_conversation_ends(self):
+        holder = make(since=0); holder._last_interaction_datetime = object()
+        holder.turn_over("finished", True)
+        self.assertNotIn("show_interaction_holding_percentage", names(holder))
 
     def test_a_cancelled_or_failed_turn_also_holds_the_screen(self):
         for outcome in ("cancelled", "failed"):
