@@ -121,6 +121,71 @@ class PortraitConfigTests(unittest.TestCase):
             self.assertEqual(layout.is_portrait(), expected, prefix)
 
 
+class MessagesInTopTests(unittest.TestCase):
+    """ The messages take the top area when asked to. Not asked, nothing changes. """
+
+    def layout(self, **portrait):
+        return make_layout({"profile": "portrait", "portrait": portrait})
+
+    def test_by_default_the_messages_have_no_area(self):
+        layout = self.layout()
+        self.assertFalse(layout.messages_in_top())
+        self.assertNotIn(DisplayArea.MESSAGES, layout.get_enabled_areas())
+        self.assertEqual(box(layout.get_layout_info()["base"][DisplayArea.MESSAGES]), (0, 0, 1, 1))
+
+    def test_asked_to_they_take_the_place_of_the_animations(self):
+        layout = self.layout(messages_in_top=True)
+        info = layout.get_layout_info()
+        self.assertEqual(layout.get_enabled_areas(), [DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND, DisplayArea.MESSAGES])
+        for kind in ("base", "relative", "padded"):
+            self.assertEqual(box(info[kind][DisplayArea.MESSAGES]), box(info[kind][DisplayArea.ANIMATIONS]), kind)
+
+    def test_the_background_is_not_touched(self):
+        plain, asked = self.layout().get_layout_info(), self.layout(messages_in_top=True).get_layout_info()
+        self.assertEqual(box(plain["base"][DisplayArea.BACKGROUND]), box(asked["base"][DisplayArea.BACKGROUND]))
+        self.assertEqual(box(plain["relative"][DisplayArea.BACKGROUND]), box(asked["relative"][DisplayArea.BACKGROUND]))
+
+    def test_the_area_is_transparent_so_the_animation_is_seen_when_there_is_no_message(self):
+        scheme = self.layout(messages_in_top=True).get_color_scheme_info()
+        self.assertEqual(scheme[DisplayArea.MESSAGES]["fill"], (0, 0, 0, 0))
+        self.assertIsNone(scheme[DisplayArea.MESSAGES]["outline"])
+
+    def test_a_message_has_a_translucent_black_backdrop_of_the_configured_opacity(self):
+        self.assertEqual(self.layout(messages_in_top=True).get_color_scheme_info()[DisplayArea.MESSAGES]["backdrop"], (0, 0, 0, 153))   # 0.6
+        scheme = self.layout(messages_in_top=True, messages_backdrop_opacity=0.25).get_color_scheme_info()
+        self.assertEqual(scheme[DisplayArea.MESSAGES]["backdrop"], (0, 0, 0, 64))
+
+    def test_an_opacity_of_zero_means_no_backdrop(self):
+        scheme = self.layout(messages_in_top=True, messages_backdrop_opacity=0).get_color_scheme_info()
+        self.assertIsNone(scheme[DisplayArea.MESSAGES]["backdrop"])
+
+    def test_no_other_area_and_no_other_layout_has_a_backdrop(self):
+        for layout in (self.layout(messages_in_top=True), self.layout(), make_layout({})):
+            scheme = layout.get_color_scheme_info()
+            for area, entry in scheme.items():
+                if area != DisplayArea.MESSAGES or not layout.messages_in_top():
+                    self.assertNotIn("backdrop", entry if isinstance(entry, dict) else {}, area)
+
+    def test_a_wrong_opacity_is_refused_with_the_name_of_the_key(self):
+        for opacity in (-0.1, 1.5):
+            with self.assertRaises(ValueError) as raised:
+                self.layout(messages_in_top=True, messages_backdrop_opacity=opacity).get_color_scheme_info()
+            self.assertIn("messages_backdrop_opacity", str(raised.exception))
+
+    def test_it_needs_transparency(self):
+        for mode in ("RGB", "L"):
+            with self.assertRaises(ValueError) as raised:
+                make_layout({"profile": "portrait", "portrait": {"messages_in_top": True}}, mode=mode).get_enabled_areas()
+            self.assertIn("RGBA", str(raised.exception))
+        # Not asked, no need for it.
+        self.assertEqual(len(make_layout(mode="RGB").get_enabled_areas()), 2)
+
+    def test_the_grid_profile_ignores_the_key(self):
+        layout = make_layout({"profile": "grid", "portrait": {"messages_in_top": True}})
+        self.assertFalse(layout.messages_in_top())
+        self.assertEqual(len(layout.get_enabled_areas()), 6)
+
+
 class DividerTests(unittest.TestCase):
 
     def test_it_is_a_one_pixel_orange_line_at_the_top_of_the_background_area(self):
@@ -182,6 +247,30 @@ class DividerDrawingTests(unittest.TestCase):
         self.assertNotEqual(image.getpixel((5, 0)), orange)       # not in the margin
         self.assertNotEqual(image.getpixel((120, 1)), orange)     # one pixel thick
         self.assertEqual(image.getpixel((120, 20)), (0, 0, 0, 255))
+
+    def test_the_backdrop_covers_the_area_translucent_and_only_when_asked_for(self):
+        from PIL import Image
+        for asked, expected in ((True, (0, 0, 0, 153)), (False, (0, 0, 0, 0))):
+            layout = make_layout({"profile": "portrait", "portrait": {"messages_in_top": asked}})
+            holder = methods_of("pitxu/lib/canvas_v2/macros/macros_base.py", ["draw_backdrop_for_display_area"], {"ImageDraw": ImageDraw, "Rectangle": Rectangle})()
+            holder.layout_info = layout.get_layout_info()
+            holder.color_scheme_info = layout.get_color_scheme_info()
+            image = Image.new("RGBA", (240, 196), (0, 0, 0, 0))
+            holder.draw_backdrop_for_display_area(ImageDraw.Draw(image), DisplayArea.MESSAGES)
+            for point in ((0, 0), (120, 98), (239, 195)):
+                self.assertEqual(image.getpixel(point), expected, (asked, point))
+
+    def test_the_backdrop_leaves_the_animation_visible_under_it(self):
+        from PIL import Image
+        layout = make_layout({"profile": "portrait", "portrait": {"messages_in_top": True}})
+        holder = methods_of("pitxu/lib/canvas_v2/macros/macros_base.py", ["draw_backdrop_for_display_area"], {"ImageDraw": ImageDraw, "Rectangle": Rectangle})()
+        holder.layout_info, holder.color_scheme_info = layout.get_layout_info(), layout.get_color_scheme_info()
+        message = Image.new("RGBA", (240, 196), (0, 0, 0, 0))
+        holder.draw_backdrop_for_display_area(ImageDraw.Draw(message), DisplayArea.MESSAGES)
+        screen = Image.new("RGBA", (240, 196), (255, 255, 255, 255))   # a white animation
+        screen.alpha_composite(message)
+        # 60% black over white: dimmed, not covered.
+        self.assertEqual(screen.getpixel((100, 100))[:3], (102, 102, 102))
 
     def test_the_animations_area_has_no_line(self):
         image = self.draw(DisplayArea.ANIMATIONS)

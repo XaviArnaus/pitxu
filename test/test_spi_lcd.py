@@ -26,8 +26,15 @@ class Log:
     def warning(self, m): self.warnings.append(m)
 
 
-def make_display(enabled_areas):
+class DisplayConfig:
+    def __init__(self, **values): self.values = values
+    def get(self, key, default=None): return self.values.get(key, default)
+
+
+def make_display(enabled_areas, profile="portrait", **config):
     display = object.__new__(SpiLcd)
+    display._xconfig = DisplayConfig(**config)
+    display._config_prefix = lambda: "lcd"
     display._xlog = Log()
     display._log_debug = lambda message: None
     display.interaction_delays = {}
@@ -35,10 +42,10 @@ def make_display(enabled_areas):
     calls = []
     # Whatever the Visualizer is asked, it records it.
     display.visualizer = types.SimpleNamespace(
-        enabled_areas=list(enabled_areas),
+        enabled_areas=list(enabled_areas), layout_profile=profile,
         **{name: (lambda *a, _n=name, **k: calls.append(_n)) for name in (
-            "arbitrary_text", "arbitrary_text_while_speaking", "arbitrary_text_while_idle", "error", "startup_initial", "show_status_line", "clear_foreground",
-            "code_block", "text_block", "thinking", "speaking", "networking", "holding_percentage", "clear_background")})
+            "arbitrary_text", "arbitrary_text_while_speaking", "arbitrary_while_user_speaking", "arbitrary_text_while_idle", "error", "startup_initial", "show_status_line", "clear_foreground",
+            "code_block", "code_block_while_speaking", "text_block", "text_block_while_speaking", "thinking", "speaking", "networking", "holding_percentage", "clear_background")})
     display.calls = calls
     return display
 
@@ -100,7 +107,7 @@ class GridDisplayTests(unittest.TestCase):
     """ With a layout that has all the areas (a bigger SPI LCD), it behaves as the DSI display. """
 
     def setUp(self):
-        self.display = make_display([DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND, DisplayArea.MESSAGES, DisplayArea.STATUS])
+        self.display = make_display([DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND, DisplayArea.MESSAGES, DisplayArea.STATUS], profile="grid")
 
     def test_the_foreground_reaches_the_visualizer(self):
         self.display.show_arbitrary_text_on_foreground({"text": "hello"})
@@ -115,6 +122,95 @@ class GridDisplayTests(unittest.TestCase):
     def test_nothing_is_ignored_so_nothing_is_warned(self):
         self.display.show_error("oops", 3)
         self.assertEqual(self.display._xlog.warnings, [])
+
+
+@unittest.skipUnless(IMPORTED, "the display needs the whole application")
+class MessagesInTopTests(unittest.TestCase):
+    """ A portrait screen whose layout gives the top area to the messages: only what `lcd.messages.allowed` says is shown. """
+
+    AREAS = [DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND, DisplayArea.MESSAGES]
+
+    def ask_for_everything(self, display):
+        display.show_arbitrary_text_on_foreground({"text": "hello"})
+        display.show_arbitrary_text_while_speaking({"text": "sunny"})
+        display.show_arbitrary_icon_on_foreground({"icon": "x", "text": "HOLD", "color": None})
+        display.show_error("oops", 3)
+        display.show_code_block({"code": "print(1)"})
+        display.show_code_block_while_speaking({"code": "print(1)"})
+        display.show_text_block({"text": "long"})
+        display.show_text_block_while_speaking({"text": "long"})
+        display.show_startup()
+        display.startup_with_phase({"phase": 1, "text": "x"})
+        display.show("text")
+        display.clear_foreground()
+
+    def test_by_default_the_short_ones_are_shown_and_the_long_ones_and_the_startup_are_not(self):
+        display = make_display(self.AREAS)
+        self.ask_for_everything(display)
+        self.assertEqual(display.calls, ["arbitrary_text", "arbitrary_text_while_speaking", "error", "clear_foreground"])
+
+    def test_what_the_dsi_display_does_not_implement_is_never_called_even_if_allowed(self):
+        # The base class only raises: the icon of the Client and the text while networking must not reach it.
+        display = make_display(self.AREAS, **{"lcd.messages.allowed": ["text", "icon", "startup"]})
+        display.show_arbitrary_icon_on_foreground({"icon": "x", "text": "HOLD", "color": None})
+        display.show_arbitrary_text_while_networking({"text": "x"})
+        display.show("text")
+        display.show_arbitrary_image_while_speaking({})
+        display.splash_ready()
+        self.assertEqual(display.calls, [])
+
+    def test_the_icon_while_the_user_speaks_goes_when_icons_are_allowed(self):
+        display = make_display(self.AREAS, **{"lcd.messages.allowed": ["icon"]})
+        display.show_arbitrary_icon_on_foreground_while_user_speaking({"icon": "x"})
+        self.assertEqual(display.calls, ["arbitrary_while_user_speaking"])
+
+    def test_what_is_configured_is_what_is_shown(self):
+        display = make_display(self.AREAS, **{"lcd.messages.allowed": ["error"]})
+        self.ask_for_everything(display)
+        self.assertEqual(display.calls, ["error", "clear_foreground"])
+
+    def test_the_blocks_can_be_allowed_when_wanted(self):
+        display = make_display(self.AREAS, **{"lcd.messages.allowed": ["text_block", "code_block"]})
+        self.ask_for_everything(display)
+        self.assertEqual(display.calls, ["code_block", "code_block_while_speaking", "text_block", "text_block_while_speaking", "clear_foreground"])
+
+    def test_with_nothing_allowed_nothing_is_shown_not_even_the_clearing(self):
+        display = make_display(self.AREAS, **{"lcd.messages.allowed": []})
+        self.ask_for_everything(display)
+        self.assertEqual(display.calls, [])
+
+    def test_a_dropped_error_is_still_a_warning(self):
+        display = make_display(self.AREAS, **{"lcd.messages.allowed": ["text"]})
+        display.show_error("I can't connect", 5)
+        self.assertEqual(display.calls, [])
+        self.assertIn("I can't connect", display._xlog.warnings[0])
+
+    def test_the_idle_text_goes_only_if_it_is_allowed(self):
+        seen = []
+        for allowed in (None, ["text", "idle_text"]):
+            display = make_display(self.AREAS, **({} if allowed is None else {"lcd.messages.allowed": allowed}))
+            display.visualizer.arbitrary_text_while_idle = lambda params, with_text=True: seen.append(with_text)
+            display.show_arbitrary_text_while_idle({"text": "wifi"})
+        # By default only the animation (without the text); allowed, it is the parent's way: with the text.
+        self.assertEqual(seen, [False, True])
+
+    def test_a_wrong_configuration_is_refused_with_the_name_of_the_key(self):
+        for wrong in (["text", "weather"], "text"):
+            display = make_display(self.AREAS, **{"lcd.messages.allowed": wrong})
+            with self.assertRaises(ValueError) as raised:
+                display.show_error("oops", 3)
+            self.assertIn("lcd.messages.allowed", str(raised.exception))
+
+    def test_without_the_area_the_list_makes_no_difference(self):
+        display = make_display([DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND], **{"lcd.messages.allowed": ["text", "error"]})
+        self.ask_for_everything(display)
+        self.assertEqual(display.calls, [])
+
+    def test_a_grid_screen_shows_everything_when_nothing_is_configured(self):
+        display = make_display(self.AREAS + [DisplayArea.STATUS], profile="grid")
+        display.show_code_block({"code": "x"})
+        display.show_startup()
+        self.assertEqual(display.calls, ["code_block", "startup_initial"])
 
 
 @unittest.skipUnless(IMPORTED, "the display needs the whole application")

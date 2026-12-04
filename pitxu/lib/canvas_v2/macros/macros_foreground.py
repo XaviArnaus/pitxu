@@ -50,7 +50,9 @@ class MacrosForeground(MacrosBase):
 
         # Initial Background Paint clear
         self.base_frame_for_display_area(draw=draw, params={"display_area": DisplayArea.MESSAGES})
-        
+        # When the messages are over the animations, the text goes over a translucent square (nothing in the other layouts).
+        self.draw_backdrop_for_display_area(draw, DisplayArea.MESSAGES)
+
         offset_x = self.layout_info["relative"][DisplayArea.MESSAGES].point_1.x
         offset_y = self.layout_info["relative"][DisplayArea.MESSAGES].point_1.y
         max_x = self.layout_info["relative"][DisplayArea.MESSAGES].point_2.x

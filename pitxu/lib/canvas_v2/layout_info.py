@@ -43,6 +43,7 @@ class LayoutInfo(PyXavi):
     DEFAULT_PORTRAIT_GAP: int = 4
     DEFAULT_PORTRAIT_DIVIDER_THICKNESS: int = 1
     DEFAULT_PORTRAIT_DIVIDER_COLOR: str = "orange"
+    DEFAULT_PORTRAIT_MESSAGES_BACKDROP_OPACITY: float = 0.6
 
     VERBOSE_DEBUG: bool = False
 
@@ -70,9 +71,30 @@ class LayoutInfo(PyXavi):
     def is_portrait(self) -> bool:
         return self.get_profile() == self.PROFILE_PORTRAIT
 
+    def messages_in_top(self) -> bool:
+        """
+        In the `portrait` profile, whether the messages (the foreground) have the top area, over the animations, while they last.
+        Off by default: the portrait profile shows the two areas only.
+        """
+        asked = self.is_portrait() and bool(self._xconfig.get(self._config_key("layout.portrait.messages_in_top"), False))
+        # The messages are over the animations: they need a transparent area, and a translucent backdrop behind them.
+        if asked and self.canvas.COLOR_MODE != "RGBA":
+            raise ValueError(f"'{self._config_key('layout.portrait.messages_in_top')}' needs the image mode RGBA (transparency), "
+                             f"'{self._config_key('image.mode')}' is '{self.canvas.COLOR_MODE}'.")
+        return asked
+
+    def get_messages_backdrop_opacity(self) -> float:
+        """ How dark is what goes behind a message that is over the animations: 0 (nothing) to 1 (the animation is not seen). """
+        opacity = float(self._xconfig.get(self._config_key("layout.portrait.messages_backdrop_opacity"), self.DEFAULT_PORTRAIT_MESSAGES_BACKDROP_OPACITY))
+        if not 0.0 <= opacity <= 1.0:
+            raise ValueError(f"'{self._config_key('layout.portrait.messages_backdrop_opacity')}' must be between 0 and 1, got {opacity}.")
+        return opacity
+
     def get_enabled_areas(self) -> list[str]:
         """ The areas that show something. The others exist (so the painter does not break) but are one transparent pixel. """
         if self.is_portrait():
+            if self.messages_in_top():
+                return [DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND, DisplayArea.MESSAGES]
             return [DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND]
         return [DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND, DisplayArea.MESSAGES, DisplayArea.STATUS,
                 DisplayArea.BUTTONS_LEFT, DisplayArea.BUTTONS_RIGHT]
@@ -305,10 +327,13 @@ class LayoutInfo(PyXavi):
                 Point(base.point_1.x + relative.point_1.x, base.point_1.y + relative.point_1.y),
                 Point(base.point_1.x + relative.point_2.x, base.point_1.y + relative.point_2.y))
 
+        # The messages, when they are asked to, take the place of the animations while they last (the foreground is painted over them).
+        messages_in_top = self.messages_in_top()
+
         base = {
             DisplayArea.ANIMATIONS: top,
             DisplayArea.BACKGROUND: bottom,
-            DisplayArea.MESSAGES: nothing,
+            DisplayArea.MESSAGES: top if messages_in_top else nothing,
             DisplayArea.STATUS: nothing,
             DisplayArea.BUTTONS_LEFT: nothing,
             DisplayArea.BUTTONS_RIGHT: nothing,
@@ -317,7 +342,7 @@ class LayoutInfo(PyXavi):
         relative = {
             DisplayArea.ANIMATIONS: relative_top,
             DisplayArea.BACKGROUND: relative_bottom,
-            DisplayArea.MESSAGES: relative_nothing,
+            DisplayArea.MESSAGES: relative_top if messages_in_top else relative_nothing,
             DisplayArea.STATUS: relative_nothing,
             DisplayArea.BUTTONS_LEFT: relative_nothing,
             DisplayArea.BUTTONS_RIGHT: relative_nothing,
@@ -416,10 +441,17 @@ class LayoutInfo(PyXavi):
         transparent = (0, 0, 0, 0) if self.canvas.COLOR_MODE == "RGBA" else background
         shown = {"outline": None, "fill": background}
         hidden = {"outline": None, "fill": transparent}
+        messages = hidden
+        if self.messages_in_top():
+            # Over the animations: the area is transparent (so the animation is seen, also when there is no message) and what
+            #   draws a message puts this translucent square behind it, so the text is read and the animation is still seen.
+            opacity = self.get_messages_backdrop_opacity()
+            messages = {"outline": None, "fill": transparent,
+                        "backdrop": (background[0], background[1], background[2], round(255 * opacity)) if opacity > 0 else None}
         return {
             DisplayArea.ANIMATIONS: shown,
             DisplayArea.BACKGROUND: shown,
-            DisplayArea.MESSAGES: hidden,
+            DisplayArea.MESSAGES: messages,
             DisplayArea.STATUS: hidden,
             DisplayArea.BUTTONS_LEFT: hidden,
             DisplayArea.BUTTONS_RIGHT: hidden,

@@ -181,11 +181,27 @@ lcd:
         thickness: 1
         # [String] A color name of the canvas (see COLOR_CODES): orange, white, blue...
         color: orange
+      # [Bool] Show the messages (the answers of the tools, the errors) over the animations, in the top area. The animation is
+      #   seen under them, and it goes on. Off by default: the portrait profile shows the two areas only. It needs `image.mode: RGBA`.
+      #   What is shown is decided by `lcd.messages.allowed`.
+      messages_in_top: False
+      # [Float] From 0 to 1. How dark is the square behind a message, so it is read over the animation: 0 is nothing, 1 hides the animation.
+      messages_backdrop_opacity: 0.6
     # How the effects of the background area (the mouth, the countdown and the scanner) look. See dsi_lcd.layout.center_left.
     center_left:
       mouth_columns: 3
       mouth_column_gap: 2.0
       corner_radius: 1
+  # What goes in the messages area, when the layout has one (`messages_in_top` in the portrait profile, or another profile).
+  messages:
+    # [List] The kinds of content that are shown. Anything else is not shown (an error is still logged as a warning).
+    #   text: the short answers of the tools (weather, time, volume, battery...)    error: the errors
+    #   icon: an icon and a text while the user speaks     idle_text: the text of the idle status, with the sleeping animation
+    #   startup: the splash and the phases of the startup    text_block, code_block: the long ones, over the whole screen (OVERALL)
+    # Not configured: `text` and `error` in the portrait profile, everything in the other profiles.
+    allowed:
+      - text
+      - error
   # What this display shows for each state (see dsi_lcd.effects).
   effects:
     thinking: thinking

@@ -188,6 +188,20 @@ class MacrosBase(PyXavi):
             self._xlog.warning(f"Unrecognized display area [{display_area}] for soft clear.")
             return
 
+    def draw_backdrop_for_display_area(self, draw: ImageDraw.ImageDraw, display_area: str):
+        """
+        A translucent square over the whole area, for what is drawn over another area (the messages over the animations):
+        it is part of the paint of the message, so it is there while the message is and goes with it.
+        Only the layouts that ask for it have one (`backdrop` in the color scheme of the area), the others draw nothing.
+        """
+        backdrop = self.color_scheme_info.get(display_area, {}).get("backdrop")
+        if backdrop is None:
+            return
+        rectangle: Rectangle = self.layout_info["base"][display_area]
+        width, height = rectangle.point_2.x - rectangle.point_1.x, rectangle.point_2.y - rectangle.point_1.y
+        # The image of the area is transparent: the pixels are set, as they are, with their transparency.
+        draw.rectangle((0, 0, width - 1, height - 1), fill=backdrop)
+
     def _draw_divider(self, draw: ImageDraw.ImageDraw, display_area: str):
         divider = self.layout_info.get("divider")
         if divider is None or divider["area"] != display_area:
