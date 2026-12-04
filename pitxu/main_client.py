@@ -10,7 +10,7 @@ from pitxu.lib.microservice.client import Client
 
 import sounddevice
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 import asyncio
 
 class MainClient(BaseMain):
@@ -48,6 +48,8 @@ class MainClient(BaseMain):
 
     # The network effect is already on the screen for this turn (it is shown once: see _show_network_effect()).
     _networking_shown: bool = False
+    # How much of the hold time had passed when the button was pressed inside it: the bar waits there while the user speaks.
+    _hold_seconds_frozen: float = 0.0
     _last_partial_shown_at: float = 0.0
 
     async def run(self):
@@ -204,8 +206,12 @@ class MainClient(BaseMain):
 
     def turn_starting(self):
         # Pressing it is a certain interaction: the screen leaves the idle mode now and the hold time stops counting.
+        # A press INSIDE the hold time does not start it again: the bar stays where it was while the user speaks (the
+        #   hold time starts anew after the answer, see turn_over). From the idle mode, it starts from the beginning.
+        keep_the_bar = self._holding and self._last_interaction_datetime is not None
+        self._hold_seconds_frozen = (self.get_seconds_since_last_interaction() or 0) if keep_the_bar else 0
         self._holding = False
-        self._wake_up("trigger button pressed")
+        self._wake_up("trigger button pressed", reset_mark=not keep_the_bar)
 
     def turn_started(self):
         self._interaction.unmute_microphone(input_stream=self._client_stream)
@@ -376,7 +382,9 @@ class MainClient(BaseMain):
         if self._turn is not None and self._turn.is_active():
             # The hold time is what comes AFTER the answer (turn_over starts it). While a turn is in course the countdown
             #   must not run: at 0% it would mute the microphone in the middle of what the user is saying.
-            self.reset_last_interaction_event_mark()
+            # The time that had passed when the turn started is kept as it was: the bar does not move (nor start again).
+            self._last_interaction_datetime = datetime.now() - timedelta(seconds=self._hold_seconds_frozen)
+            self._last_interaction_paused_seconds = 0
             return
         if not self._holding or self._interaction.is_speaker_busy() or self._last_interaction_datetime is None:
             return

@@ -61,6 +61,10 @@ class SharedMemoryMonitor(PyXavi):
         # The flags and values to monitor, and the last value seen for each.
         self._shared_memory_flag_to_callback = []
         self._shared_memory_flag_previous_value = {}
+        # The callbacks (name, flag, activation value) that were just registered: the first pass that sees them
+        #   runs them if their flag is already at the activation value, then the mark is gone.
+        self._forced_checks = set()
+        self._forced_checks_lock = threading.Lock()
         self._shared_memory_value_to_callback = []
         self._shared_memory_value_previous = {}
 
@@ -148,6 +152,18 @@ class SharedMemoryMonitor(PyXavi):
         if self._shared_memory_flag_to_callback is None:
             self._shared_memory_flag_to_callback = []
         
+        # A callback that is registered (or registered again) while its flag is ALREADY at the activation value
+        #   must run in the next pass, as if the flag had just changed. This is asked to the worker with a mark that belongs
+        #   to this callback only (see _forced_checks).
+        # It used to be done by forgetting the previous value of the FLAG, which is shared by all its callbacks, and which
+        #   the worker writes at the end of every pass: a pass that was running while the callback was registered wrote it
+        #   back, the request was lost, and the effect (the scanner, the mouth) was never shown, or never taken away.
+        if self._shared_memory_flag_previous_value is None:
+            self._shared_memory_flag_previous_value = {}
+        self._shared_memory_flag_previous_value.setdefault(shared_memory_flag, None)
+        with self._forced_checks_lock:
+            self._forced_checks.add((name, shared_memory_flag, activation_value))
+
         # We check if the flag is already in the list with the existing activation value, and if so, we update the callback.
         updated_existing_flag = False
         for i, (existing_name, flag, existing_activation_value, existing_callback, existing_is_dependant) in enumerate(self._shared_memory_flag_to_callback):
@@ -155,28 +171,9 @@ class SharedMemoryMonitor(PyXavi):
                 self._shared_memory_flag_to_callback[i] = (name, shared_memory_flag, activation_value, callback, is_dependant)
                 updated_existing_flag = True
                 break
-        
-        # Now, if we did NOT update an existing flag, means that we need to set up the environment for the worker
-        # to be able to detect the transition to the activation value for this flag, when it is activated.
-        if not updated_existing_flag:
 
-            # The worker monitors value transitions.
-            # To be able to control it, we need to get the current value of the flag and set it as the previous value, 
-            # so we can detect the transition to the activation value in the worker.
-            # It needs to happen BEFORE we add the flag to the list, 
-            # otherwise the worker may detect a transition to the activation value before we have set the previous value, 
-            # which would lead to a wrong callback call.
-            # current_value = self.shared_memory.read_shared_memory_flag(shared_memory_flag)
-            if self._shared_memory_flag_previous_value is None:
-                self._shared_memory_flag_previous_value = {}
-            # Could be that we add a monitoring for a flag that is already active.
-            # The previous value will be the same of the activation, so the worker won't detect a transition.
-            # That's why we initialize the previous value with with a None, so the worker will be forced to detect
-            # the first transition to the activation value, even if the flag is already at that value.
-            # self._shared_memory_flag_previous_value[shared_memory_flag] = current_value
-            self._shared_memory_flag_previous_value[shared_memory_flag] = None
-        
-            # If the flag is not in the list, we add it.
+        # If the flag is not in the list, we add it.
+        if not updated_existing_flag:
             self._shared_memory_flag_to_callback.append((name, shared_memory_flag, activation_value, callback, is_dependant))
     
     def remove_callback_for_shared_memory_flag(self, name: str, shared_memory_flag: int, activation_value: bool):
@@ -350,6 +347,77 @@ class SharedMemoryMonitor(PyXavi):
                 f"({self._stats['rung']} rung, {self._stats['timeouts']} timeouts, {self._stats['polls']} polls), "
                 f"{time.thread_time():.2f}s of CPU in the worker thread.")
 
+    def _check_shared_memory_flags(self):
+        """ One pass over the flags: runs the callbacks of the ones that changed to their activation value. """
+        if self._shared_memory_flag_to_callback is None:
+            return
+
+
+        # We first need to collect all the possible callbacks to trigger,
+        #   AND THEN trigger them,
+        #   AND THEN update the previous value of the flags.
+        # If we don't do it this way, the first callback already updates the value and 
+        #   other possible callbacks for the same flag and value won't be triggered.
+        callbacks_to_trigger = []
+        # Every flag is read ONCE per pass. What the pass decides, and what it records as "previous" afterwards,
+        #   is what it SAW. Re-reading after the callbacks would swallow a flag that flipped back meanwhile.
+        registered = list(self._shared_memory_flag_to_callback)
+        snapshot = {flag: self.shared_memory.read_shared_memory_flag(flag) for _, flag, _, _, _ in registered}
+        # The flags with a dependant callback that has to wait: their transition must stay pending.
+        waiting_flags = set()
+        # The marks of the callbacks that this pass looks at: they are consumed by it, whatever it decides.
+        #   (A callback registered meanwhile has its mark kept for the next pass.)
+        with self._forced_checks_lock:
+            forced_now = {(name, flag, activation) for name, flag, activation, _, _ in registered} & self._forced_checks
+        for name, shared_memory_flag, activation_value, callback, is_dependant in registered:
+
+            # Registered while the flag was already at the value: it counts as a change. Not for the dependant ones,
+            #   they follow the callback that comes before them.
+            already_there = (name, shared_memory_flag, activation_value) in forced_now and not is_dependant \
+                and snapshot[shared_memory_flag] == activation_value
+
+            # Did the flag change to anything we're monitoring?
+            if already_there or self.did_shared_memory_flag_change_to_activation_value(
+                    shared_memory_flag, activation_value, is_dependant, snapshot[shared_memory_flag]):
+
+                # Are we checking a dependant callback? If so, did the previous one already ran?
+                if is_dependant and not self.did_previous_callback_to_dependant_ran_already(name, shared_memory_flag, activation_value):
+                    waiting_flags.add(shared_memory_flag)
+                    self._log_debug(f"🚩  Dependant callback for shared memory flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} and value {activation_value} is waiting for the previous callback to run.")
+                else:
+
+                    # The flag changed to the value we're monitoring, so we call the callback.
+                    self._log_debug(f"🚩  Shared memory flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} changed to the value {activation_value}. Will call [{name}].")
+                    callbacks_to_trigger.append((name, shared_memory_flag, activation_value, callback))
+
+        with self._forced_checks_lock:
+            self._forced_checks -= forced_now
+
+        # Now we trigger the callbacks that we collected.
+        for name, shared_memory_flag, activation_value, callback in callbacks_to_trigger:
+            self._log_debug(f"🚩  Triggering callback [{name}] for the flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} at value {activation_value}.")
+            self.trigger_callback_for_shared_memory_flag(name, shared_memory_flag, activation_value)
+        
+        # Finally, we record what we saw for ALL the monitored flags (not only the ones that triggered, otherwise
+        #   a flag with a single activation value never learns that it went back, and its next change is missed),
+        #   except the ones with a dependant callback still waiting.
+        for shared_memory_flag, seen_value in snapshot.items():
+            if shared_memory_flag in waiting_flags:
+                continue
+            self._shared_memory_flag_previous_value[shared_memory_flag] = seen_value
+            if not callbacks_to_trigger:
+                continue
+            live_value = self.shared_memory.read_shared_memory_flag(shared_memory_flag)
+            if live_value != seen_value:
+                # It flipped while the callbacks ran. It is not lost: the next pass sees it as a change.
+                self._xlog.warning(
+                    f"🚩  Shared memory flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} changed "
+                    f"from {seen_value} to {live_value} while the callbacks were running. It will be handled in the next pass.")
+        
+        # If we had any callback to trigger, let the subclasses react (the Painter one resumes its loop).
+        if callbacks_to_trigger:
+            self._after_callbacks_triggered()
+
     def _shared_memory_control_loop(self):
         """
         This worker will control the transitions of the shared_memory flags and values.
@@ -357,60 +425,7 @@ class SharedMemoryMonitor(PyXavi):
         """
 
         while self.is_active:
-            if self._shared_memory_flag_to_callback is not None:
-
-                # We first need to collect all the possible callbacks to trigger,
-                #   AND THEN trigger them,
-                #   AND THEN update the previous value of the flags.
-                # If we don't do it this way, the first callback already updates the value and 
-                #   other possible callbacks for the same flag and value won't be triggered.
-                callbacks_to_trigger = []
-                # Every flag is read ONCE per pass. What the pass decides, and what it records as "previous" afterwards,
-                #   is what it SAW. Re-reading after the callbacks would swallow a flag that flipped back meanwhile.
-                registered = list(self._shared_memory_flag_to_callback)
-                snapshot = {flag: self.shared_memory.read_shared_memory_flag(flag) for _, flag, _, _, _ in registered}
-                # The flags with a dependant callback that has to wait: their transition must stay pending.
-                waiting_flags = set()
-                for name, shared_memory_flag, activation_value, callback, is_dependant in registered:
-
-                    # Did the flag change to anything we're monitoring?
-                    if self.did_shared_memory_flag_change_to_activation_value(
-                            shared_memory_flag, activation_value, is_dependant, snapshot[shared_memory_flag]):
-
-                        # Are we checking a dependant callback? If so, did the previous one already ran?
-                        if is_dependant and not self.did_previous_callback_to_dependant_ran_already(name, shared_memory_flag, activation_value):
-                            waiting_flags.add(shared_memory_flag)
-                            self._log_debug(f"🚩  Dependant callback for shared memory flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} and value {activation_value} is waiting for the previous callback to run.")
-                        else:
-
-                            # The flag changed to the value we're monitoring, so we call the callback.
-                            self._log_debug(f"🚩  Shared memory flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} changed to the value {activation_value}. Will call [{name}].")
-                            callbacks_to_trigger.append((name, shared_memory_flag, activation_value, callback))
-
-                # Now we trigger the callbacks that we collected.
-                for name, shared_memory_flag, activation_value, callback in callbacks_to_trigger:
-                    self._log_debug(f"🚩  Triggering callback [{name}] for the flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} at value {activation_value}.")
-                    self.trigger_callback_for_shared_memory_flag(name, shared_memory_flag, activation_value)
-                
-                # Finally, we record what we saw for ALL the monitored flags (not only the ones that triggered, otherwise
-                #   a flag with a single activation value never learns that it went back, and its next change is missed),
-                #   except the ones with a dependant callback still waiting.
-                for shared_memory_flag, seen_value in snapshot.items():
-                    if shared_memory_flag in waiting_flags:
-                        continue
-                    self._shared_memory_flag_previous_value[shared_memory_flag] = seen_value
-                    if not callbacks_to_trigger:
-                        continue
-                    live_value = self.shared_memory.read_shared_memory_flag(shared_memory_flag)
-                    if live_value != seen_value:
-                        # It flipped while the callbacks ran. It is not lost: the next pass sees it as a change.
-                        self._xlog.warning(
-                            f"🚩  Shared memory flag {self.get_shared_memory_flag_name_for(shared_memory_flag)} changed "
-                            f"from {seen_value} to {live_value} while the callbacks were running. It will be handled in the next pass.")
-                
-                # If we had any callback to trigger, let the subclasses react (the Painter one resumes its loop).
-                if callbacks_to_trigger:
-                    self._after_callbacks_triggered()
+            self._check_shared_memory_flags()
 
             # The values are monitored in the same pass as the flags.
             self._check_shared_memory_values()

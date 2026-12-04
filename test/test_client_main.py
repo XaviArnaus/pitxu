@@ -3,6 +3,7 @@ import os
 import sys
 import types
 import unittest
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
@@ -41,7 +42,7 @@ def make(config=None, exit_words=(), **flags):
         def run(*args, **kwargs): calls.append((name, *args))
         return run
 
-    holder = methods_of(FILE, NAMES, {"time": __import__("time"), "ChatbotResponse": Response, "ChatbotSessionManager": Blocked})()
+    holder = methods_of(FILE, NAMES, {"time": __import__("time"), "datetime": datetime, "timedelta": timedelta, "ChatbotResponse": Response, "ChatbotSessionManager": Blocked})()
     interaction = types.SimpleNamespace(
         **{name: record(name) for name in (
             "unmute_microphone", "mute_microphone", "wait_for_microphone_to_be_unmuted", "wait_for_microphone_to_be_muted",
@@ -66,6 +67,8 @@ def make(config=None, exit_words=(), **flags):
     holder._last_interaction_datetime = None
     holder._holding = False
     holder._networking_shown = False
+    holder._hold_seconds_frozen = 0
+    holder._last_interaction_paused_seconds = 0
     holder.PARTIAL_EVERY_SECONDS, holder._last_partial_shown_at = 1.0, 0.0
     holder._text_has_exit_intention = lambda text: text in exit_words
     holder._wake_up = record("wake up")
@@ -128,6 +131,21 @@ class StepsTests(unittest.TestCase):
         holder.turn_starting()
         self.assertEqual(names(holder), ["wake up"])
         self.assertFalse(holder._holding)
+
+    def test_a_press_inside_the_hold_time_keeps_the_bar_where_it_was(self):
+        holder = make(since=6); holder._holding = True; holder._last_interaction_datetime = object()
+        holder.turn_starting()
+        self.assertEqual(holder._hold_seconds_frozen, 6)
+        self.assertEqual(holder.calls, [("wake up", "trigger button pressed")])   # reset_mark=False is a keyword: see below
+
+    def test_the_wake_up_does_not_reset_the_mark_inside_the_hold_time_and_does_from_idle(self):
+        for holding, since_mark, expected_reset in ((True, object(), False), (False, object(), True), (True, None, True)):
+            holder = make(since=6); holder._holding = holding; holder._last_interaction_datetime = since_mark
+            seen = []
+            holder._wake_up = lambda reason, reset_mark=True: seen.append(reset_mark)
+            holder.turn_starting()
+            self.assertEqual(seen, [expected_reset], (holding, since_mark))
+            self.assertEqual(holder._hold_seconds_frozen, 6 if not expected_reset else 0)
 
     def test_started_opens_the_microphone_before_showing_speak_now(self):
         holder = make()
@@ -335,17 +353,23 @@ class HoldTimeTests(unittest.TestCase):
         self.assertEqual(names(holder), [])
 
     def test_during_a_turn_the_countdown_does_not_run_so_the_microphone_is_not_muted_in_the_middle(self):
-        # The mark is renewed every second: the hold time starts after the answer (turn_over), not at the press.
-        for since in (0, 10, 99):
-            holder = make(since=since, active=True); holder._holding = True; holder._last_interaction_datetime = object()
+        # The mark follows the clock, so the time that had passed at the press stays as it was (the bar does not move):
+        #   the hold time starts anew after the answer (turn_over), not at the press.
+        for frozen in (0, 6, 14):
+            holder = make(active=True); holder._holding = True; holder._last_interaction_datetime = object()
+            holder._hold_seconds_frozen = frozen
+            before = datetime.now()
             holder._every_second_extras()
-            self.assertEqual(names(holder), ["reset mark"], since)
+            self.assertEqual(names(holder), [], frozen)
             self.assertTrue(holder._holding)
+            passed = (datetime.now() - holder._last_interaction_datetime).total_seconds()
+            self.assertAlmostEqual(passed, frozen, delta=1.0)
 
-    def test_during_a_turn_it_also_renews_the_mark_when_there_was_no_hold(self):
+    def test_during_a_turn_without_a_hold_the_time_is_at_the_start(self):
         holder = make(active=True)
         holder._every_second_extras()
-        self.assertEqual(names(holder), ["reset mark"])
+        self.assertEqual(names(holder), [])
+        self.assertAlmostEqual((datetime.now() - holder._last_interaction_datetime).total_seconds(), 0, delta=1.0)
 
     def test_nothing_without_a_hold(self):
         holder = make(since=99); holder._last_interaction_datetime = object()

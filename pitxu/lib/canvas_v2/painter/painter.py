@@ -265,6 +265,8 @@ class Painter(PyXavi):
                 # The very first thing to do is to apply the pending interactions to set or remove that we have in the intermediate queue,
                 # which are triggered by the shared memory flags callbacks or other events.
                 self.process_intermediate_queue()
+                # What lives by a flag that is not up any more goes, whatever happened to its removal callback.
+                self._drop_paints_whose_flag_is_gone()
 
                 # A timed paint was removed: the screen must end up blank if nothing else is drawn.
                 blank_requested = self._blank_screen_pending
@@ -870,6 +872,35 @@ class Painter(PyXavi):
             elif action == IntermediatePainterQueueAction.REMOVE:
                 self._remove_interaction(interaction=interaction, queue_name=queue_name)
     
+    def _drop_paints_whose_flag_is_gone(self):
+        """
+        The paints that live while a flag has a value (the scanner, the mouth, the thinking animation) are taken away by a
+        callback when the flag changes. If that callback is late, lost or runs when the paint is not the current one, the
+        paint would stay on screen for ever (a scanner at idle, a mouth that never comes because the scanner is in front).
+        So the loop also looks at the flag itself: a paint whose flag is not at its value is not there any more.
+        """
+        try:
+            shared_memory = self.painter_shared_memory.shared_memory
+        except AttributeError:
+            return
+        for queue_name, area in self.areas.items():
+            for paint in list(area.paints):
+                flag = paint.while_shared_memory_flag
+                if flag is None or paint.while_shared_memory_flag_value is None:
+                    continue
+                try:
+                    live_value = shared_memory.read_shared_memory_flag(flag)
+                except Exception:
+                    continue
+                if live_value == paint.while_shared_memory_flag_value:
+                    continue
+                self._log_debug(f"🧹 [{paint.name}] in [{queue_name}] lives while its flag is [{paint.while_shared_memory_flag_value}], but it is [{live_value}]. Removing it.")
+                self.timings.count(f"flag_gone_removed:{queue_name}")
+                if area.current() is paint:
+                    self._remove_interaction(interaction=paint, queue_name=queue_name)
+                else:
+                    area.remove_waiting(paint)
+
     def _set_interaction(self, interaction: BasePaint, queue_name: PainterQueue):
         self._log_debug(f"Setting [{queue_name}] interaction to [{interaction.name}] with parameters [{interaction.drawing_callback_parameters}].")
 

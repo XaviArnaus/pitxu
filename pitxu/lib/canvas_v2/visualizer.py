@@ -1059,6 +1059,12 @@ class Visualizer(PyXavi):
 
     def holding_percentage(self, param: dict):
 
+        # The countdown is for the user's turn. A tick that comes late (after the button was released, while the audio travels
+        #   and the chatbot thinks) would queue the bar behind the effect of that moment and show it when the effect ends.
+        shared_memory = self.painter.get_painter_shared_memory().shared_memory
+        if shared_memory.read_shared_memory_flag(SHARED_NETWORK_BUSY) or shared_memory.read_shared_memory_flag(SHARED_CHATBOT_BUSY):
+            return
+
         # The percentage changes many times per lit square. What is on screen only changes with the number of lit squares,
         #   so that is what the cache key is made of: the Painter does not redraw (nor flush) for the same squares.
         param = {**param, "lit": self.macros_background.countdown_lit_count(param.get("percentage", 0))}

@@ -103,6 +103,14 @@ class PainterArea:
             self.request_area_clearing(requester)
         return True
 
+    def remove_waiting(self, paint: BasePaint) -> bool:
+        """ Removes a paint that waits behind the current one (the current one is removed with remove()). """
+        if self.current() is paint or paint not in self.paints:
+            return False
+        self.paints.remove(paint)
+        self.cancel_timer(paint.name)
+        return True
+
     def drop_duplicates_of_type(self, paint: BasePaint) -> list[BasePaint]:
         """
         Removes the paints that wait with the same command as the given one, because if they were not shown yet,
