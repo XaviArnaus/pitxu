@@ -55,6 +55,9 @@ class PainterArea:
 
         # The timers that remove a paint of this area after its maintain time, by the cache key of the paint.
         self.timers: dict[str, threading.Timer] = {}
+        # The timers of the paints that wait behind the current one, by their name: (seconds, callback). "Maintain it for N seconds"
+        #   means on screen, so they start when the paint becomes the current one (see start_due_timer).
+        self.deferred_timers: dict[str, tuple[float, callable]] = {}
 
         # Where the frames of the current paint are. Only the paints with frames use them (see FramedPaint).
         # The frame being shown, None until the first one is taken.
@@ -97,6 +100,8 @@ class PainterArea:
         self.cancel_timer(paint.name)
         self.reset_cache()
         self.reset_frames()
+        # The one that waited behind it is the current one now: its time on screen starts.
+        self.start_due_timer()
         if paint.final_screen_clearing:
             self.request_screen_clearing(requester)
         if paint.final_area_clearing:
@@ -140,6 +145,8 @@ class PainterArea:
         # They will never be shown, so their timers have nothing to remove either.
         for item in dropped:
             self.cancel_timer(item.name)
+        # The current one may have been among them (it said to be overwritten).
+        self.start_due_timer()
         return dropped
 
     # ---- The drawing cache ----
@@ -247,12 +254,32 @@ class PainterArea:
         self.timers[key] = timer
         timer.start()
 
+    def defer_timer(self, key: str, seconds: float, callback: callable):
+        """
+        Registers the timer of a paint that is about to be added, to start when it is the current one (start_due_timer()).
+        A paint that waits behind another one (the answer of a tool behind the speech) has not been on screen yet: if its time
+        ran from the moment it was asked for, it would be over when its turn comes, and nothing would take it away.
+        """
+        self.deferred_timers[key] = (seconds, callback)
+
+    def start_due_timer(self) -> bool:
+        """ Starts the timer of the current paint, if it was waiting for its turn. Returns True if it did. """
+        current = self.current()
+        if current is None:
+            return False
+        deferred = self.deferred_timers.pop(current.name, None)
+        if deferred is None:
+            return False
+        self.start_timer(current.name, deferred[0], deferred[1])
+        return True
+
     def cancel_timer(self, key: str) -> bool:
         """
         Cancels the timer with the given key, if there is one. Returns True if it did.
         A paint that leaves the area (removed by a flag, replaced by another one, dropped...) must take its timer with it:
         otherwise the timer fires later, when its paint is long gone, and acts on whatever is on screen then.
         """
+        self.deferred_timers.pop(key, None)
         timer = self.timers.pop(key, None)
         if timer is None:
             return False
@@ -265,6 +292,7 @@ class PainterArea:
         for timer in list(self.timers.values()):
             timer.cancel()
         self.timers = {}
+        self.deferred_timers = {}
         return keys
 
     # ---- The final clearing requests ----

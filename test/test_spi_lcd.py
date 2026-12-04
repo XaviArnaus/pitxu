@@ -206,6 +206,48 @@ class MessagesInTopTests(unittest.TestCase):
         self.ask_for_everything(display)
         self.assertEqual(display.calls, [])
 
+    def test_an_error_keeps_its_place_while_it_lasts(self):
+        display = make_display(self.AREAS)
+        display.show_error("oops", 3)
+        display.show_arbitrary_text_on_foreground({"text": "sunny"})
+        display.show_arbitrary_text_while_speaking({"text": "sunny"})
+        self.assertEqual(display.calls, ["error"])
+        # Not even logged as a warning: it is not an error that was lost.
+        self.assertEqual(display._xlog.warnings, [])
+
+    def test_the_texts_are_shown_again_when_the_error_is_over(self):
+        display = make_display(self.AREAS)
+        display.show_error("oops", 3)
+        display._error_protected_until = 0.0   # the 3 seconds passed
+        display.show_arbitrary_text_on_foreground({"text": "sunny"})
+        self.assertEqual(display.calls, ["error", "arbitrary_text"])
+
+    def test_another_error_is_not_held_back_by_an_error(self):
+        display = make_display(self.AREAS)
+        display.show_error("oops", 3)
+        display.show_error("again", 3)
+        self.assertEqual(display.calls, ["error", "error"])
+
+    def test_an_error_that_is_not_shown_protects_nothing(self):
+        for config in ({"lcd.messages.allowed": ["text"]}, {"lcd.messages.allowed": []}):
+            display = make_display(self.AREAS, **config)
+            display.show_error("oops", 3)
+            display.calls.clear()
+            display.show_arbitrary_text_on_foreground({"text": "sunny"})
+            self.assertEqual(display.calls, ["arbitrary_text"] if config["lcd.messages.allowed"] else [], config)
+        display = make_display([DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND])
+        display.show_error("oops", 3)
+        self.assertEqual(display._error_protected_until, 0.0)
+
+    def test_the_protection_lasts_as_long_as_the_error(self):
+        display = make_display(self.AREAS)
+        display.show_error("oops", 0.2)
+        display.show_arbitrary_text_on_foreground({"text": "early"})
+        import time as real_time
+        real_time.sleep(0.25)
+        display.show_arbitrary_text_on_foreground({"text": "late"})
+        self.assertEqual(display.calls, ["error", "arbitrary_text"])
+
     def test_a_grid_screen_shows_everything_when_nothing_is_configured(self):
         display = make_display(self.AREAS + [DisplayArea.STATUS], profile="grid")
         display.show_code_block({"code": "x"})

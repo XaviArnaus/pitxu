@@ -956,11 +956,14 @@ class Painter(PyXavi):
             # The timer belongs to the area, and replaces any older one with the same key.
             # The key is the name of the paint, not its cache key: the cache key of a framed paint changes with its frame,
             #   and the timer has to be found again when the paint is removed (see PainterArea.remove()).
-            self.areas[queue_name].start_timer(
+            # It runs while the paint is on screen: if it has to wait behind another one, it starts when its turn comes.
+            self.areas[queue_name].defer_timer(
                 interaction.name, interaction.maintain_paint_for_seconds, remove_interaction_after_time)
 
         # Now add the new interaction to the queue
         self.areas[queue_name].paints.append(interaction)
+        # And if it is the current one, its time starts now.
+        self.areas[queue_name].start_due_timer()
 
         self._log_debug(f"The {queue_name} queue after setting last: {', '.join([item.get_cache_key() for item in self.areas[queue_name].paints])}.")
     

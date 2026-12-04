@@ -1,3 +1,5 @@
+import time
+
 from pitxu.lib.abstract.xprocess_display_combined import XprocessDisplayCombined
 from pitxu.lib.canvas_v2.layout_info import DisplayArea
 from pitxu.lib.dsi_lcd.dsi_lcd import DsiLcd
@@ -15,7 +17,8 @@ def _ignore_when_the_area_is_not_shown(name: str, area: str, parent, group: str 
     """
     def method(self, *args, **kwargs):
         # A parent of None: the DSI display does not have it (the base class only raises). Allowed or not, there is nothing to call.
-        if parent is not None and self._is_area_enabled(area) and (group is None or self._is_group_allowed(group)):
+        if parent is not None and self._is_area_enabled(area) and (group is None or self._is_group_allowed(group)) \
+                and not self._is_protected_by_an_error(group):
             return parent(self, *args, **kwargs)
         self._log_not_shown(name, args, kwargs)
         return None
@@ -61,6 +64,10 @@ class SpiLcd(DsiLcd):
     STATUS_METHODS: tuple[str, ...] = ("show_status_line", "clear_status")
     # What is logged as a warning when it is not shown: something went wrong and it is the only trace of it.
     WORTH_A_WARNING: tuple[str, ...] = ("show_error",)
+    # An error that is showing is not covered by these: an answer that comes meanwhile would take the place of the error.
+    PROTECTED_BY_AN_ERROR: tuple[str, ...] = ("text", "icon")
+    # Until when (time.monotonic()) the error that is showing is protected.
+    _error_protected_until: float = 0.0
 
     def get_process_name(self) -> str:
         return "SpiLcd"
@@ -115,6 +122,10 @@ class SpiLcd(DsiLcd):
                              f"The available ones are: {', '.join(self.FOREGROUND_GROUPS)}.")
         return set(configured)
 
+    def _is_protected_by_an_error(self, group: str | None) -> bool:
+        """ An error is showing (see show_error) and this group would cover it. """
+        return group in self.PROTECTED_BY_AN_ERROR and time.monotonic() < self._error_protected_until
+
     def _is_group_allowed(self, group: str) -> bool:
         allowed = self._allowed_groups()
         # Clearing the area goes with whatever is shown in it.
@@ -146,3 +157,17 @@ for _name in SpiLcd.STATUS_METHODS:
     _parent = _implemented_by_the_dsi_display(_name)
     setattr(SpiLcd, _name, _ignore_when_the_area_is_not_shown(_name, DisplayArea.STATUS, _parent))
 del _name, _names, _group, _parent
+
+
+def _show_error_and_protect_it(self, text: str, for_seconds: float = 3.0):
+    """ An error that is shown keeps its place for as long as it lasts: the answers that come meanwhile are not shown over it. """
+    shown = self._is_area_enabled(DisplayArea.MESSAGES) and self._is_group_allowed("error")
+    result = _show_error_when_the_area_is_shown(self, text, for_seconds)
+    if shown:
+        self._error_protected_until = time.monotonic() + float(for_seconds or 0)
+    return result
+
+
+_show_error_when_the_area_is_shown = SpiLcd.show_error
+_show_error_and_protect_it.__name__ = "show_error"
+SpiLcd.show_error = _show_error_and_protect_it

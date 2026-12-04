@@ -120,12 +120,14 @@ lcd:
     # [Number] Brightness in percent (0-100) to restore when awake (also applied at startup). Defaults to 100
     active_percent: 50
   # Configuration regarding the fonts
+  # The tools ask for their text size by these names (the clock asks for `ultra`, the volume and the weather header for `huge`...),
+  #   so these are the sizes of the messages. They are sized for a 240x280 screen: the body text shrinks to fit, the headers do not.
   fonts:
-    ultra: 85
-    huge: 45
-    big: 28
-    medium: 24
-    small: 20
+    ultra: 56
+    huge: 34
+    big: 22
+    medium: 18
+    small: 14
     small_emoji: 16
     tiny: 16
   # Defines the delays in seconds for the different interactions.
