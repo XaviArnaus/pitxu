@@ -1,3 +1,44 @@
+## Outcome (2026-12-04): the cause was the router's 2.4 GHz setup, not the Zero
+
+The Zero wouldn't join the home Wi-Fi after a boot, or got stuck after dropping, yet it joined a phone hotspot without trouble. Power saving, power supply and firmware were all fine, so the sections below were not the cause.
+
+**Cause:** the FRITZ!Box 7590 AX had its 2.4 GHz band set to Wi-Fi 6 (802.11ax). That blocked the Wi-Fi 4 (802.11n) devices on 2.4 GHz. The Zero 2 W and the printer both failed, and nothing was registered on the router's 2.4 GHz. The FRITZ!Repeater 2400 (`74:42:7F:60:F9:DB`) was the only thing still serving 2.4 GHz, so the Zero only worked through it. The setting had been automatic until the channel was moved from 1 to 6 by hand. The router also self-updated that day (04:12). I couldn't confirm whether that update or the manual change set the standard to Wi-Fi 6.
+
+**Fix:** set the 2.4 GHz Wi-Fi standard to Wi-Fi 4 (802.11n) in *Wi-Fi > Radio Channel* and restart the FRITZ!Box. The Zero then joined the router (`50:E6:36:A5:2E:1C`, channel 6) on its first attempt with the repeater unplugged. Wi-Fi 4 costs nothing on 2.4 GHz, since none of these devices can use Wi-Fi 6 there.
+
+**How it was found, and what to look for next time**
+- The router's BSSID never appeared in `nmcli dev wifi list`. The raw scan shows every BSS, one per line:
+  ```bash
+  sudo iw dev wlan0 scan | awk '/^BSS/{b=$2} /freq:/{f=$2} /signal:/{s=$2} /SSID:/{print b, f, s, $0}'
+  ```
+- `CTRL-EVENT-ASSOC-REJECT ... status_code=16` with `bssid=00:00:00:00:00:00` in the wpa_supplicant journal means the AP never answered. That is a timeout, not a wrong password or a security mismatch. Look at it with:
+  ```bash
+  journalctl -b -u wpa_supplicant --no-pager | grep -E "CTRL-EVENT|Trying to associate"
+  ```
+- The router's *System > Event Log > Wi-Fi* shows the Zero's MAC registering and deregistering. It's the quickest way to see which access point it was on and when the 2.4 GHz radio dropped everyone.
+- Don't assume which BSSID is the router and which is the repeater. Confirm it in *Home Network > Mesh*. I got this wrong at first.
+- Check whether other 2.4 GHz-only devices, such as a printer, work. If they don't, the problem is the router and not the Zero.
+
+**Quirk seen through the repeater:** while the Zero was attached to the repeater (`74:42:7F:60:F9:DB`), the group key rotated every 20 minutes (at :16, :36 and :56 in the logs). The Zero's brcmfmac firmware fails to install the new key (`Failed to set GTK to the driver (alg=3 keylen=16 keyidx=1)` and `wsec_key error (-52)` in the journal), so wpa_supplicant disconnects and reconnects. It's harmless if the reconnect to the same BSSID takes about a second. The same GTK failure also happens directly on the router (`50:E6:36:A5:2E:1C`), for example at 12:29:43 with key index 2, and the reconnect took about 2 seconds, so it isn't specific to the repeater. A separate outage of about 28 seconds also occurred on the router (12:35:58 disconnect with `reason=0`, four `status_code=16` timeouts, reconnect at 12:36:26). It recovered by itself, and its cause is still open. Check it with:
+
+```bash
+journalctl -b --no-pager | grep -E "Failed to set GTK|CTRL-EVENT-(DISCONNECTED|CONNECTED|ASSOC-REJECT)" | tail -20
+```
+
+When the repeater is plugged back in, re-check whether the Zero ends up on it and whether the 20-minute reconnects return and get stuck. Only then add the watchdog in section 7.
+
+**Second finding: the router's 2.4 GHz channel hops.** At 12:36 the router logged `A very strong source of interference was detected on channel 4 (2.427 GHz); channel switched automatically`. Every 2.4 GHz device (the Zero, a printer and a PC) dropped and rejoined within about 30 seconds. The Zero's `tx_failed` counter and bitrate had been degrading for a minute before that. The router had been running 40 MHz with primary channel 4, which `nmcli` shows as channel 6 (the centre of the 40 MHz block), and it switched to channel 1 at 20 MHz. A manual channel setting didn't prevent this, so the plan is to leave the 2.4 GHz channel on automatic, keep the Wi-Fi 4 standard, and not pin a channel on the Zero. Expect an occasional outage of about 30 seconds when the router hops. Check the router's current channel from the Zero with:
+
+```bash
+iw dev wlan0 info | grep -E "channel|width"
+```
+
+A repeater can't follow a root channel that keeps changing, which is probably why the repeater lost sync.
+
+---
+
+Everything below is the generic checklist I wrote before the cause was found. Keep it for other Zero Wi-Fi problems.
+
 I can't run any of this on the Zero, so these are the checks and fixes I'd do, in order. The first two sections give the best chance of finding the cause. Run the checks in section 4 right after the next loss, before you reset it.
 
 ## 1. Make the evidence survive a hard reset
@@ -74,8 +115,10 @@ The next commands stop the Zero from drifting to the hotspot and from missing th
 # The home network wins over the hotspot, and it retries forever
 nmcli con mod "CATALUNYA_LLIURE" connection.autoconnect-priority 100 connection.autoconnect-retries 0
 nmcli con mod "<hotspot>" connection.autoconnect-priority 0
-# Pin the band and channel, and use the real MAC (MAC randomisation can upset routers)
-nmcli con mod "CATALUNYA_LLIURE" 802-11-wireless.band bg 802-11-wireless.channel 6 \
+# Use the real MAC (MAC randomisation can upset routers).
+# Don't pin the band or channel while the router uses automatic channel selection: after a
+# channel switch the Zero would keep looking on the old channel.
+nmcli con mod "CATALUNYA_LLIURE" \
     802-11-wireless.cloned-mac-address permanent 802-11-wireless.mac-address-randomization never
 sudo nmcli con up "CATALUNYA_LLIURE"
 sudo raspi-config nonint do_wifi_country DE      # or your real country code
@@ -139,4 +182,11 @@ Please send me `~/health.log` and the previous-boot journal after the next loss.
 
 ## 7. If it stays unreachable even with all of the above
 
-Run a small watchdog that bounces Wi-Fi when the gateway doesn't answer. It's a workaround, so use it after the cause is found. I can write it as a systemd timer if you want.
+A watchdog brings the Wi-Fi back when the gateway doesn't answer. It's `bin/wifi-reconnect.sh`, run as a service like the blackbox. It never reboots the device.
+
+```bash
+bin/pitxu link_wifi_reconnect     # links the service, then enables and starts it
+bin/pitxu wifi_reconnect          # what it did (previous boot by default, or: current, follow)
+```
+
+It pings the gateway every 15 s. After 60 s of failure it rescans and asks NetworkManager to connect, after 3 minutes it restarts `wpa_supplicant` and NetworkManager, and after 6 minutes it reloads the `brcmfmac` driver. If it still fails, a new round starts after another 6 minutes. A router channel switch (about 30 s) does nothing. The times are settings at the top of the script, and `WIFI_RECONNECT_DRY_RUN=1` shows what it would do without doing it.
