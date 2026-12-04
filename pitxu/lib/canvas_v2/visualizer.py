@@ -200,6 +200,10 @@ class Visualizer(PyXavi):
             PainterQueue.BUTTONS_LEFT,
             PainterQueue.BUTTONS_RIGHT
         ])
+        # The queues whose area shows nothing (it is not shown in this layout, or it goes over another area, like the messages
+        #   over the animations): with nothing to paint, they put nothing on the screen instead of merging an empty frame every time.
+        params.set("painter_queues_without_empty_frame", self._queues_without_empty_frame(
+            params.get("layout_position_to_queue_name"), self.enabled_areas, layout_info_class.messages_in_top()))
         self.painter = Painter(config, params)
 
         self.interaction_delays = params.get("interaction_delays", {})
@@ -243,6 +247,25 @@ class Visualizer(PyXavi):
 
         self._xlog.debug("Initialized Visualizer.")
     
+    @staticmethod
+    def _queues_without_empty_frame(layout_position_to_queue_name: dict, enabled_areas: list, messages_in_top: bool) -> list:
+        """
+        The queues that put nothing on the screen when they have nothing to paint (see Painter):
+          - OVERALL, always.
+          - The ones whose area is not shown in this layout: they are a 1px stub.
+          - The messages (FOREGROUND) when they go over the animations: an empty frame there would cover them.
+        Every area of the grid layouts is shown, so there it is only OVERALL.
+        """
+        queues = [PainterQueue.OVERALL]
+        for display_area, queue_name in layout_position_to_queue_name.items():
+            if queue_name in queues:
+                continue
+            not_shown = display_area not in enabled_areas
+            over_the_animations = messages_in_top and display_area == DisplayArea.MESSAGES
+            if not_shown or over_the_animations:
+                queues.append(queue_name)
+        return queues
+
     def load_animations(self):
         # It takes time, and because the Visualizer is loaded with the display, 
         #   which is loaded during the initialization of the Interactions, 

@@ -124,15 +124,21 @@ class Painter(PyXavi):
         exception_loop_interactions = params.get("painter_exception_loop_interactions", {})
         # Maybe we have some queues that when they have paints (and the others not), make the loop to slow down, to avoid burning the CPU.
         queues_that_slow_down_the_loop = params.get("painter_queues_with_paints_that_slow_down_the_loop", [])
+        # The queues that put nothing on the screen when they have nothing to paint, instead of their empty frame: the areas that are
+        #   not shown, and the ones that go over another area. OVERALL always was one of them, and it still is.
+        queues_without_empty_frame = params.get("painter_queues_without_empty_frame", [])
 
         # A name that is not a queue is a typo: better to know it now than when it is used.
         for param_name, names in (
             ("painter_exception_loop_interactions", exception_loop_interactions.keys()),
             ("painter_queues_with_paints_that_slow_down_the_loop", queues_that_slow_down_the_loop),
+            ("painter_queues_without_empty_frame", queues_without_empty_frame),
         ):
             unknown_names = [name for name in names if name not in queue_names]
             if unknown_names:
                 raise ValueError(f"'{param_name}' has queues that are not in 'painter_queues': {unknown_names}.")
+
+        self._queues_without_empty_frame: set = {PainterQueue.OVERALL, *queues_without_empty_frame}
 
         # One area per queue, in painting order. Created per instance, so it is never shared.
         self.areas = {}
@@ -302,16 +308,7 @@ class Painter(PyXavi):
                         # Do we have anything to paint in this queue?
                         if current_interaction is None:
 
-                            # Only in the case that we have nothing to paint, we need to at least show an empty soft frame,
-                            #  to avoid having lost empty spaces in the layout. It is made once, and kept.
-                            # Also, ignore OVERALL!
-                            if queue_name == PainterQueue.OVERALL:
-                                self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}].")
-                                contributions[queue_name] = (None, ("nothing",))
-                            else:
-                                self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}]. Using the empty frame to keep the layout.")
-                                with self.timings.measure(f"empty_frame:{queue_name}"):
-                                    contributions[queue_name] = (self._empty_image_for_queue(queue_name), ("empty",))
+                            contributions[queue_name] = self._contribution_when_nothing_to_paint(queue_name)
 
                         else:
                             self._log_debug(f"🎨 Painting interaction [{current_interaction.name}] from queue [{queue_name}].")
@@ -793,6 +790,20 @@ class Painter(PyXavi):
         matches = self.areas[queue_name].matches_cache(paint)
         self._log_debug(f"↔️  Cache Control: [{paint.get_cache_key() if paint is not None else None}] in queue [{queue_name}] matches the cache: {matches}.")
         return matches
+
+    def _contribution_when_nothing_to_paint(self, queue_name: PainterQueue) -> tuple[Image.Image | None, tuple]:
+        """
+        What a queue with nothing to paint puts on the screen: (its image, its token).
+        Normally its empty soft frame, to avoid having lost empty spaces in the layout. It is made once, and kept.
+        Not in the queues without empty frame (OVERALL, the areas that are not shown, the ones over another area): nothing,
+        so there is neither a frame to merge on every iteration nor an area to cover what is below.
+        """
+        if queue_name in self._queues_without_empty_frame:
+            self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}].")
+            return (None, ("nothing",))
+        self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}]. Using the empty frame to keep the layout.")
+        with self.timings.measure(f"empty_frame:{queue_name}"):
+            return (self._empty_image_for_queue(queue_name), ("empty",))
 
     def _empty_image_for_queue(self, queue_name: PainterQueue) -> Image.Image:
         """
