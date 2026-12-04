@@ -976,10 +976,23 @@ class Visualizer(PyXavi):
 
                         final_area_clearing=True,
                         remove_interaction_after_painting=False
-                    )
+                    ),
+                    **self._animation_paints_while_networking()
                 }
             )
         )
+
+    def _animation_paints_while_networking(self) -> dict:
+        """
+        The animation that goes with the network effect, if the display has one: `<display>.effects.networking_animation` is the
+        name of an animation. It lives while the same flag is up, in the animations area (a small screen shows the thinking
+        emoji while the network works). Nothing if it is not configured, as in the displays that have the room for the scanner only.
+        """
+        animation_name = self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.effects.networking_animation", None)
+        if not animation_name:
+            return {}
+        paint = self._animation_while_flag(animation_name, "AnimationWhileNetworkingAnimationPaint", SHARED_NETWORK_BUSY, "while networking")
+        return {} if paint is None else {PainterQueue.ANIMATIONS: paint}
 
     LISTENING_PAINT_NAME: str = "ListeningAnimationPaint"
 

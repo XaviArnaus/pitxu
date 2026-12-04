@@ -181,6 +181,9 @@ lcd:
   # What this display shows for each state (see dsi_lcd.effects).
   effects:
     thinking: thinking
+    # [String|null] Animation shown in the animations area while the network is busy (the scanner is in the background area).
+    #   It makes the thinking emoji last from the release of the button until the answer is spoken. Empty: only the scanner.
+    networking_animation: thinking
 
 dsi_lcd:
   # [Bool] Generates a PNG instead of outcoming through the ST7789P3 Display
