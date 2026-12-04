@@ -72,5 +72,43 @@ class FlagGoneTests(unittest.TestCase):
         self.assertEqual(area.paints, [bar])
 
 
+class AreaFreeTests(unittest.TestCase):
+    """ A paint whose flag is down is on its way out: it does not keep the area from being free. """
+
+    def make(self, areas, flags, queued=()):
+        painter = methods_of(FILE, ["is_area_free", "_flag_is_gone"], {"IntermediatePainterQueueAction": types.SimpleNamespace(SET="set", REMOVE="remove"), "BasePaint": object, "PainterQueue": str})()
+        painter.areas = areas
+        painter.painter_shared_memory = types.SimpleNamespace(shared_memory=types.SimpleNamespace(read_shared_memory_flag=lambda flag: flags[flag]))
+        painter.intermediate_interactions_queue = list(queued)
+        return painter
+
+    def test_an_empty_area_is_free(self):
+        self.assertTrue(self.make({"animations": Area()}, {}).is_area_free("animations"))
+
+    def test_a_paint_without_flag_keeps_it_busy(self):
+        self.assertFalse(self.make({"animations": Area(Paint("bar"))}, {}).is_area_free("animations"))
+
+    def test_a_paint_whose_flag_is_up_keeps_it_busy(self):
+        self.assertFalse(self.make({"animations": Area(Paint("speaking", flag=1))}, {1: True}).is_area_free("animations"))
+
+    def test_a_paint_whose_flag_is_down_does_not(self):
+        self.assertTrue(self.make({"animations": Area(Paint("speaking", flag=1))}, {1: False}).is_area_free("animations"))
+
+    def test_one_paint_that_stays_is_enough_to_be_busy(self):
+        area = Area(Paint("speaking", flag=1), Paint("bar"))
+        self.assertFalse(self.make({"animations": area}, {1: False}).is_area_free("animations"))
+
+    def test_a_paint_that_waits_to_be_processed_still_counts(self):
+        painter = self.make({"animations": Area(Paint("speaking", flag=1))}, {1: False}, queued=[("set", "animations", object())])
+        self.assertFalse(painter.is_area_free("animations"))
+        # Another queue's request is not about this area.
+        painter = self.make({"animations": Area(), "background": Area()}, {}, queued=[("set", "background", object())])
+        self.assertTrue(painter.is_area_free("animations"))
+
+    def test_a_flag_that_can_not_be_read_does_not_free_the_area(self):
+        painter = self.make({"animations": Area(Paint("speaking", flag=1))}, {})
+        self.assertFalse(painter.is_area_free("animations"))
+
+
 if __name__ == "__main__":
     unittest.main()

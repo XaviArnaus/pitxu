@@ -967,11 +967,23 @@ class Painter(PyXavi):
     def get_current_interaction(self, queue_name: PainterQueue) -> BasePaint | None:
         return self.areas[queue_name].current()
 
+    def _flag_is_gone(self, paint: BasePaint) -> bool:
+        """ The paint lives while a flag has a value, and the flag is not at it any more: the loop is about to take the paint away. """
+        flag = paint.while_shared_memory_flag
+        if flag is None or paint.while_shared_memory_flag_value is None:
+            return False
+        try:
+            return self.painter_shared_memory.shared_memory.read_shared_memory_flag(flag) != paint.while_shared_memory_flag_value
+        except Exception:
+            return False
+
     def is_area_free(self, queue_name: PainterQueue) -> bool:
         """
         Nothing is shown in the area, nor waits to be (a paint that was asked for but the loop did not process yet counts).
+        A paint whose flag is already down does not count: it is just not removed yet (the speaking animation, right when the
+        speech ends). Whoever asks for a paint then is not left waiting for the next time it asks.
         """
-        if self.areas[queue_name].has_paints():
+        if any(not self._flag_is_gone(paint) for paint in list(self.areas[queue_name].paints)):
             return False
         return not any(action == IntermediatePainterQueueAction.SET and queue == queue_name
                        for action, queue, _ in list(self.intermediate_interactions_queue))
