@@ -109,6 +109,10 @@ lcd:
   rotate: 180
   # [Integer] Backlight in percent (0-100) while the driver starts. With idle_dimming enabled, `active_percent` takes over right after.
   brightness: 50
+  # [Number] Frequency of the backlight PWM in Hz, used for any level between 0 and 100 (0 and 100 hold the pin steady, no PWM).
+  #   The PWM is made by software and wakes up the CPU twice per cycle: 1000 Hz costs about 3% of a core, 400 Hz about 1.2%.
+  #   A lower value may flicker at low brightness, so check it by eye. Defaults to 1000
+  backlight_pwm_hz: 1000
   # [Integer] Speed of the SPI bus in Hz. Defaults to 100000000. Lower it if the screen shows noise.
   spi_speed_hz: 100000000
   # Dim the backlight while the app is in idle mode, and restore it when it wakes up.

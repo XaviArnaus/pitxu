@@ -32,9 +32,11 @@ class ST7789(PyXavi):
     LED_PIN = 15
 
     DEFAULT_SPI_SPEED_HZ = 100_000_000
+    # The backlight PWM is made by software: it wakes up twice per cycle, so every Hz costs CPU. See `lcd.backlight_pwm_hz`.
+    DEFAULT_BACKLIGHT_PWM_HZ = 1000
 
     backlight_mode: bool = True  # True uses PWM to adjust brightness, False uses simple switch control
-    backlight_pwm = None  # Object for PWM control of backlight brightness
+    backlight_pwm = None  # Object for PWM control of backlight brightness. Only exists while the level is in between 0 and 100.
     spi: spidev.SpiDev = None
 
     def __init__(self, config: Config, params: Dictionary):
@@ -42,6 +44,7 @@ class ST7789(PyXavi):
 
         # What the display draws is turned this many degrees to be shown on the panel.
         self.rotation = validate_rotation(self._xconfig.get("lcd.rotate", 0))
+        self.backlight_pwm_hz = self._validate_pwm_hz(self._xconfig.get("lcd.backlight_pwm_hz", self.DEFAULT_BACKLIGHT_PWM_HZ))
 
         # Initialize GPIO
         GPIO.setmode(GPIO.BOARD)
@@ -63,13 +66,36 @@ class ST7789(PyXavi):
 
     # ---- Backlight ----
 
+    @staticmethod
+    def _validate_pwm_hz(value) -> float:
+        try:
+            hz = float(value)
+        except (TypeError, ValueError):
+            hz = 0.0
+        if hz <= 0:
+            raise ValueError(f"lcd.backlight_pwm_hz must be a number above 0, got {value!r}.")
+        return hz
+
+    def _stop_backlight_pwm(self):
+        """ The PWM wakes up the CPU all the time, so it only lives while the level needs it. """
+        if self.backlight_pwm is not None:
+            self.backlight_pwm.stop()
+            self.backlight_pwm = None
+
     def set_backlight(self, brightness):
         if self.backlight_mode:  # PWM mode
+            if not 0 <= brightness <= 100:
+                return
+            if brightness in (0, 100):
+                # Fully off or fully on does not need a PWM: the pin is held steady (the backlight is on when it is LOW).
+                self._stop_backlight_pwm()
+                GPIO.output(self.LED_PIN, GPIO.HIGH if brightness == 0 else GPIO.LOW)
+                return
+            duty_cycle = 100 - brightness
             if self.backlight_pwm is None:
-                self.backlight_pwm = GPIO.PWM(self.LED_PIN, 1000)
-                self.backlight_pwm.start(100)
-            if 0 <= brightness <= 100:
-                duty_cycle = 100 - brightness
+                self.backlight_pwm = GPIO.PWM(self.LED_PIN, self.backlight_pwm_hz)
+                self.backlight_pwm.start(duty_cycle)
+            else:
                 self.backlight_pwm.ChangeDutyCycle(duty_cycle)
         else:  # Simple switch mode
             if brightness == 0:
@@ -85,13 +111,10 @@ class ST7789(PyXavi):
         if mode == self.backlight_mode:
             return  # Mode has not changed, no need to operate
 
-        if mode:  # Switch to PWM mode
-            self.backlight_pwm = GPIO.PWM(self.LED_PIN, 1000)
-            self.backlight_pwm.start(100)
+        if mode:  # Switch to PWM mode: the PWM is made by the next set_backlight(), when the level needs it
+            pass
         else:  # Switch to simple switch mode
-            if self.backlight_pwm is not None:
-                self.backlight_pwm.stop()
-                self.backlight_pwm = None
+            self._stop_backlight_pwm()
             GPIO.output(self.LED_PIN, GPIO.HIGH)  # Ensure backlight is on
         self.backlight_mode = mode
 
@@ -113,9 +136,7 @@ class ST7789(PyXavi):
         """ Leaves the panel dark and the pins free. """
         try:
             self.fill_screen(0)
-            if self.backlight_pwm is not None:
-                self.backlight_pwm.stop()
-                self.backlight_pwm = None
+            self._stop_backlight_pwm()
             self.spi.close()
         except Exception as e:
             self._xlog.warning(f"Could not close the LCD cleanly: {e}")
