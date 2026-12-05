@@ -67,6 +67,7 @@ def make(config=None, exit_words=(), **flags):
     holder._voice = flags.get("voice", False)
     holder._listener = FakeListener(threshold=0, attack_seconds=0, release_seconds=0) if flags.get("voice") else None
     holder._turn_began_at = __import__("time").monotonic()
+    holder._empty_in_a_row, holder.DEFAULT_MAX_EMPTY_TURNS = 0, 3
     interaction = types.SimpleNamespace(
         **{name: record(name) for name in (
             "unmute_microphone", "mute_microphone", "wait_for_microphone_to_be_unmuted", "wait_for_microphone_to_be_muted",
@@ -598,17 +599,55 @@ class VoiceTests(unittest.TestCase):
         holder.turn_over("finished", False)
         self.assertEqual(seen, [False])         # the mark was reset by turn_over: it starts now, and is not reset again
 
-    def test_nothing_heard_goes_on_listening_and_the_countdown_does_not_start_again(self):
-        holder = make(voice=True)
-        holder._hold_seconds_frozen = 5
-        holder._turn_began_at = __import__("time").monotonic() - 2
+    def spent(self, holder):
+        return (datetime.now() - holder._last_interaction_datetime).total_seconds()
+
+    def empty_turn(self, holder, seconds_it_took=2.0, frozen=5):
+        holder._hold_seconds_frozen = frozen
+        holder._turn_began_at = __import__("time").monotonic() - seconds_it_took
         holder.turn_over("empty", False)
+
+    def test_nothing_heard_goes_on_listening_and_the_countdown_stays_where_it_was(self):
+        holder = make(voice=True)
+        self.empty_turn(holder, seconds_it_took=2, frozen=5)
         self.assertNotIn(("reset mark",), holder.calls)
-        spent = (datetime.now() - holder._last_interaction_datetime).total_seconds()
-        self.assertAlmostEqual(spent, 7, delta=0.5)
+        self.assertAlmostEqual(self.spent(holder), 5, delta=0.5)         # the 2 s of the round trip are not taken from the user
         self.assertEqual(holder._listener.calls, ["mute", "listen"])
         self.assertNotIn("show_error", names(holder))
         self.assertNotIn("say", names(holder))
+
+    def test_after_the_empties_that_are_forgiven_the_time_of_the_turn_counts_again(self):
+        holder = make(voice=True)
+        for number in (1, 2, 3):
+            self.empty_turn(holder, seconds_it_took=2, frozen=5)
+            self.assertAlmostEqual(self.spent(holder), 5, delta=0.5, msg=f"empty #{number}")
+        self.empty_turn(holder, seconds_it_took=2, frozen=5)              # the fourth in a row
+        self.assertAlmostEqual(self.spent(holder), 7, delta=0.5)
+        self.assertEqual(holder._empty_in_a_row, 4)
+
+    def test_the_limit_is_the_one_of_the_config_and_zero_never_counts(self):
+        holder = make({"client.max_empty_turns": 1}, voice=True)
+        self.empty_turn(holder); self.empty_turn(holder)
+        self.assertAlmostEqual(self.spent(holder), 7, delta=0.5)
+        holder = make({"client.max_empty_turns": 0}, voice=True)
+        for _ in range(10):
+            self.empty_turn(holder)
+        self.assertAlmostEqual(self.spent(holder), 5, delta=0.5)
+
+    def test_a_real_turn_a_press_or_the_end_of_the_hold_time_forgive_the_empties(self):
+        holder = make(voice=True)
+        self.empty_turn(holder); self.empty_turn(holder)
+        holder.turn_over("finished", False)
+        self.assertEqual(holder._empty_in_a_row, 0)
+        self.empty_turn(holder)
+        holder._open_listening_window("trigger button pressed")
+        self.assertEqual(holder._empty_in_a_row, 0)
+        self.empty_turn(holder)
+        holder._after_listening_phase_ended("hold time over")
+        self.assertEqual(holder._empty_in_a_row, 0)
+        self.empty_turn(holder)
+        holder._open_listening_window("nothing heard", reset_mark=False)  # the window that follows an empty turn does not
+        self.assertEqual(holder._empty_in_a_row, 1)
 
     def test_a_failed_or_cancelled_turn_does_not_listen_the_button_wakes_it_up_again(self):
         for outcome in ("failed", "cancelled"):

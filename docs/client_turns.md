@@ -218,8 +218,9 @@ is asked again for `client.speech_retry_seconds` more, as a last try, before the
 open), as Main does after an answer and after the greeting. In it the VAD decides when the user starts and stops
 speaking; the button skips the listening (the Client goes idle). The window closes (microphone stream stopped) when the speech
 ends, while Main thinks and while the Client speaks, so it does not hear itself; it opens again after the answer, and after
-an `empty` turn without starting the hold time again (the countdown kept running, so a noisy room does not keep the Client
-awake). After a failure or a cancel the Client does not listen: the button wakes it up again. Threads: the microphone callback only
+an `empty` turn without starting the hold time again: the countdown stays where it was (the closed microphone time is not the
+user's to lose), and only after `client.max_empty_turns` empties in a row (3) does the time of the turn count, so a noisy room
+does not keep the Client awake for ever. After a failure or a cancel the Client does not listen: the button wakes it up again. Threads: the microphone callback only
 queues the block (`ClientListener.feed`, it never blocks, as a late callback makes sounddevice drop audio); one worker thread
 (`ClientVAD`) cuts it, feeds the VAD and calls back; the callbacks only queue or note (`ClientTurn` works in its own thread).
 The speaker flag is asked for every block and `client.echo_guard_seconds` is ignored after it. The VAD settings are those of Main

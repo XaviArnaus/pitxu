@@ -74,6 +74,10 @@ client:
   # [Float] Listening by voice: audio ignored after the Client stops speaking (the echo of the room) and when the listening
   # starts (the microphone is starting). Defaults to 0.4
   echo_guard_seconds: 0.4
+  # [Integer] Listening by voice: when Main finds nothing in what the Client took for speech (noise), the hold time stays where
+  # it was, so a noise does not take time from the user. After this many such turns in a row it counts again, so a noisy room
+  # does not keep the Client awake for ever. 0: it never counts. Defaults to 3
+  max_empty_turns: 3
   # Listening by voice: the VAD settings. If not set here, those of Main are used (`speech-to-text.vad`). The RMS level that the
   # logs show per speech ("peak level") is the one that `threshold` is compared with (0 to 1).
   # vad:

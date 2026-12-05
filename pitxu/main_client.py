@@ -48,6 +48,9 @@ class MainClient(BaseMain):
     _voice: bool = False
     _listener: ClientListener = None
     _turn_began_at: float = 0.0
+    # The turns in a row that Main found empty (see turn_over), and how many are forgiven before they count for the hold time.
+    _empty_in_a_row: int = 0
+    DEFAULT_MAX_EMPTY_TURNS: int = 3
 
     TRIGGER_BUTTON: str = "WAKE_UP"
 
@@ -389,12 +392,20 @@ class MainClient(BaseMain):
         # The screen stays on for the hold time. A press inside it is a normal new turn.
         self._holding = True
         if outcome == "empty":
-            # Nothing was heard: the countdown went on while Main was asked, it does not start again. Otherwise a noisy room
-            #   would keep the Client awake for ever.
-            since = self._hold_seconds_frozen + (time.monotonic() - self._turn_began_at)
+            # Nothing was heard: the countdown stays where it was when the noise started. The microphone was closed while
+            #   Main was asked, so that time was not the user's to use, and it must not be taken from them.
+            #   After `client.max_empty_turns` empties in a row the time of the turn counts again: a noisy room (a TV, the
+            #   street) must not keep the Client awake, and Main busy, for ever. 0 never counts it.
+            self._empty_in_a_row += 1
+            since = self._hold_seconds_frozen
+            limit = int(self._xconfig.get("client.max_empty_turns", self.DEFAULT_MAX_EMPTY_TURNS) or 0)
+            if limit > 0 and self._empty_in_a_row > limit:
+                since += time.monotonic() - self._turn_began_at
+                self._log_debug(f"🙉 {self._empty_in_a_row} empty turns in a row: this one counts for the hold time.")
             self._last_interaction_datetime = datetime.now() - timedelta(seconds=since)
             self._last_interaction_paused_seconds = 0
         else:
+            self._empty_in_a_row = 0
             self.reset_last_interaction_event_mark()
         if self._voice and outcome in ("finished", "empty"):
             # The user may go on speaking without pressing: listening again, as Main does after an answer.
@@ -413,6 +424,8 @@ class MainClient(BaseMain):
         Idempotent. `reset_mark` False keeps the hold time where it is.
         """
         self._log_debug(f"👂 Opening the listening window [{reason}] (reset mark: {reset_mark}).")
+        if reset_mark:
+            self._empty_in_a_row = 0           # a new hold time (a press): the empties of the last one are forgiven
         self._wake_up(reason, reset_mark=reset_mark)
         self._holding = True
         self._interaction.unmute_microphone(input_stream=self._client_stream)
@@ -435,6 +448,7 @@ class MainClient(BaseMain):
 
     def _after_listening_phase_ended(self, reason: str):
         """ Taking the turn away from the user (the hold time is over, the conversation ended...) is closing the listening window too, by voice. """
+        self._empty_in_a_row = 0
         if self._voice:
             self._close_listening_window()
 
