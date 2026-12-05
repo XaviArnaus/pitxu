@@ -123,7 +123,9 @@ class Reactions(PyXavi):
             if function_call_pair.has_response():
                 callback_was_handled = self.react_on_function_call(function_call_pair, text=chat_response.text)
 
-            if not callback_was_handled:
+            if not callback_was_handled and not self._xconfig.get("displays.show_answer_text", True):
+                self._xlog.debug("⚡️ Not showing the text of the answer on the foreground display, as per configuration.")
+            elif not callback_was_handled:
                 self._xlog.debug("⚡️ Reacting to an answer without code block or function call, just showing the text on the foreground display.")
                 # The top right area does not render Markdown: show the text without its syntax.
                 #   (The OVERALL text blocks, shown by the tools, do render it.)

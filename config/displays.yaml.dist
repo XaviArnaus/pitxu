@@ -23,6 +23,10 @@ displays:
   # [Bool] Avoid storing mocked images (avoids generating tons of PNGs while testing).
   # This is applied to all mocked displays, independently of the individual display configuration.
   discard_mocked_images: False
+  # [Bool] Show the text of the answer (brain icon + text) on the foreground display while it is spoken. Set it to False
+  # on a small screen (the Zero), where the answer is only heard. It affects only the plain answer: the texts that the tools
+  # show (code, lists, reminders...) and the emotion animation are not touched. Defaults to True
+  show_answer_text: True
 
 # Configuration fo the eInk Display
 eink:
