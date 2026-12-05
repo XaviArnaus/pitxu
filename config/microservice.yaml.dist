@@ -40,6 +40,12 @@ client:
   # [Integer] Seconds to wait for the connection alone (never more than the wait of that call). A network that does not
   # connect fails after this, not after the whole wait.
   connect_timeout_seconds: 3
+  # [Integer] Seconds that the `/status` check (every minute) may take in total. Without it a connection that gets no answer
+  # waits for the OS to give up (over 2 minutes) and the minute tasks wait with it. Defaults to 5
+  status_timeout_seconds: 5
+  # [Integer] The calls to Main reuse one connection while they come in a burst (the chunks of a turn). A connection that rested
+  # longer than this is not reused (a hotspot or a router forgets the idle ones). 0 opens a new connection every time. Defaults to 20
+  keepalive_idle_seconds: 20
   # [Integer] How many times a chunk of audio that failed in the transport is sent again (Main takes it as a duplicate if it
   # had arrived). 0 disables it.
   audio_retries: 1

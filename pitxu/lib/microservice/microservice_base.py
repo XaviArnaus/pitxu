@@ -1,4 +1,4 @@
-import requests, json
+import requests, json, threading, time
 class MicroserviceBase:
     """
     Base class for microservices in the Pitxu system. This class provides common functionality to Server and Client.
@@ -6,14 +6,39 @@ class MicroserviceBase:
 
     PROTOCOL: str = "http"
 
+    # The calls go through one session, so the connection is reused: a turn sends many small calls, and every new
+    #   connection is another chance to be lost on a poor network. A connection that rests longer than this is not reused:
+    #   a hotspot or a router forgets the idle ones without telling, and the next call on it would wait for nothing.
+    #   A burst of calls (the chunks of a turn) keeps the same connection. 0 turns the reuse off.
+    DEFAULT_KEEPALIVE_IDLE_SECONDS: float = 20
+
+    _http_session: requests.Session | None = None
+    _http_last_used: float = 0.0
+    _http_session_lock = threading.Lock()
+
+    def _session(self) -> requests.Session:
+        idle = float(self._xconfig.get("client.keepalive_idle_seconds", self.DEFAULT_KEEPALIVE_IDLE_SECONDS))
+        now = time.monotonic()
+        with self._http_session_lock:
+            if self._http_session is None or now - self._http_last_used > idle:
+                # The old one is not closed: a call of another thread may be using it. It goes away when they are done.
+                self._http_session = requests.Session()
+            self._http_last_used = now
+            return self._http_session
+
+    def _drop_session(self):
+        """ After a failure the connection is not trusted: the next call opens a new one. """
+        with self._http_session_lock:
+            self._http_session = None
+
     def _do_get_request(self, endpoint: str, headers: dict = None, timeout: float = None):
         url = self._build_url(endpoint=endpoint)
-        response = requests.get(url, headers=headers, timeout=timeout)
+        response = self._session().get(url, headers=headers, timeout=timeout)
         return json.loads(response.content)
 
     def _do_post_request(self, endpoint: str, data: dict, headers: dict = None, timeout: float = None):
         url = self._build_url(endpoint=endpoint)
-        response = requests.post(url, json=data, headers=headers, timeout=timeout)
+        response = self._session().post(url, json=data, headers=headers, timeout=timeout)
         if response is not None:
             try:
                 return json.loads(response.content)
@@ -30,20 +55,25 @@ class MicroserviceBase:
         """
         A request that never raises: whatever happens, the result is a dict with a `status`.
 
-        The errors of the transport are `unreachable` (no connection) and `timeout`, with a `detail` of the exception;
+        The errors of the transport are `unreachable` (no connection) and `timeout`, with a `detail` of the exception and the
+        `elapsed` seconds that it took to fail (a connect timeout and a reset tell different stories);
         `timeout` may be a number, or a (connect, read) pair; an answer that is not a JSON object
         is `bad_response`, with the HTTP status code. What the server says (ok, busy, empty, error...) is returned as is.
         """
         url = self._build_url(endpoint=endpoint)
+        began = time.monotonic()
         try:
+            session = self._session()
             if method == "GET":
-                response = requests.get(url, headers=headers, timeout=timeout)
+                response = session.get(url, headers=headers, timeout=timeout)
             else:
-                response = requests.post(url, json=data, headers=headers, timeout=timeout)
+                response = session.post(url, json=data, headers=headers, timeout=timeout)
         except requests.exceptions.Timeout as e:
-            return {"status": "error", "error": "timeout", "detail": self._describe(e)}
+            self._drop_session()
+            return {"status": "error", "error": "timeout", "detail": self._describe(e), "elapsed": round(time.monotonic() - began, 2)}
         except requests.exceptions.RequestException as e:
-            return {"status": "error", "error": "unreachable", "detail": self._describe(e)}
+            self._drop_session()
+            return {"status": "error", "error": "unreachable", "detail": self._describe(e), "elapsed": round(time.monotonic() - began, 2)}
         try:
             body = json.loads(response.content)
         except (ValueError, TypeError):

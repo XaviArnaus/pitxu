@@ -22,6 +22,8 @@ class Client(PyXavi, MicroserviceBase):
     DEFAULT_ANSWER_WAIT_SECONDS: float = 60
     # Seconds to wait for the connection alone: a network that does not even connect fails fast, instead of after the long wait.
     DEFAULT_CONNECT_TIMEOUT_SECONDS: float = 3
+    # How long `/status` may take in total (it is a quick call: Main only reads its state).
+    DEFAULT_STATUS_TIMEOUT_SECONDS: float = 5
     # A chunk of audio that failed in the transport is sent again this many times (Main takes a repeated chunk as a retry).
     DEFAULT_AUDIO_RETRIES: int = 1
     DEFAULT_AUDIO_RETRY_DELAY_SECONDS: float = 0.2
@@ -123,7 +125,11 @@ class Client(PyXavi, MicroserviceBase):
         return self._turn_request("POST", f"turn/{turn_id}/cancel", {}, timeout=min(self._request_timeout(), 5))
 
     def status(self):
-        return self._do_get_request(endpoint=self.ENDPOINT_STATUS)
+        # It has its own timeouts: without them a connection that gets no answer waits for the OS to give up (more than 2
+        #   minutes), and the scheduler task that asks (every minute) is stuck all that time.
+        read = float(self._xconfig.get("client.status_timeout_seconds", self.DEFAULT_STATUS_TIMEOUT_SECONDS))
+        connect = min(float(self._xconfig.get("client.connect_timeout_seconds", self.DEFAULT_CONNECT_TIMEOUT_SECONDS)), read)
+        return self._do_get_request(endpoint=self.ENDPOINT_STATUS, timeout=(connect, read))
     
     def _prepare_dump_audio_files(self):
         self.audio_files_location = self._xconfig.get("storage.path", self.DEFAULT_STORAGE_PATH) + \
