@@ -498,6 +498,13 @@ class Interaction(PyXavi):
         """
         self.animations.show_animation_while_announcing(animation)
 
+    def show_animation_for_seconds(self, animation: str, seconds: float):
+        """
+        Shows an animation (one of `animations.map` or `animations.composites`) on the animations display for the given
+        time, taking the place of what was there. For a notice that has no flag to live by, like "the connection is back".
+        """
+        self.animations.show_animation_for_seconds(animation, seconds)
+
     def get_animation_requested(self) -> str | None:
         """ The last animation requested to be shown while speaking, None if nothing was requested since the last reset. """
         return self._animation_requested

@@ -36,6 +36,8 @@ class Ui:
     def turn_answered(self, question, answer): self.events.append(("answered", question, answer["text"])); return self.ends
     def turn_interrupt_speech(self): self.skips += 1
     def turn_failed(self, kind, reply): self.events.append(("failed", kind))
+    def turn_connection_lost(self, kind, reply): self.events.append(("connection_lost", kind))
+    def turn_connection_back(self): self.events.append("connection_back")
     def turn_over(self, outcome, ended): self.events.append(("over", outcome, ended))
 
 
@@ -480,10 +482,71 @@ class FailureTests(Case):
         self.assertFalse(any(c[0] == "cancel" for c in self.main.calls if isinstance(c, tuple)))   # nothing was granted
 
     def test_the_errors_of_main_are_told_by_name(self):
-        for error in ("unauthorized", "no_credentials", "unreachable", "timeout"):
+        for error in ("unauthorized", "no_credentials"):
             self.make(main=Main(start={"status": "error", "error": error}))
             self.turn.on_button(); self.wait_idle()
             self.assertEqual(self.kinds(), [error])
+
+    def test_a_link_that_is_down_is_told_at_the_press_and_failed_at_the_release_if_it_does_not_come_back(self):
+        for error in ("unreachable", "timeout"):
+            self.make(main=Main(start={"status": "error", "error": error}), start_retry_seconds=0.01)
+            self.turn.on_button()
+            self.wait_for(lambda: ("connection_lost", error) in self.ui.events)
+            self.assertNotIn(("failed", error), self.ui.events)     # not yet: the user holds the button and it is asked again
+            self.wait_for(lambda: self.main.calls.count("start") >= 3)
+            self.turn.on_button_released(); self.wait_idle()
+            self.assertEqual(self.kinds(), [error])
+            self.assertEqual(self.ui.events.count(("connection_lost", error)), 1)    # told once, not at every attempt
+            self.assertEqual(self.ui.events[-1], ("over", "failed", False))
+
+    def test_a_link_that_comes_back_while_the_button_is_held_goes_on_with_the_turn(self):
+        down = {"status": "error", "error": "timeout"}
+        granted = {"status": "ok", "turn_id": "t_1", "audio": {"sample_rate": 16000, "chunk_bytes": CHUNK}}
+        self.make(main=Main(start=[down, down, granted]), start_retry_seconds=0.01, connected_seconds=0.01)
+        self.turn.on_button()
+        self.wait_for(lambda: self.turn.state == TurnState.STREAMING)
+        self.assertEqual(self.ui.events[:4], ["starting", ("connection_lost", "timeout"), "connection_back", "started"])
+        self.assertEqual(self.main.calls[:3], ["start", "start", "start"])
+        self.turn.feed(b"x" * 8); self.turn.on_button_released(); self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+
+    def test_what_main_says_ends_the_wait_even_if_the_button_is_held(self):
+        busy = {"status": "busy", "reason": "local_speech", "retry_after_seconds": 2}
+        self.make(main=Main(start=[{"status": "error", "error": "unreachable"}, busy]), start_retry_seconds=0.01)
+        self.turn.on_button(); self.wait_idle()
+        self.assertEqual(self.kinds(), ["busy"])
+
+    def test_a_cancel_ends_the_wait_without_telling_a_failure(self):
+        self.make(main=Main(start={"status": "error", "error": "unreachable"}), start_retry_seconds=0.01)
+        self.turn.on_button()
+        self.wait_for(lambda: ("connection_lost", "unreachable") in self.ui.events)
+        with self.turn._lock:
+            self.turn._cancel_requested = True
+        self.turn._wakeup.set()
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "cancelled", False))
+        self.assertEqual(self.kinds(), [])
+
+    def test_a_pin_that_reads_up_without_a_release_event_ends_the_wait(self):
+        held = [True]
+        self.make(main=Main(start={"status": "error", "error": "timeout"}), start_retry_seconds=0.01,
+                  is_held=lambda: held[0], release_grace_seconds=0.02)
+        self.turn.on_button()
+        self.wait_for(lambda: ("connection_lost", "timeout") in self.ui.events)
+        held[0] = False
+        self.wait_idle()
+        self.assertEqual(self.kinds(), ["timeout"])
+
+    def test_a_press_that_was_already_released_when_the_link_failed_fails_at_once(self):
+        # A quick tap: nobody holds the button, so there is nothing to wait for.
+        class TapMain(Main):
+            def start_turn(inner):
+                self.turn.on_button_released()
+                return super().start_turn()
+        self.make(main=TapMain(start={"status": "error", "error": "unreachable"}), start_retry_seconds=0.01)
+        self.turn.on_button(); self.wait_idle()
+        self.assertEqual(self.kinds(), ["unreachable"])
+        self.assertNotIn(("connection_lost", "unreachable"), self.ui.events)
 
     def test_a_format_mismatch_is_refused_and_given_back(self):
         self.make(main=Main(start={"status": "ok", "turn_id": "t_1", "audio": {"sample_rate": 44100, "chunk_bytes": 8}}))

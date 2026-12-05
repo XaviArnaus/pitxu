@@ -254,6 +254,10 @@ class DsiLcd(XprocessDisplayCombined):
         self._xlog.info(f"🎞️ Showing animation [{param.get('animation')}] on DSI LCD while announcing.")
         self.visualizer.animation_while_announcing(param)
 
+    def show_animation_for_seconds(self, param: dict):
+        self._xlog.info(f"🎞️ Showing animation [{param.get('animation')}] on DSI LCD for {param.get('for_seconds')}s.")
+        self.visualizer.animation_for_seconds(param)
+
     def clear_animations(self):
         self._xlog.info("Clearing DSI LCD animations interaction.")
         self.visualizer.clear_animations()

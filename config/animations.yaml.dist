@@ -51,6 +51,18 @@ animations:
       badge: bell
       position: top-right
       badge_scale: 0.4
+    # Pitxu receives an error (connection lost): a calm smile with a green check.
+    scared-cross:
+      base: scared
+      badge: cross
+      position: top-right
+      badge_scale: 0.4
+    # Pitxu verifies something (connection is back): a calm smile with a green check.
+    smile-checked:
+      base: smile-small
+      badge: check
+      position: top-right
+      badge_scale: 0.4
   # [String] The animation shown while the assistant listens: from the start of the countdown (the user can speak) until
   # the countdown ends or the thinking starts. Any animation of the `map` or the `composites`. Empty for none.
   listening: listening
@@ -62,7 +74,10 @@ animations:
   # [String] The animation shown in the animations area while an error is shown (for the same time as the error text, see
   # `<display>.delays.error`). It takes the place of whatever animation was there (listening, waiting, thinking).
   # Any animation of the `map` or the `composites`. Not set (comment it out): the error shows no animation, as it always did.
-  # error: cross
+  # error: scared-cross
+  # [String] The animation shown for `client.connected_seconds` when the Client's connection to Main comes back while the user holds
+  # the button (it was down when the button was pressed). Any animation of the `map` or the `composites`. Not set: none.
+  # connected: smile-checked
   # [String] The animation shown with an announcement that Pitxu starts by itself (a reminder), from before it is said until
   # it leaves the screen. Any animation of the `map` or the `composites`. Empty for none.
   reminder: reminder

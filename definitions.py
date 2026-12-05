@@ -66,6 +66,9 @@ SHARED_CPU_FAN_RPM = 9
 # Only two case fans are supported.
 SHARED_CASE_FAN_1_SPEED = 10
 SHARED_CASE_FAN_2_SPEED = 11
+# The one exception to the rule above: the calls to Main that failed in a row (0 = the connection is healthy).
+#   Published ONLY by the ConnectionHealth, from the process that talks to Main (Client or Main). A future LED reads it.
+SHARED_CONNECTION_FAILURES = 12
 
 # Painter
 LOOP_START: str = "start"

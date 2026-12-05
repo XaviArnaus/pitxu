@@ -13,7 +13,7 @@ from definitions import SHARED_MEMORY_FLAGS, SHARED_EINK_BUSY, SHARED_MATRIX_BUS
     SHARED_MIC_VOLUME, SHARED_SPEAKER_VOLUME, SHARED_BATTERY_LEVEL, \
     SHARED_SPEAKER_MUTED, SHARED_POWER_CABLE_CONNECTED, \
     SHARED_CPU_TEMPERATURE, SHARED_CPU_FAN_RPM, SHARED_CASE_FAN_1_SPEED, SHARED_CASE_FAN_2_SPEED, \
-    SHARED_SPEECH_INTERRUPT_REQUESTED, SHARED_ANNOUNCEMENT_BUSY
+    SHARED_SPEECH_INTERRUPT_REQUESTED, SHARED_ANNOUNCEMENT_BUSY, SHARED_CONNECTION_FAILURES
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.core.doorbell import Doorbell, DoorbellRinger
 from pitxu.lib.core.doorbell_waiter import DoorbellWaiter
@@ -74,7 +74,8 @@ class SharedMemoryManager(PyXavi):
         "cpu_temperature": SHARED_CPU_TEMPERATURE,
         "cpu_fan_rpm": SHARED_CPU_FAN_RPM,
         "case_fan_1_speed": SHARED_CASE_FAN_1_SPEED,
-        "case_fan_2_speed": SHARED_CASE_FAN_2_SPEED
+        "case_fan_2_speed": SHARED_CASE_FAN_2_SPEED,
+        "connection_failures": SHARED_CONNECTION_FAILURES
     }
     # TODO: consider generating this map automatically together with xprocess_pool, painter_busy_flags, etc.
     _map_index_to_value: dict[int, str] = {
@@ -89,7 +90,8 @@ class SharedMemoryManager(PyXavi):
         SHARED_CPU_TEMPERATURE: "cpu_temperature",
         SHARED_CPU_FAN_RPM: "cpu_fan_rpm",
         SHARED_CASE_FAN_1_SPEED: "case_fan_1_speed",
-        SHARED_CASE_FAN_2_SPEED: "case_fan_2_speed"
+        SHARED_CASE_FAN_2_SPEED: "case_fan_2_speed",
+        SHARED_CONNECTION_FAILURES: "connection_failures"
     }
 
     # The values that change all the time and that nobody monitors for changes, they are just read when needed
@@ -225,6 +227,7 @@ class SharedMemoryManager(PyXavi):
                 -1.0,   # CPU fan speed (RPM), -1 = unknown
                 -1.0,   # case fan 1 speed (0.0 - 1.0), -1 = no such fan
                 -1.0,   # case fan 2 speed (0.0 - 1.0), -1 = no such fan
+                0.0,    # calls to Main that failed in a row (0 = healthy), see ConnectionHealth
             ], name=SHARED_MEMORY_VALUES)
         except Exception as e:
             self._xlog.error("Failed to initialize shared memory: " + str(e))

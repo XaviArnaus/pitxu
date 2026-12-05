@@ -213,6 +213,19 @@ class MainClient(BaseMain):
         self._holding = False
         self._wake_up("trigger button pressed", reset_mark=not keep_the_bar)
 
+    def turn_connection_lost(self, kind: str, reply: dict):
+        # The button is held and Main cannot be reached: the user knows it now, not after letting go. The turn goes on asking.
+        self._interaction.clear_foreground_display()
+        self._interaction.show_error(text=self._turn_message(kind, reply))
+
+    def turn_connection_back(self):
+        # It works again while the button is still held: the user sees it for a moment, then the microphone opens.
+        self._interaction.clear_foreground_display()
+        animation = self._xconfig.get("animations.connected", None)
+        if animation:
+            self._interaction.show_animation_for_seconds(
+                animation, float(self._xconfig.get("client.connected_seconds", ClientTurn.DEFAULT_CONNECTED_SECONDS)))
+
     def turn_started(self):
         self._interaction.unmute_microphone(input_stream=self._client_stream)
         # Because the input stream starts with it, it may take a bit extra. That's why we wait.
@@ -462,7 +475,9 @@ class MainClient(BaseMain):
             # The release event can get lost: the pin is read while the audio goes.
             is_held=lambda: self._buttons.is_pressed(self.TRIGGER_BUTTON),
             max_seconds=float(self._xconfig.get("client.max_turn_seconds", ClientTurn.DEFAULT_MAX_SECONDS)),
-            release_grace_seconds=float(self._xconfig.get("client.release_grace_seconds", ClientTurn.DEFAULT_RELEASE_GRACE_SECONDS)))
+            release_grace_seconds=float(self._xconfig.get("client.release_grace_seconds", ClientTurn.DEFAULT_RELEASE_GRACE_SECONDS)),
+            start_retry_seconds=float(self._xconfig.get("client.start_retry_seconds", ClientTurn.DEFAULT_START_RETRY_SECONDS)),
+            connected_seconds=float(self._xconfig.get("client.connected_seconds", ClientTurn.DEFAULT_CONNECTED_SECONDS)))
 
     async def _initialize_chatbot(self):
         """

@@ -146,9 +146,15 @@ class CoreInitTests(unittest.TestCase):
         calls = []
         self.stand_ins(calls)
         holder = self.holder()
+        holder._state = "state"
         holder._after_core_initialized = lambda: calls.append(("hook",))
+        from pitxu.lib.microservice.microservice_base import MicroserviceBase
+        self.addCleanup(MicroserviceBase.set_connection_health, None)
         holder._initialize_core()
         self.assertEqual([c[0] for c in calls], ["memory", "flags", "values", "pool", "interaction", "monitor", "hook", "mute"])
+        # The failed calls to Main are counted by the whole process, with this application's state.
+        self.assertIs(MicroserviceBase._connection_health, holder._connection_health)
+        self.assertEqual(holder._connection_health._state, "state")
         pool_params = [c[1] for c in calls if c[0] == "pool"][0]
         self.assertEqual(pool_params.get("language"), "en")
         self.assertIs(holder._interaction.__class__.__name__, "Made")

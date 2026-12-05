@@ -147,6 +147,8 @@ class AnimationsCommand(PaintingCommand):
     WAITING: str = "WAITING"
     # The animation that goes with an error, for as long as the error is shown.
     ERROR: str = "ERROR"
+    # An animation that is a notice for some seconds, like "the connection is back".
+    NOTICE: str = "NOTICE"
 
     def __init__(self, command: str):
         available_commands = [
@@ -156,6 +158,7 @@ class AnimationsCommand(PaintingCommand):
             self.LISTENING,
             self.WAITING,
             self.ERROR,
+            self.NOTICE,
             self.CLEAR,
         ]
         super(AnimationsCommand, self).__init__(command, available_commands)

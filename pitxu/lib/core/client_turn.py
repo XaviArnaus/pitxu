@@ -16,6 +16,9 @@ cancel of a turn that waits for Main, so Main is free at once and the blocked ca
 
 The `ui` has these methods:
     turn_starting()                      the button was pressed: the turn is being asked
+    turn_connection_lost(kind, reply)    the turn could not be asked (the link is down) and the button is held: tell it now,
+                                         the turn is asked again every second (no end of the turn: turn_failed comes at the release)
+    turn_connection_back()               the link is back while the button is held: show it for a moment, the turn goes on
     turn_started()                       granted: start listening (unmute the microphone, "speak now")
     turn_partial(text)                   what Main understands so far
     turn_audio_ended()                   the button was released: show at once that it was noticed (called from the
@@ -72,11 +75,18 @@ class ClientTurn:
     # How long the pin must read "not held" before we believe the release event got lost: the event itself comes some
     #   tens of milliseconds after the pin changes (debounce), and it is the normal way to end the audio.
     DEFAULT_RELEASE_GRACE_SECONDS = 1.0
+    # The errors of the link (see Client.TRANSPORT_ERRORS): only these are worth asking the turn again while the button is held.
+    TRANSPORT_ERRORS = ("timeout", "unreachable")
+    # While the button is held and the link is down: every how many seconds the turn is asked again, and how long the user
+    #   sees that the link is back before the microphone opens.
+    DEFAULT_START_RETRY_SECONDS = 1.0
+    DEFAULT_CONNECTED_SECONDS = 1.0
 
     def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
                  tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None,
                  is_held: callable = None, max_seconds: float = DEFAULT_MAX_SECONDS,
-                 release_grace_seconds: float = DEFAULT_RELEASE_GRACE_SECONDS):
+                 release_grace_seconds: float = DEFAULT_RELEASE_GRACE_SECONDS,
+                 start_retry_seconds: float = DEFAULT_START_RETRY_SECONDS, connected_seconds: float = DEFAULT_CONNECTED_SECONDS):
         """
         Args:
             client: The microservice `Client` (its turn calls).
@@ -91,7 +101,11 @@ class ClientTurn:
                 event that never arrived does not leave the turn hanging. None: only the release event ends it.
             max_seconds (float): The audio never goes longer than this. 0 or less: no limit.
             release_grace_seconds (float): The pin must read "not held" this long, without a release event, to end the audio.
+            start_retry_seconds (float): With the link down and the button held, every how many seconds the turn is asked again.
+            connected_seconds (float): When it works again, how long the user sees it before the microphone opens.
         """
+        self._start_retry_seconds = max(0.01, float(start_retry_seconds))
+        self._connected_seconds = max(0.0, float(connected_seconds))
         self._is_held = is_held
         self._release_grace_seconds = float(release_grace_seconds or 0)
         self._not_held_since: float | None = None
@@ -265,11 +279,7 @@ class ClientTurn:
         self._ui.turn_starting()
 
         # 1. The turn
-        began = self._clock()
-        reply = self._client.start_turn()
-        self._debug(f"⏱️ start_turn: {reply.get('status')} in {self._clock() - began:.2f}s")
-        if reply.get("status") != "ok" or not reply.get("turn_id"):
-            self._fail(reply)
+        reply = self._start()
         turn_id = reply["turn_id"]
         audio = reply.get("audio") or {}
         with self._lock:
@@ -335,6 +345,54 @@ class ClientTurn:
             self._state = TurnState.SPEAKING
         ended = bool(self._ui.turn_answered(question, reply))
         return ended, "finished"
+
+    @staticmethod
+    def _granted(reply: dict) -> bool:
+        return reply.get("status") == "ok" and bool(reply.get("turn_id"))
+
+    def _start(self) -> dict:
+        """
+        Asks Main for the turn. If the link is down while the user holds the button, the user is told at once (not at the
+        release) and the turn is asked again every second while the button stays down: when the link comes back
+        the user sees it and goes on without pressing again. Anything that Main says is final, as always.
+        """
+        began = self._clock()
+        reply = self._client.start_turn()
+        self._debug(f"⏱️ start_turn: {reply.get('status')} in {self._clock() - began:.2f}s")
+        if self._granted(reply):
+            return reply
+        if reply.get("error") not in self.TRANSPORT_ERRORS or not self._is_held_for_the_turn():
+            self._fail(reply)
+
+        self._warn(f"The turn could not be asked [{reply.get('error')}]: the button is held, so it is asked again until it is released.")
+        self._safely(self._ui.turn_connection_lost, reply.get("error"), reply)
+        while True:
+            self._check_the_button_still_asks(reply)
+            self._wakeup.wait(timeout=self._start_retry_seconds)
+            self._wakeup.clear()
+            self._check_the_button_still_asks(reply)
+            reply = self._client.start_turn()
+            if self._granted(reply):
+                self._debug("The connection is back while the button is held: the turn goes on.")
+                self._safely(self._ui.turn_connection_back)
+                # So the user sees it before the "speak now". A release or a cancel ends the wait.
+                self._wakeup.wait(timeout=self._connected_seconds)
+                self._wakeup.clear()
+                return reply
+            if reply.get("error") not in self.TRANSPORT_ERRORS:
+                self._fail(reply)
+
+    def _is_held_for_the_turn(self) -> bool:
+        with self._lock:
+            return self._holding_button and not self._end_requested and not self._cancel_requested
+
+    def _check_the_button_still_asks(self, last_reply: dict):
+        """ Between the attempts to start: a cancel ends the turn, a release (or a pin that is up) fails it as it always did. """
+        if self._cancel_requested:
+            raise _Stop("cancelled")
+        self._end_if_not_held_or_too_long(self._clock())
+        if not self._is_held_for_the_turn():
+            self._fail(last_reply)
 
     def _stream(self, turn_id: str, chunk_bytes: int) -> int:
         """ Sends the audio as it comes until the user releases the button. Returns how many chunks were sent. """

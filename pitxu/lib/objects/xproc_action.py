@@ -49,6 +49,7 @@ class XprocAction:
     # An announcement (see SHARED_ANNOUNCEMENT_BUSY): its text on the foreground and its animation, each to its display.
     SHOW_ARBITRARY_TEXT_FOREGROUND_ANNOUNCING: str = "SHOW_ARBITRARY_TEXT_FOREGROUND_ANNOUNCING"
     SHOW_ANIMATION_WHILE_ANNOUNCING: str = "SHOW_ANIMATION_WHILE_ANNOUNCING"
+    SHOW_ANIMATION_FOR_SECONDS: str = "SHOW_ANIMATION_FOR_SECONDS"
 
     # Common between eInk and LED
     CLEAR: str = "CLEAR"

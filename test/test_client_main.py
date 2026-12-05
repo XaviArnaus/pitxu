@@ -8,8 +8,10 @@ from datetime import datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
+from pitxu.lib.core.client_turn import ClientTurn
+
 FILE = "pitxu/main_client.py"
-NAMES = ["turn_starting", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
+NAMES = ["turn_starting", "turn_connection_lost", "turn_connection_back", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
          "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening", "_show_network_effect",
          "_turn_message", "_show_hold_bar_now", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
          "_microphone_callback", "_turn_sample_rate"]
@@ -42,14 +44,14 @@ def make(config=None, exit_words=(), **flags):
         def run(*args, **kwargs): calls.append((name, *args))
         return run
 
-    holder = methods_of(FILE, NAMES, {"time": __import__("time"), "datetime": datetime, "timedelta": timedelta, "ChatbotResponse": Response, "ChatbotSessionManager": Blocked})()
+    holder = methods_of(FILE, NAMES, {"time": __import__("time"), "datetime": datetime, "timedelta": timedelta, "ChatbotResponse": Response, "ChatbotSessionManager": Blocked, "ClientTurn": ClientTurn})()
     interaction = types.SimpleNamespace(
         **{name: record(name) for name in (
             "unmute_microphone", "mute_microphone", "wait_for_microphone_to_be_unmuted", "wait_for_microphone_to_be_muted",
             "show_arbitrary_icon_on_foreground", "wait_for_foreground_display_queue_to_empty", "clear_foreground_display",
             "wait_for_busy_foreground_display_to_idle", "show_networking", "set_communication_busy", "unset_communication_busy",
             "show_thinking", "show_arbitrary_text_on_foreground_while_thinking", "wait_for_background_display_queue_to_empty",
-            "set_chatbot_busy", "unset_chatbot_busy", "say", "show_error", "request_speech_interrupt",
+            "set_chatbot_busy", "unset_chatbot_busy", "say", "show_error", "request_speech_interrupt", "show_animation_for_seconds",
             "show_arbitrary_text_on_foreground_while_networking", "set_idle_mode_on", "show_interaction_holding_percentage")},
         # Apart from `calls`: what the listening animation does is tested on its own (ListeningAnimationTests).
         show_listening=lambda: listening.append("show"), end_listening=lambda: listening.append("end"),
@@ -156,6 +158,24 @@ class StepsTests(unittest.TestCase):
                                          "wait_for_foreground_display_queue_to_empty"])
         icon = [call for call in holder.calls if call[0] == "show_arbitrary_icon_on_foreground"][0]
         self.assertEqual(icon[1:], ())   # called with keywords only
+
+    def test_a_connection_that_is_lost_is_told_at_once_without_ending_anything(self):
+        holder = make({"language.connectivity_error.en": "no connection"})
+        holder.turn_connection_lost("timeout", {})
+        self.assertEqual(names(holder), ["clear_foreground_display", "show_error"])
+        # It is not a failure: the flags and the microphone are not touched (nothing was started yet).
+        self.assertNotIn("unset_chatbot_busy", names(holder))
+        self.assertNotIn("mute_microphone", names(holder))
+
+    def test_a_connection_that_is_back_shows_its_animation_for_the_configured_time(self):
+        holder = make({"animations.connected": "check", "client.connected_seconds": 2})
+        holder.turn_connection_back()
+        self.assertEqual(holder.calls, [("clear_foreground_display",), ("show_animation_for_seconds", "check", 2.0)])
+
+    def test_without_an_animation_for_it_only_the_screen_is_cleared(self):
+        holder = make()
+        holder.turn_connection_back()
+        self.assertEqual(holder.calls, [("clear_foreground_display",)])
 
     def test_the_listening_animation_is_shown_when_the_microphone_is_open_and_taken_away_when_the_turn_fails_or_ends(self):
         holder = make()

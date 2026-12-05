@@ -16,6 +16,23 @@ class MicroserviceBase:
     _http_last_used: float = 0.0
     _http_session_lock = threading.Lock()
 
+    # Counts the calls that fail in the transport and the ones that Main answers (see ConnectionHealth). One for the whole
+    #   process, whichever Client or Server makes the call (the turn, the maintenance check...). Given by whoever wires the
+    #   application; without it nothing is counted. The processes that are apart (the speech) do not share it.
+    _connection_health = None
+
+    @classmethod
+    def set_connection_health(cls, health) -> None:
+        MicroserviceBase._connection_health = health
+
+    def _health_failure(self):
+        if self._connection_health is not None:
+            self._connection_health.record_failure()
+
+    def _health_success(self):
+        if self._connection_health is not None:
+            self._connection_health.record_success()
+
     def _session(self) -> requests.Session:
         idle = float(self._xconfig.get("client.keepalive_idle_seconds", self.DEFAULT_KEEPALIVE_IDLE_SECONDS))
         now = time.monotonic()
@@ -33,12 +50,24 @@ class MicroserviceBase:
 
     def _do_get_request(self, endpoint: str, headers: dict = None, timeout: float = None):
         url = self._build_url(endpoint=endpoint)
-        response = self._session().get(url, headers=headers, timeout=timeout)
+        try:
+            response = self._session().get(url, headers=headers, timeout=timeout)
+        except requests.exceptions.RequestException:
+            self._drop_session()
+            self._health_failure()
+            raise
+        self._health_success()
         return json.loads(response.content)
 
     def _do_post_request(self, endpoint: str, data: dict, headers: dict = None, timeout: float = None):
         url = self._build_url(endpoint=endpoint)
-        response = self._session().post(url, json=data, headers=headers, timeout=timeout)
+        try:
+            response = self._session().post(url, json=data, headers=headers, timeout=timeout)
+        except requests.exceptions.RequestException:
+            self._drop_session()
+            self._health_failure()
+            raise
+        self._health_success()
         if response is not None:
             try:
                 return json.loads(response.content)
@@ -70,10 +99,14 @@ class MicroserviceBase:
                 response = session.post(url, json=data, headers=headers, timeout=timeout)
         except requests.exceptions.Timeout as e:
             self._drop_session()
+            self._health_failure()
             return {"status": "error", "error": "timeout", "detail": self._describe(e), "elapsed": round(time.monotonic() - began, 2)}
         except requests.exceptions.RequestException as e:
             self._drop_session()
+            self._health_failure()
             return {"status": "error", "error": "unreachable", "detail": self._describe(e), "elapsed": round(time.monotonic() - began, 2)}
+        # Something answered: the link works, whatever it said (even a 502 of a proxy or a body that is not JSON).
+        self._health_success()
         try:
             body = json.loads(response.content)
         except (ValueError, TypeError):

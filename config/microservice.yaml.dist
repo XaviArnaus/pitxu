@@ -62,6 +62,12 @@ client:
   end_tail_seconds: 0.5
   # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.
   max_turn_seconds: 120
+  # [Float] When the button is pressed and Main cannot be reached, the user is told at once and the turn is asked again every
+  # this many seconds while the button stays held. Defaults to 1
+  start_retry_seconds: 1.0
+  # [Float] When Main is reachable again while the button is still held, how long the user sees it (`animations.connected`)
+  # before the microphone opens. Defaults to 1
+  connected_seconds: 1.0
   # [Float] Seconds that the button pin must read "released", without the release event arriving, before the audio is ended
   # as if the event had been lost. The event normally arrives within tens of milliseconds, so keep it above that.
   release_grace_seconds: 1.0

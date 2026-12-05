@@ -499,6 +499,28 @@ class Visualizer(PyXavi):
         paint = self._animation_paint(self.ERROR_PAINT_NAME, AnimationsCommand.ERROR, animation_name, "emotion", for_seconds=for_seconds)
         self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
 
+    NOTICE_PAINT_NAME: str = "NoticeAnimationPaint"
+
+    def animation_for_seconds(self, params: dict):
+        """
+        Shows an animation in the animations area for a time (a notice, like "the connection is back"). It takes the place
+        of whatever animation stays there without a flag (the painter replaces it); then the area is cleared.
+
+        Args:
+            params: "animation" is the name of an animation of `animations.map` or `animations.composites` (None or empty:
+                nothing is shown), "for_seconds" how long.
+        """
+        name = params.get("animation", None)
+        try:
+            self.animations.get_animation(name)
+        except Exception as e:
+            if name:
+                self._xlog.warning(f"🟠 Cannot show the animation [{name}] for some seconds: {e}")
+            return
+        paint = self._animation_paint(self.NOTICE_PAINT_NAME, AnimationsCommand.NOTICE, name, "emotion",
+                                      for_seconds=params.get("for_seconds", self.DEFAULT_FOREGROUND_MAINTAIN_SECONDS))
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
+
     def error(self, params: dict):
 
         self._show_error_animation(params.get("for_seconds", self.DEFAULT_FOREGROUND_MAINTAIN_SECONDS))

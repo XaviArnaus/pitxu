@@ -40,6 +40,8 @@ class BaseMain(PyXavi):
     """
 
     _state: "AppState" = None
+    # Counts the failed calls to Main (see ConnectionHealth). Created with the core.
+    _connection_health = None
     _stopwatch: Stopwatch = None
     _maintenance: "Maintenance" = None
     _interaction: "Interaction" = None
@@ -890,6 +892,16 @@ class BaseMain(PyXavi):
         shared_memory_manager.initialize_new_shared_memory_flags()
         shared_memory_manager.initialize_new_shared_memory_values()
 
+        # The calls to Main that fail are counted (see ConnectionHealth): published for the others, summed per day in the state.
+        from definitions import SHARED_CONNECTION_FAILURES
+        from pitxu.lib.microservice.connection_health import ConnectionHealth
+        from pitxu.lib.microservice.microservice_base import MicroserviceBase
+        self._connection_health = ConnectionHealth(
+            write_failures=lambda failures: shared_memory_manager.write_shared_memory_value(SHARED_CONNECTION_FAILURES, failures),
+            state=self._state,
+            logger=self._xlog)
+        MicroserviceBase.set_connection_health(self._connection_health)
+
         # Start the Xprocess Pool, that manages the processes and queues for the different components of the app.
         # Needs the Shared Memory Manager to be passed.
         process_pool = XprocessPool(config=self._xconfig, params=Dictionary({
@@ -1174,6 +1186,11 @@ class BaseMain(PyXavi):
         sys.exit(0)
 
     def persist_state(self):
+
+        # A streak of failed calls in course is added to its day.
+        health = getattr(self, "_connection_health", None)
+        if health is not None:
+            health.close()
 
         # The AppState writes the file by itself when something changes.
         self._state.set("tokens_counter", int(self._state.get("tokens_counter", 0)) + self._tokens_counter)

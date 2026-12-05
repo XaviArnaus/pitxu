@@ -11,7 +11,8 @@ from pitxu.lib.canvas_v2.painter.painting_command import AnimationsCommand
 
 FILE = "pitxu/lib/canvas_v2/visualizer.py"
 NAMES = ["_animation_name", "_listening_animation_name", "_hold_time_animation", "_animation_paint", "_show_hold_time_animation",
-         "listening_started", "listening_ended", "_end_waiting_animation", "_end_listening_animation", "_show_error_animation"]
+         "listening_started", "listening_ended", "_end_waiting_animation", "_end_listening_animation", "_show_error_animation",
+         "animation_for_seconds"]
 
 
 class Paint:
@@ -63,6 +64,8 @@ class Visualizer(Base):
     LISTENING_PAINT_NAME = "ListeningAnimationPaint"
     WAITING_PAINT_NAME = "WaitingAnimationPaint"
     ERROR_PAINT_NAME = "ErrorAnimationPaint"
+    NOTICE_PAINT_NAME = "NoticeAnimationPaint"
+    DEFAULT_FOREGROUND_MAINTAIN_SECONDS = 5.0
 
     def __init__(self, config, shown=(), available=("listening", "eyes")):
         self._xconfig, self._xlog = Config(config), logging.getLogger("t")
@@ -133,6 +136,22 @@ class ListeningTests(unittest.TestCase):
         for key, example in (("hold_time", "eyes"), ("error", "cross")):
             self.assertIn(f"# {key}: {example}", source)
             self.assertNotIn(f"\n  {key}:", source)
+
+
+class NoticeAnimationTests(unittest.TestCase):
+
+    def test_an_animation_is_shown_for_the_seconds_asked_taking_the_place_of_what_stays(self):
+        visualizer = Visualizer({}, shown=("WaitingAnimationPaint",))
+        visualizer.animation_for_seconds({"animation": "eyes", "for_seconds": 1.0})
+        paint = visualizer.painter.painted[0][Queue.ANIMATIONS]
+        self.assertEqual((paint.name, paint.command.command), ("NoticeAnimationPaint", AnimationsCommand.NOTICE))
+        self.assertEqual(paint.kwargs["maintain_paint_for_seconds"], 1.0)
+
+    def test_a_name_that_is_missing_or_not_available_shows_nothing(self):
+        for animation in (None, "", "nope"):
+            visualizer = Visualizer({})
+            visualizer.animation_for_seconds({"animation": animation, "for_seconds": 1.0})
+            self.assertEqual(visualizer.painter.painted, [], animation)
 
 
 class ErrorAnimationTests(unittest.TestCase):
