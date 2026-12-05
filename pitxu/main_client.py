@@ -82,6 +82,12 @@ class MainClient(BaseMain):
         #   first animation to show fails. Main does the same.
         self._interaction.initialize_animations()
 
+        # A friendly face as soon as it can be shown (`animations.startup`, none if not set). It has no flag to live by: the
+        #   animation of the greeting takes its place, and the listening one, if the greeting is not there to do it.
+        startup_animation = self._xconfig.get("animations.startup", None)
+        if startup_animation:
+            self._interaction.show_animation_for_seconds(startup_animation, None)
+
         # Who this device is for Main, and the turn that follows the trigger button.
         self._interaction.show_init_phases(2, text="🗣️  Turns")
         self._initialize_turn()
@@ -164,16 +170,16 @@ class MainClient(BaseMain):
                 #   that follows it. The idle mode comes when that time is over (see _every_second_extras).
                 # The greeting does not come from the chatbot, so there is no emotion: the default animation goes with it.
                 self._reactions.show_animation(Reactions.DEFAULT_ANIMATION)
-                self._interaction.say(self._greeting_sentence)
+                # Gathering it shows the network effect alone: the thinking animation would take the place of the startup one.
+                self._interaction.say(self._greeting_sentence, networking_animation=False)
                 self._xlog.debug("⏱️  Greeting: " + str(self._stopwatch.stop(sw_greeting)))
 
                 # It just started, there was a greeting after all: the hold time starts now.
                 self._last_interaction_datetime = datetime.now()
                 self._holding = True
 
-                # Clean background after initialisation.
-                self._log_debug("Clearing displays after initialisation.")
-                self._interaction.clear_combined_display()
+                # No clearing of the displays here: the effects of the greeting clean themselves when their flags go down, and
+                #   the init phases are not shown by the Client. The queues are awaited, so the listening starts on a quiet display.
                 self._interaction.wait_for_all_queues_to_empty()
                 # The bar of the hold time comes now, not at the next tick: no empty moment after the greeting.
                 #   By voice the hold time is a listening window, as in Main after the greeting.
@@ -430,9 +436,10 @@ class MainClient(BaseMain):
             self._empty_in_a_row = 0           # a new hold time (a press): the empties of the last one are forgiven
         self._wake_up(reason, reset_mark=reset_mark)
         self._holding = True
+        # The animation first: starting the microphone stream takes some milliseconds, and the user should not wait for it.
+        self._interaction.show_listening()
         self._interaction.unmute_microphone(input_stream=self._client_stream)
         self._listener.listen()
-        self._interaction.show_listening()
         self._show_hold_bar_now()
 
     def _close_listening_window(self):

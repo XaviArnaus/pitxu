@@ -19,16 +19,20 @@ class Background(ShortcutBase):
     
     # --------- (Proxy) Functions to trigger interactions ---------
     
-    def show_networking(self):
+    def show_networking(self, with_animation: bool = True):
         """
         Triggers a "networking" interaction on the background display.
 
         This needs the SHARED_NETWORK_BUSY flag to be set by the Communication/Main process.
+        `with_animation` False asks for the effect alone, without the animation that goes with it (the thinking emoji).
         """
 
         self._log_debug("🤖 Triggering networking interaction on background display.")
 
-        self.process_pool.send(self.get_queue(), XprocAction.NETWORKING)
+        if with_animation:
+            self.process_pool.send(self.get_queue(), XprocAction.NETWORKING)
+        else:
+            self.process_pool.send(self.get_queue(), XprocAction.NETWORKING, {"with_animation": False})
     
     def show_interaction_holding_percentage(self, percentage: int):
         """

@@ -345,7 +345,7 @@ class Interaction(PyXavi):
     
     # --------- (Proxy) Functions to trigger interactions ---------
     
-    def say(self, message: str):
+    def say(self, message: str, networking_animation: bool = True):
         """
         Triggers a speech interaction via Text-To-Speech, with any side effect like
         showing the "speaking" icon on the background display.
@@ -354,6 +354,8 @@ class Interaction(PyXavi):
 
         Args:
             message (str): The message to speak.
+            networking_animation (bool): In client mode, False gathers the TTS with the network effect alone, without its
+                animation (thinking): for the greeting, where the animation of the startup stays.
         """
 
         self._xlog.debug(f"🗣️ Triggering speech interaction: {message}")
@@ -367,7 +369,7 @@ class Interaction(PyXavi):
             # Gathering the TTS response from the server may take time.
             # We do it in a split step, so we can show the thinking animation while waiting for the server 
             # to respond with the TTS audio bytes.
-            self.show_networking()
+            self.show_networking(with_animation=networking_animation)
 
             self._log_debug(f"🗣️ Gatehring TTS from the server")
             tts_message = Text.replace_known_text(message, self._xconfig.get("language.tts_text_replacements." + self._xparams.get("language"), {}))
@@ -513,13 +515,14 @@ class Interaction(PyXavi):
         """ Forgets the animation requested. It is called when a new answer starts to be handled. """
         self._animation_requested = None
 
-    def show_networking(self):
+    def show_networking(self, with_animation: bool = True):
         """
         Triggers a "networking" interaction on the background display.
 
         This needs the SHARED_NETWORK_BUSY flag to be set by the Communication/Main process.
+        `with_animation` False: the effect alone, the animation that goes with it (thinking) is left out.
         """
-        self.background.show_networking()
+        self.background.show_networking(with_animation=with_animation)
 
     def show_startup(self):
         """

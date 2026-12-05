@@ -71,6 +71,10 @@ animations:
   # Then `listening` is shown from the press, while the microphone is open. Any animation of the `map` or the `composites`.
   # Not set (comment it out): the countdown shows `listening`, as it always did (what Main does). "" (empty quotes): none.
   # hold_time: eyes
+  # [String] The animation the Client shows from the moment the animations are loaded, until the greeting is spoken (its
+  # animation takes the place) or the listening starts. The greeting does not show the thinking animation, so it stays while
+  # the greeting is gathered. Any animation of the `map` or the `composites`. Not set (comment it out): none.
+  # startup: blush
   # [String] The animation shown in the animations area while an error is shown (for the same time as the error text, see
   # `<display>.delays.error`). It takes the place of whatever animation was there (listening, waiting, thinking).
   # Any animation of the `map` or the `composites`. Not set (comment it out): the error shows no animation, as it always did.

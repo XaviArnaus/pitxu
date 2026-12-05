@@ -556,6 +556,13 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(holder.listening, ["show"])
         self.assertTrue(holder._holding)
 
+    def test_the_listening_animation_shows_before_the_microphone_stream_starts(self):
+        holder = make(voice=True)
+        holder._interaction.show_listening = lambda: holder.calls.append(("show listening",))
+        self.press(holder)
+        order = names(holder)
+        self.assertLess(order.index("show listening"), order.index("unmute_microphone"))
+
     def test_a_press_while_listening_skips_the_listening_and_the_client_goes_idle(self):
         holder = make(voice=True)
         holder._listener.is_listening = True
@@ -778,6 +785,31 @@ class ListenerSetupTests(unittest.TestCase):
         source = read_file(os.path.join(REPO, FILE))
         self.assertIn('self._open_listening_window("greeting", reset_mark=False)', source)
         self.assertIn('self._safe_step("client listener", self._listener.stop)', source)
+
+
+class StartupTests(unittest.TestCase):
+    """ The startup of the Client: a friendly animation until the greeting, no clearing after it, no thinking emoji in it. """
+
+    def setUp(self):
+        self.source = read_file(os.path.join(REPO, FILE))
+
+    def test_the_startup_animation_is_shown_after_the_animations_are_loaded_and_has_no_end_time(self):
+        loaded = self.source.index("self._interaction.initialize_animations()")
+        shown = self.source.index('self._xconfig.get("animations.startup", None)')
+        self.assertLess(loaded, shown)
+        self.assertIn("self._interaction.show_animation_for_seconds(startup_animation, None)", self.source)
+
+    def test_the_greeting_is_gathered_without_the_thinking_animation(self):
+        self.assertIn("self._interaction.say(self._greeting_sentence, networking_animation=False)", self.source)
+
+    def test_the_displays_are_not_cleared_after_the_greeting_but_the_queues_are_awaited(self):
+        run = self.source[self.source.index("async def run("):self.source.index("# Wait until a signal asks to close.")]
+        self.assertNotIn("clear_combined_display", run)
+        self.assertLess(run.index("self._interaction.say(self._greeting_sentence"), run.index("wait_for_all_queues_to_empty"))
+        self.assertLess(run.index("wait_for_all_queues_to_empty"), run.index('self._open_listening_window("greeting"'))
+
+    def test_the_dist_documents_the_startup_animation(self):
+        self.assertRegex(read_file(os.path.join(REPO, "config/animations.yaml.dist")), r"# startup: \w+")
 
 
 if __name__ == "__main__":

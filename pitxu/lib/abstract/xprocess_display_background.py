@@ -35,7 +35,10 @@ class XprocessDisplayBackground(Xprocess):
         
         # Show the networking effect. Every display decides what it is.
         if action == XprocAction.NETWORKING:
-            self.show_networking()
+            if isinstance(param, dict) and param.get("with_animation", True) is False:
+                self.show_networking(with_animation=False)
+            else:
+                self.show_networking()
         
         if action == XprocAction.INTERACTION_HOLDING_PERCENTAGE and param != "":
             self.interaction_holding_percentage(int(param))
@@ -90,7 +93,7 @@ class XprocessDisplayBackground(Xprocess):
     def show_speaking(self):
         raise NotImplementedError("show_speaking() must be implemented in Display Background subclasses.")
     
-    def show_networking(self):
+    def show_networking(self, with_animation: bool = True):
         raise NotImplementedError("show_networking() must be implemented in Display Background subclasses.")
 
     def show(self, text: str):

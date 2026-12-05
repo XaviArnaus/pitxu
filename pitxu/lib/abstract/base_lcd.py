@@ -271,9 +271,9 @@ class BaseLcd(XprocessDisplayCombined):
         self._xlog.info(f"👄 Showing speaking effect on {self.DISPLAY_NAME}.")
         self.visualizer.speaking()
 
-    def show_networking(self):
-        self._xlog.info(f"🌐 Showing networking effect on {self.DISPLAY_NAME}.")
-        self.visualizer.networking()
+    def show_networking(self, with_animation: bool = True):
+        self._xlog.info(f"🌐 Showing networking effect on {self.DISPLAY_NAME}" + ("." if with_animation else ", without its animation."))
+        self.visualizer.networking(with_animation)
 
     def interaction_holding_percentage(self, percentage: int):
         self._xlog.info(f"🚥 Showing interaction holding percentage {percentage}% on {self.DISPLAY_NAME}")

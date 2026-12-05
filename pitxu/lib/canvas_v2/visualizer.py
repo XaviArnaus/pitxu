@@ -1004,10 +1004,12 @@ class Visualizer(PyXavi):
 
         self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
 
-    def networking(self):
+    def networking(self, with_animation: bool = True):
         """
         Shows that the network is busy, while the network busy flag is on.
         The effect is the scanner in blue (the squares of the countdown with a lit head going back and forth), in the center left.
+        `with_animation` False leaves out the animation that goes with it (the thinking emoji): what is in the animations area stays,
+        as the friendly emoji of the startup while the greeting is gathered.
         """
 
         self.painter.paint(
@@ -1034,7 +1036,7 @@ class Visualizer(PyXavi):
                         final_area_clearing=True,
                         remove_interaction_after_painting=False
                     ),
-                    **self._animation_paints_while_networking()
+                    **(self._animation_paints_while_networking() if with_animation else {})
                 }
             )
         )

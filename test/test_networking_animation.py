@@ -52,5 +52,33 @@ class NetworkingAnimationTests(unittest.TestCase):
         self.assertEqual(visualizer._animation_paints_while_networking(), {})
 
 
+class NetworkingEffectTests(unittest.TestCase):
+    """ `networking(with_animation=False)`: the scanner alone, what is in the animations area stays (the greeting at startup). """
+
+    def paints(self, **kwargs):
+        class BackgroundCommand:
+            NETWORKING = "NETWORKING"
+            def __init__(self, command): self.command = command
+        visualizer = methods_of(FILE, ["networking", "_animation_paints_while_networking"], {
+            "SHARED_NETWORK_BUSY": 7, "BackgroundCommand": BackgroundCommand,
+            "PainterQueue": types.SimpleNamespace(ANIMATIONS="animations", BACKGROUND="background"),
+            "PaintObject": lambda **kw: kw, "BackgroundPaint": lambda **kw: "the scanner"})()
+        visualizer._xconfig = Config(**{"lcd.effects.networking_animation": "thinking"})
+        visualizer.canvas = types.SimpleNamespace(DEVICE_CONFIG_PREFIX="lcd", COLOR_BLUE="blue")
+        visualizer.macros_background = types.SimpleNamespace(draw_scanner_effect=None, scanner_loop_iterations=lambda: 3)
+        visualizer.interaction_delays = {}
+        visualizer._animation_while_flag = lambda *args: "the thinking"
+        painted = []
+        visualizer.painter = types.SimpleNamespace(paint=painted.append)
+        visualizer.networking(**kwargs)
+        return painted[0]["paints_by_queue"]
+
+    def test_by_default_the_animation_goes_with_the_scanner(self):
+        self.assertEqual(self.paints(), {"background": "the scanner", "animations": "the thinking"})
+
+    def test_without_animation_there_is_only_the_scanner(self):
+        self.assertEqual(self.paints(with_animation=False), {"background": "the scanner"})
+
+
 if __name__ == "__main__":
     unittest.main()
