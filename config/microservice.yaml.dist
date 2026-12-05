@@ -62,6 +62,9 @@ client:
   # instead of one small chunk per call: the backlog clears faster. With nothing waiting nothing changes. Main takes up to
   # 2 s per chunk, so keep it below. 0: always one chunk at a time. Defaults to 1.5
   audio_batch_seconds: 1.5
+  # [Float] Listening by voice only: if the user finished speaking and Main still cannot be reached, the turn is asked again
+  # for this many seconds as a last try (the audio waits), before the error. 0: the error comes at the end of the speech. Defaults to 5
+  speech_retry_seconds: 5
   # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
   end_tail_seconds: 0.5
   # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.

@@ -35,6 +35,7 @@ class Ui:
     def turn_goodbye(self, question): self.events.append(("goodbye", question))
     def turn_answered(self, question, answer): self.events.append(("answered", question, answer["text"])); return self.ends
     def turn_interrupt_speech(self): self.skips += 1
+    def turn_empty(self): self.events.append("empty")
     def turn_failed(self, kind, reply): self.events.append(("failed", kind))
     def turn_connection_lost(self, kind, reply): self.events.append(("connection_lost", kind))
     def turn_connection_back(self): self.events.append("connection_back")
@@ -726,6 +727,174 @@ class BatchingTests(Case):
     def test_a_chunk_asked_bigger_than_the_batch_still_goes_whole(self):
         turn = ClientTurn(Main(), Ui(), sample_rate=16000, logger=Log(), batch_seconds=0.01)    # 320 bytes
         self.assertEqual(turn._next_chunk_size(9000, 4000), 4000)
+
+
+class VoiceTests(Case):
+    """ The turn that the listener starts: the audio is kept from the first word, no button ends it, silence is not an error. """
+
+    DOWN = {"status": "error", "error": "unreachable"}
+
+    def speak_and_wait_streaming(self, pre=(b"p" * 6,)):
+        self.assertEqual(self.turn.speech_started(list(pre)), ButtonAction.START)
+        self.wait_for(lambda: self.turn.state == TurnState.STREAMING)
+
+    def test_the_whole_turn_by_voice(self):
+        self.make()
+        self.speak_and_wait_streaming()
+        self.turn.feed(b"b" * 6)
+        self.assertEqual(self.turn.speech_ended(), ButtonAction.END)
+        self.wait_idle()
+        self.assertEqual(self.main.sent, [b"ppppppbb", b"bbbb"])
+        self.assertEqual(self.main.calls, ["start", ("audio", 0), ("audio", 1), ("end", 1), "answer"])
+        self.assertEqual(self.ui.events, ["starting", "started", "audio_ended", "processing", ("transcribed", "what time is it"),
+                                          ("answered", "what time is it", "It is ten."), ("over", "finished", False)])
+
+    def test_the_audio_is_kept_while_the_turn_is_still_being_asked_and_the_end_is_remembered(self):
+        class SlowStart(Main):
+            def __init__(self): super().__init__(); self.asked, self.go = threading.Event(), threading.Event()
+            def start_turn(self): self.asked.set(); self.go.wait(5); return super().start_turn()
+
+        main = SlowStart()
+        self.make(main=main)
+        self.turn.speech_started([b"a" * 8])
+        self.assertTrue(main.asked.wait(3))
+        self.turn.feed(b"b" * 8)
+        self.assertEqual(self.turn.speech_ended(), ButtonAction.END)       # before Main answered the start
+        main.go.set()
+        self.wait_idle()
+        self.assertEqual(b"".join(main.sent), b"a" * 8 + b"b" * 8)
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+
+    def test_no_tail_is_waited_by_voice(self):
+        self.make(tail_seconds=30)
+        self.speak_and_wait_streaming()
+        self.turn.speech_ended()
+        self.wait_idle()                                                    # the wait_for gives 3 s: a tail of 30 s would fail
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+
+    def test_the_button_pin_does_not_end_a_voice_turn(self):
+        self.make(is_held=lambda: False, release_grace_seconds=0)
+        self.speak_and_wait_streaming()
+        time.sleep(0.2)
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        self.turn.speech_ended()
+        self.wait_idle()
+
+    def test_the_limit_of_the_audio_still_ends_a_voice_turn(self):
+        self.make(max_seconds=0.05)
+        self.speak_and_wait_streaming()
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+
+    def test_a_press_while_speaking_cancels_the_turn_quietly(self):
+        self.make()
+        self.speak_and_wait_streaming()
+        self.assertEqual(self.turn.on_button(), ButtonAction.CANCEL)
+        self.wait_idle()
+        self.assertIn(("cancel", "t_1"), self.main.calls)
+        self.assertEqual(self.ui.events[-1], ("over", "cancelled", False))
+        self.assertFalse(any(isinstance(e, tuple) and e[0] == "failed" for e in self.ui.events))
+
+    def test_nothing_heard_is_not_an_error_by_voice(self):
+        self.make(main=Main(end={"status": "empty"}))
+        self.speak_and_wait_streaming()
+        self.turn.speech_ended()
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-2:], ["empty", ("over", "empty", False)])
+        self.assertFalse(any(isinstance(e, tuple) and e[0] == "failed" for e in self.ui.events))
+        self.assertNotIn("answer", self.main.calls)
+        self.assertFalse(any(c[0] == "cancel" for c in self.main.calls if isinstance(c, tuple)))   # Main is free already
+
+    def test_nothing_heard_is_still_told_to_the_user_who_pressed_the_button(self):
+        self.make(main=Main(end={"status": "empty"}))
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * 8); self.turn.on_button_released()
+        self.wait_idle()
+        self.assertIn(("failed", "nothing_heard"), self.ui.events)
+        self.assertNotIn("empty", self.ui.events)
+
+    def test_speech_while_a_turn_is_in_course_is_ignored(self):
+        self.make()
+        self.speak_and_wait_streaming()
+        self.assertEqual(self.turn.speech_started([b"x" * 8]), ButtonAction.IGNORED)
+        self.turn.speech_ended()
+        self.wait_idle()
+        self.assertEqual(self.main.calls.count("start"), 1)
+
+    def test_the_end_of_a_speech_means_nothing_to_a_turn_that_the_button_started(self):
+        self.make()
+        self.press_and_wait_streaming()
+        self.assertEqual(self.turn.speech_ended(), ButtonAction.IGNORED)
+        self.assertEqual(self.turn.state, TurnState.STREAMING)
+        self.turn.on_button_released(); self.wait_idle()
+
+    def test_the_end_of_a_speech_when_idle_is_ignored(self):
+        self.make()
+        self.assertEqual(self.turn.speech_ended(), ButtonAction.IGNORED)
+
+    def test_a_link_that_is_down_is_told_at_once_and_asked_again_while_the_user_speaks(self):
+        self.make(main=Main(start=[self.DOWN] * 3 + [{"status": "ok", "turn_id": "t_1", "audio": {"sample_rate": 16000, "chunk_bytes": CHUNK}}]),
+                  start_retry_seconds=0.01, connected_seconds=0)
+        self.turn.speech_started([b"a" * 8])
+        self.wait_for(lambda: "connection_back" in self.ui.events)
+        self.assertEqual(self.ui.events.count(("connection_lost", "unreachable")), 1)
+        self.turn.speech_ended()
+        self.wait_idle()
+        self.assertEqual(self.main.sent[0], b"a" * 8)                       # what was said while the link was down was kept
+
+    def test_if_the_speech_ends_while_the_link_is_down_it_is_still_asked_as_a_last_try_and_goes_through(self):
+        granted = {"status": "ok", "turn_id": "t_1", "audio": {"sample_rate": 16000, "chunk_bytes": CHUNK}}
+        self.make(main=Main(start=[self.DOWN] * 3 + [granted]), start_retry_seconds=0.01, connected_seconds=0, speech_retry_seconds=5)
+        self.turn.speech_started([b"a" * 8])
+        self.wait_for(lambda: ("connection_lost", "unreachable") in self.ui.events)
+        self.turn.speech_ended()
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+        self.assertEqual(self.main.sent[0], b"a" * 8)
+        self.assertFalse(any(isinstance(e, tuple) and e[0] == "failed" for e in self.ui.events))
+
+    def test_the_last_try_asks_even_if_the_speech_ended_before_the_first_answer_of_main(self):
+        granted = {"status": "ok", "turn_id": "t_1", "audio": {"sample_rate": 16000, "chunk_bytes": CHUNK}}
+        self.make(main=Main(start=[self.DOWN, granted]), start_retry_seconds=0.01, connected_seconds=0, speech_retry_seconds=5)
+        self.turn.speech_started([b"a" * 8])
+        self.turn.speech_ended()                                            # a short word: it ends before the start fails
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "finished", False))
+
+    def test_if_the_link_does_not_come_back_the_last_try_ends_and_the_turn_fails(self):
+        self.make(main=Main(start=[self.DOWN] * 500), start_retry_seconds=0.01, speech_retry_seconds=0.1)
+        self.turn.speech_started([b"a" * 8])
+        self.wait_for(lambda: ("connection_lost", "unreachable") in self.ui.events)
+        self.turn.speech_ended()
+        self.wait_idle()
+        self.assertIn(("failed", "unreachable"), self.ui.events)
+        self.assertEqual(self.main.sent, [])
+
+    def test_a_press_ends_the_last_try(self):
+        self.make(main=Main(start=[self.DOWN] * 500), start_retry_seconds=0.01, speech_retry_seconds=30)
+        self.turn.speech_started([b"a" * 8])
+        self.wait_for(lambda: ("connection_lost", "unreachable") in self.ui.events)
+        self.turn.speech_ended()
+        self.assertEqual(self.turn.on_button(), ButtonAction.CANCEL)
+        self.wait_idle()
+        self.assertEqual(self.ui.events[-1], ("over", "cancelled", False))
+
+    def test_without_a_last_try_the_turn_fails_at_the_end_of_the_speech_as_with_the_button(self):
+        self.make(main=Main(start=[self.DOWN] * 50), start_retry_seconds=0.01, speech_retry_seconds=0)
+        self.turn.speech_started([b"a" * 8])
+        self.wait_for(lambda: ("connection_lost", "unreachable") in self.ui.events)
+        self.turn.speech_ended()
+        self.wait_idle()
+        self.assertIn(("failed", "unreachable"), self.ui.events)
+        self.assertEqual(self.main.sent, [])
+
+    def test_if_the_audio_fills_the_queue_while_the_link_is_down_the_turn_fails_as_too_slow(self):
+        self.make(main=Main(start=[self.DOWN] * 500), start_retry_seconds=0.01, queue_seconds=0.0005)    # 16 bytes
+        self.turn.speech_started([b"a" * 10])
+        self.wait_for(lambda: ("connection_lost", "unreachable") in self.ui.events)
+        self.turn.feed(b"b" * 10)
+        self.wait_idle()
+        self.assertIn(("failed", "network_slow"), self.ui.events)
 
 
 if __name__ == "__main__":

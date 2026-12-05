@@ -7,6 +7,13 @@ Push to talk:
     press (after release, audio not ended yet, or thinking)   cancels the turn (the answer is not wanted)
     press (speaking)      skips the speech, as the button does in Main
 
+Voice (the listener decides when the user speaks, see client_listener.py; the button is not held):
+    speech_started(pre_buffer)   the user started speaking: the turn is asked and the audio is kept from this very moment,
+                                 so a slow or failing `start` loses nothing (until the queue is full)
+    speech_ended()               the silence went on long enough: the audio ends, Main transcribes (no tail: the silence is the tail)
+    press (while speaking, thinking)   cancels the turn; (speaking the answer) skips the speech. Idle presses are for the caller.
+    Main hears nothing (`empty`): it is not an error. `turn_empty()` and the turn ends quietly, the caller goes on listening.
+
 It is the state machine only: no hardware, no screen and no network of its own. The microservice `Client` (the calls to Main)
 and the `ui` (what is shown, said, muted) are given, and the clock too, so everything is tested without a device.
 
@@ -29,8 +36,9 @@ The `ui` has these methods:
     turn_goodbye(question)               say goodbye and close
     turn_answered(question, answer)->bool  react to the answer, say it. True if the conversation ended
     turn_interrupt_speech()              the button while it speaks
+    turn_empty()                         voice only: Main heard nothing in what the listener took for speech. Nothing to show
     turn_failed(kind, reply)             something went wrong (`kind` is the error, or `busy`, `nothing_heard`, `network_slow`...)
-    turn_over(outcome, conversation_ended)   the turn is done: `finished`, `cancelled`, `failed` or `exit`
+    turn_over(outcome, conversation_ended)   the turn is done: `finished`, `cancelled`, `failed`, `empty` (voice) or `exit`
 """
 from __future__ import annotations
 
@@ -85,13 +93,16 @@ class ClientTurn:
     #   audio in one of them, and the most that Main takes in one chunk (RemoteTurnController.max_chunk_bytes).
     DEFAULT_BATCH_SECONDS = 1.5
     MAX_BATCH_BYTES = 64 * 1024
+    # By voice, when the speech ended and the turn is still not granted (the link is down): how long it is still asked, as a
+    #   last try to get the conversation through. The audio waits meanwhile. With the button it is asked while it is held.
+    DEFAULT_SPEECH_RETRY_SECONDS = 5.0
 
     def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
                  tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None,
                  is_held: callable = None, max_seconds: float = DEFAULT_MAX_SECONDS,
                  release_grace_seconds: float = DEFAULT_RELEASE_GRACE_SECONDS,
                  start_retry_seconds: float = DEFAULT_START_RETRY_SECONDS, connected_seconds: float = DEFAULT_CONNECTED_SECONDS,
-                 batch_seconds: float = DEFAULT_BATCH_SECONDS):
+                 batch_seconds: float = DEFAULT_BATCH_SECONDS, speech_retry_seconds: float = DEFAULT_SPEECH_RETRY_SECONDS):
         """
         Args:
             client: The microservice `Client` (its turn calls).
@@ -110,8 +121,12 @@ class ClientTurn:
             connected_seconds (float): When it works again, how long the user sees it before the microphone opens.
             batch_seconds (float): When audio waits (the link is slow), it goes in chunks of up to this many seconds instead of
                 one by one. With nothing waiting nothing changes. 0 or less: always one chunk at a time.
+            speech_retry_seconds (float): By voice, how long the turn is still asked after the speech ended without the turn
+                being granted (a last try). 0: it fails at the end of the speech, as with the button.
         """
-        self._max_batch_bytes = min(int(self._bytes_of(batch_seconds, sample_rate)), self.MAX_BATCH_BYTES)
+        self._speech_retry_seconds = max(0.0, float(speech_retry_seconds))
+        self._last_try_until: float | None = None
+        self._max_batch_bytes =min(int(self._bytes_of(batch_seconds, sample_rate)), self.MAX_BATCH_BYTES)
         self._start_retry_seconds = max(0.01, float(start_retry_seconds))
         self._connected_seconds = max(0.0, float(connected_seconds))
         self._is_held = is_held
@@ -140,6 +155,8 @@ class ClientTurn:
         self._thread: threading.Thread | None = None
         # The button is down and its press started the turn: only its release ends the audio.
         self._holding_button = False
+        # The turn was started by the listener (speech), not by the button.
+        self._voice = False
 
     # ------------- What the callbacks tell -------------
 
@@ -160,12 +177,13 @@ class ClientTurn:
                 self._holding_button = True
                 action = ButtonAction.START
             elif state in (TurnState.STARTING, TurnState.STREAMING):
-                if not self._end_requested:
+                if not self._end_requested and not self._voice:
                     # Push to talk: the user is holding the button already, what ends the audio is its release.
                     self._debug(f"Button pressed while [{state}]: ignored (the release ends the audio).")
                     return ButtonAction.IGNORED
-                # The user already let go, but the audio did not end yet (a stalled network blocks the worker): this new
-                # press means "forget it". Without it the button would look dead until the network answers.
+                # The user already let go, but the audio did not end yet (a stalled network blocks the worker), or the
+                # turn is by voice and no button ends it: this press means "forget it". Without it the button would
+                # look dead until the network answers.
                 self._cancel_requested = True
                 turn_id = self._turn_id
                 action = ButtonAction.CANCEL
@@ -212,20 +230,56 @@ class ClientTurn:
             self._warn(f"turn_audio_ended failed: {e}")
         return ButtonAction.END
 
+    def speech_started(self, pre_buffer=()) -> str:
+        """
+        Voice: the listener heard the user start to speak. It does not block. The turn is asked, and the audio (the
+        `pre_buffer`, then what `feed` brings) is kept from now on, even before Main grants the turn.
+        Returns `ButtonAction.START`, or `IGNORED` if a turn is in course (the listener should be muted then).
+        """
+        with self._lock:
+            if self._state != TurnState.IDLE:
+                self._debug(f"Speech heard while [{self._state}]: ignored.")
+                return ButtonAction.IGNORED
+            self._reset_for_new_turn(voice=True)
+            self._state = TurnState.STARTING
+            self._accepting = True
+            for block in pre_buffer or ():
+                self._enqueue(bytes(block))
+        self._spawn(self._run)
+        return ButtonAction.START
+
+    def speech_ended(self) -> str:
+        """
+        Voice: the listener heard the user stop speaking. It does not block. The audio ends (without tail). If the turn
+        is still being asked, it is remembered: the audio waiting goes as soon as the turn starts.
+        """
+        with self._lock:
+            if not self._voice or self._state not in (TurnState.STARTING, TurnState.STREAMING) or self._end_requested:
+                return ButtonAction.IGNORED
+            self._end_requested = True
+            self._wakeup.set()
+        try:
+            self._ui.turn_audio_ended()
+        except Exception as e:
+            self._warn(f"turn_audio_ended failed: {e}")
+        return ButtonAction.END
+
     def feed(self, data) -> None:
         """ A block of audio from the microphone (raw 16 bit mono). Called from the audio thread: it never blocks. """
         if not self._accepting:
             return
-        data = bytes(data)
         with self._lock:
-            if self._queued_bytes + len(data) > self._max_queued_bytes:
-                # The network does not keep up. What is lost cannot be recovered: the turn is over.
-                self._overflow = True
-                self._wakeup.set()
-                return
-            self._queued_bytes += len(data)
-        self._queue.put(data)
+            self._enqueue(bytes(data))
         self._wakeup.set()
+
+    def _enqueue(self, data: bytes) -> None:
+        """ Queues a block if the network keeps up (the lock is held by the caller). Otherwise the turn is over. """
+        if self._queued_bytes + len(data) > self._max_queued_bytes:
+            # The network does not keep up. What is lost cannot be recovered: the turn is over.
+            self._overflow = True
+            return
+        self._queued_bytes += len(data)
+        self._queue.put(data)
 
     def close(self, timeout: float = 5):
         """ The application closes: a turn in course is cancelled, so Main is not left waiting for it. """
@@ -243,7 +297,9 @@ class ClientTurn:
 
     # ------------- The turn -------------
 
-    def _reset_for_new_turn(self):
+    def _reset_for_new_turn(self, voice: bool = False):
+        self._voice = voice
+        self._last_try_until = None
         self._turn_id = None
         self._cancel_requested = False
         self._end_requested = False
@@ -314,6 +370,7 @@ class ClientTurn:
                 raise _Stop("cancelled")
             self._state = TurnState.TRANSCRIBING
         if sent == 0:
+            self._ignore_empty(turn_id)
             self._fail({"status": "empty"}, turn_id)
         self._ui.turn_processing()
         began = self._clock()
@@ -322,6 +379,7 @@ class ClientTurn:
         self._stop_if_cancelled()
         if reply.get("status") == "empty":
             # Main is free already: nothing to cancel.
+            self._ignore_empty()
             self._fail(reply)
         if reply.get("status") != "ok":
             self._fail(reply, turn_id)
@@ -353,6 +411,22 @@ class ClientTurn:
             self._state = TurnState.SPEAKING
         ended = bool(self._ui.turn_answered(question, reply))
         return ended, "finished"
+
+    def _ignore_empty(self, turn_id: str = None):
+        """
+        Voice: what the listener took for speech was only noise, or Main understood nothing. It is not an error: the turn
+        (given back to Main if it was granted and is still open) ends quietly and the caller goes on listening.
+        The button does not get here: its user asked for the turn, and is told that nothing was heard.
+        """
+        if not self._voice:
+            return
+        if self._cancel_requested:
+            raise _Stop("cancelled")
+        if turn_id is not None:
+            self._cancel_on_main(turn_id)
+        self._debug("Nothing was heard in what the listener took for speech: ignored.")
+        self._safely(self._ui.turn_empty)
+        raise _Stop("empty")
 
     @staticmethod
     def _granted(reply: dict) -> bool:
@@ -391,13 +465,30 @@ class ClientTurn:
                 self._fail(reply)
 
     def _is_held_for_the_turn(self) -> bool:
+        """
+        The user still asks for the turn: the button is held, or (voice) the speech goes on, and after its end for the
+        `speech_retry_seconds` of the last try.
+        """
         with self._lock:
-            return self._holding_button and not self._end_requested and not self._cancel_requested
+            if self._cancel_requested:
+                return False
+            if self._voice:
+                if not self._end_requested:
+                    return True
+                if self._last_try_until is None:
+                    self._last_try_until = self._clock() + self._speech_retry_seconds
+                return self._clock() < self._last_try_until
+            return self._holding_button and not self._end_requested
 
     def _check_the_button_still_asks(self, last_reply: dict):
-        """ Between the attempts to start: a cancel ends the turn, a release (or a pin that is up) fails it as it always did. """
+        """
+        Between the attempts to start: a cancel ends the turn, a release (or a pin that is up, or the end of the speech)
+        fails it as it always did. By voice the audio waits meanwhile, and if the queue fills the turn fails too.
+        """
         if self._cancel_requested:
             raise _Stop("cancelled")
+        if self._overflow:
+            self._fail({"status": "error", "error": "network_slow"})
         self._end_if_not_held_or_too_long(self._clock())
         if not self._is_held_for_the_turn():
             self._fail(last_reply)
@@ -416,7 +507,8 @@ class ClientTurn:
                 self._end_if_not_held_or_too_long(began)
 
             if self._end_requested and end_deadline is None:
-                end_deadline = self._clock() + self._tail_seconds
+                # By voice the silence that ended the speech is the tail.
+                end_deadline = self._clock() + (0 if self._voice else self._tail_seconds)
             finishing = end_deadline is not None and self._clock() >= end_deadline
 
             drained = self._drain_into(buffer)
@@ -456,7 +548,7 @@ class ClientTurn:
     def _end_if_not_held_or_too_long(self, began: float):
         """ The safety nets of the release: the button is read (its event may be lost), and the audio has a limit. """
         reason = None
-        if self._is_held is not None:
+        if self._is_held is not None and not self._voice:
             try:
                 held = bool(self._is_held())
             except Exception as e:

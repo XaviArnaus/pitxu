@@ -478,7 +478,8 @@ class MainClient(BaseMain):
             release_grace_seconds=float(self._xconfig.get("client.release_grace_seconds", ClientTurn.DEFAULT_RELEASE_GRACE_SECONDS)),
             start_retry_seconds=float(self._xconfig.get("client.start_retry_seconds", ClientTurn.DEFAULT_START_RETRY_SECONDS)),
             connected_seconds=float(self._xconfig.get("client.connected_seconds", ClientTurn.DEFAULT_CONNECTED_SECONDS)),
-            batch_seconds=float(self._xconfig.get("client.audio_batch_seconds", ClientTurn.DEFAULT_BATCH_SECONDS)))
+            batch_seconds=float(self._xconfig.get("client.audio_batch_seconds", ClientTurn.DEFAULT_BATCH_SECONDS)),
+            speech_retry_seconds=float(self._xconfig.get("client.speech_retry_seconds", ClientTurn.DEFAULT_SPEECH_RETRY_SECONDS)))
 
     async def _initialize_chatbot(self):
         """

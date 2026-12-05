@@ -206,6 +206,13 @@ clears more; with nothing waiting a chunk goes alone, as always. A repeated `seq
 `client.end_tail_seconds` so the end of the sentence is not cut. Any failure after `start` gives the turn back to Main with
 `cancel`, and a closing Client cancels the turn in course; the lease of Main covers a Client that dies.
 
+By voice (`ClientTurn.speech_started` / `speech_ended`, called by the listener instead of the button): the turn is asked at the
+first word and the audio is kept from that moment, so a slow or failing `start` loses nothing until the queue is full (then
+`network_slow`). The silence that ends the speech is the tail, so `end_tail_seconds` does not apply, and the button pin is not
+read; `max_turn_seconds` still limits the audio. If the speech ends while the turn is still not granted (the link is down) the turn
+is asked again for `client.speech_retry_seconds` more, as a last try, before the error. A press while speaking or thinking cancels the turn. If Main hears nothing
+(`empty`) it is not an error: `turn_empty` and the turn ends quietly (`empty`), and the Client goes on listening.
+
 The answer is reacted to as in Main (`Reactions.react_on_answer`, the emotion animation) and said with `deliver_outcome`.
 The calls of the tools that Main did not run for a Client (`remote.blocked_tools`) are dropped from the reactions. A text with
 the exit words closes the Client and does not go to the chatbot (the turn is cancelled). The hold time on the Client is
