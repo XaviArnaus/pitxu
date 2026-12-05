@@ -1,8 +1,7 @@
 import time
 
-from pitxu.lib.abstract.xprocess_display_combined import XprocessDisplayCombined
+from pitxu.lib.abstract.base_lcd import BaseLcd
 from pitxu.lib.canvas_v2.layout_info import DisplayArea
-from pitxu.lib.dsi_lcd.dsi_lcd import DsiLcd
 from pitxu.lib.spi_lcd.device_wrapper import DeviceWrapper
 
 
@@ -16,7 +15,7 @@ def _ignore_when_the_area_is_not_shown(name: str, area: str, parent, group: str 
     so they are never lost.
     """
     def method(self, *args, **kwargs):
-        # A parent of None: the DSI display does not have it (the base class only raises). Allowed or not, there is nothing to call.
+        # A parent of None: the base LCD does not have it (the display base class only raises). Allowed or not, there is nothing to call.
         if parent is not None and self._is_area_enabled(area) and (group is None or self._is_group_allowed(group)) \
                 and not self._is_protected_by_an_error(group):
             return parent(self, *args, **kwargs)
@@ -26,20 +25,20 @@ def _ignore_when_the_area_is_not_shown(name: str, area: str, parent, group: str 
     return method
 
 
-class SpiLcd(DsiLcd):
+class SpiLcd(BaseLcd):
     '''
     The SPI LCD (an ST7789 panel, like the one of the PiSugar Whisplay HAT) as a Canvas V2 display.
 
-    It is the same display as the DSI one, with another device, and a layout that fits a small screen. The config is in
+    It paints like the DSI one (both inherit BaseLcd), with another device, and a layout that fits a small screen. The config is in
     the `lcd` section: its size is the one of the LOGICAL screen, and `rotate` turns it for the panel (see spi_lcd/frame.py).
     With the `portrait` layout profile it shows two areas only (the animations on the top and the background below), and the
     foreground (texts, errors, startup), the status line and the buttons are ignored, as there is no area for them.
-    With another profile, it behaves as the DSI display does.
+    With another profile, it shows everything, as the DSI display does.
     '''
 
     VERBOSE_DEBUG: bool = False
 
-    # The methods that need the messages area (the foreground). What the DSI display does not have, it does not have here either:
+    # The methods that need the messages area (the foreground). What BaseLcd does not implement, it does not have here either:
     #   they have no parent to call, and ignoring them is what the Client needs.
     # Grouped by what they show. The screen is small: `lcd.messages.allowed` says which groups it shows (see _allowed_groups).
     FOREGROUND_GROUPS: dict[str, tuple[str, ...]] = {
@@ -68,6 +67,9 @@ class SpiLcd(DsiLcd):
     PROTECTED_BY_AN_ERROR: tuple[str, ...] = ("text", "icon")
     # Until when (time.monotonic()) the error that is showing is protected.
     _error_protected_until: float = 0.0
+
+    DISPLAY_NAME: str = "SPI LCD"
+    DEFAULT_CONFIG_PREFIX: str = "lcd"
 
     def get_process_name(self) -> str:
         return "SpiLcd"
@@ -145,16 +147,16 @@ class SpiLcd(DsiLcd):
 
 
 # The methods are made here, once, so every one of them has the same rule and none can be forgotten.
-#   What the DSI display does not implement is made of the `XprocessDisplayCombined` methods that only raise: those are never called.
-def _implemented_by_the_dsi_display(name: str):
-    return DsiLcd.__dict__.get(name) if name in DsiLcd.__dict__ else None
+#   What BaseLcd does not implement is made of the `XprocessDisplayCombined` methods that only raise: those are never called.
+def _implemented_by_the_base_lcd(name: str):
+    return BaseLcd.__dict__.get(name) if name in BaseLcd.__dict__ else None
 
 for _group, _names in {**SpiLcd.FOREGROUND_GROUPS, "clear": SpiLcd.CLEAR_METHODS}.items():
     for _name in _names:
-        _parent = _implemented_by_the_dsi_display(_name)
+        _parent = _implemented_by_the_base_lcd(_name)
         setattr(SpiLcd, _name, _ignore_when_the_area_is_not_shown(_name, DisplayArea.MESSAGES, _parent, _group))
 for _name in SpiLcd.STATUS_METHODS:
-    _parent = _implemented_by_the_dsi_display(_name)
+    _parent = _implemented_by_the_base_lcd(_name)
     setattr(SpiLcd, _name, _ignore_when_the_area_is_not_shown(_name, DisplayArea.STATUS, _parent))
 del _name, _names, _group, _parent
 

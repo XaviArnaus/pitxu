@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
 STATUS = "pitxu/lib/interaction/shortcuts/status.py"
-DSI = "pitxu/lib/dsi_lcd/dsi_lcd.py"
+DSI = "pitxu/lib/abstract/base_lcd.py"      # what the LCD displays share (DsiLcd and SpiLcd inherit it)
 VISUALIZER = "pitxu/lib/canvas_v2/visualizer.py"
 INTERACTION = "pitxu/lib/interaction/interaction.py"
 

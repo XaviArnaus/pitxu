@@ -133,8 +133,8 @@ class ListeningTests(unittest.TestCase):
 
     def test_the_dist_documents_the_keys_commented_out_so_main_keeps_its_behaviour(self):
         source = read_file(os.path.join(REPO, "config/animations.yaml.dist"))
-        for key, example in (("hold_time", "eyes"), ("error", "cross")):
-            self.assertIn(f"# {key}: {example}", source)
+        for key in ("hold_time", "error", "connected"):
+            self.assertRegex(source, rf"\n  # {key}: \S+")       # an example, commented out
             self.assertNotIn(f"\n  {key}:", source)
 
 
