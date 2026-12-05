@@ -192,7 +192,9 @@ class EndTests(Case):
         turn_id = self.start()
         last = await self.speak(turn_id)
         await asyncio.gather(self.controller.end(turn_id, last), self.deliver_later("hi"))
-        self.assertEqual(await self.controller.end(turn_id, last), {"status": "error", "error": "wrong_phase"})
+        # Another request (not the same last_seq) is not a repetition.
+        self.assertEqual(await self.controller.end(turn_id, last + 1), {"status": "error", "error": "wrong_phase"})
+        self.assertEqual(await self.controller.end(turn_id, last), {"status": "ok", "transcription": "hi"})   # the repeat
 
 
 class AnswerTests(Case):
@@ -245,10 +247,118 @@ class AnswerTests(Case):
         self.assertEqual(await self.controller.answer(turn_id), {"status": "error", "error": "wrong_phase"})
         self.assertEqual(await self.controller.answer("t_none"), {"status": "error", "error": "unknown_turn"})
 
-    async def test_it_cannot_be_asked_twice(self):
+    async def test_asked_twice_it_is_the_same_answer_and_the_chatbot_is_asked_once(self):
+        turn_id = await self.transcribed()
+        first = await self.controller.answer(turn_id)
+        self.assertEqual(await self.controller.answer(turn_id), first)
+        self.assertEqual([c for c in self.host.calls if c[0] == "ask"], [("ask", "what time is it", "zero-1")])
+
+
+class RepeatedCallsTests(Case):
+    """ A client that did not get the reply asks again: it gets the same one, and nothing runs twice. """
+
+    async def transcribed(self, text="what time is it") -> str:
+        turn_id = self.start()
+        self.last = await self.speak(turn_id)
+        await asyncio.gather(self.controller.end(turn_id, self.last), self.deliver_later(text))
+        return turn_id
+
+    async def test_an_end_that_arrives_again_while_the_transcription_is_awaited_joins_it(self):
+        turn_id = self.start()
+        last = await self.speak(turn_id)
+        first, second, taken = await asyncio.gather(self.controller.end(turn_id, last), self.controller.end(turn_id, last),
+                                                    self.deliver_later("hello"))
+        self.assertEqual(first, {"status": "ok", "transcription": "hello"})
+        self.assertEqual(second, first)
+        self.assertEqual(self.queue.items.count(("ts", None)), 1)   # the end of the utterance was sent once
+
+    async def test_if_the_first_end_gives_up_the_repeated_one_still_has_the_transcription(self):
+        turn_id = self.start()
+        last = await self.speak(turn_id)
+        first = asyncio.ensure_future(self.controller.end(turn_id, last))
+        await asyncio.sleep(0.01)
+        second = asyncio.ensure_future(self.controller.end(turn_id, last))
+        await asyncio.sleep(0.01)
+        first.cancel()    # its connection was lost
+        await asyncio.sleep(0.01)
+        self.controller.on_transcription_finished("hello")
+        self.assertEqual(await second, {"status": "ok", "transcription": "hello"})
+
+    async def test_an_end_with_nothing_said_can_be_repeated(self):
+        turn_id = self.start()
+        self.assertEqual(await self.controller.end(turn_id, -1), {"status": "empty"})
+        self.assertEqual(await self.controller.end(turn_id, -1), {"status": "empty"})
+        self.assertEqual(await self.controller.end(turn_id, 4), {"status": "error", "error": "unknown_turn"})
+
+    async def test_an_empty_transcription_can_be_asked_again(self):
+        turn_id = self.start()
+        last = await self.speak(turn_id)
+
+        async def empty():
+            await asyncio.sleep(0.05)
+            return self.controller.on_transcription_empty()
+        first, _ = await asyncio.gather(self.controller.end(turn_id, last), empty())
+        self.assertEqual(first, {"status": "empty"})
+        self.assertEqual(await self.controller.end(turn_id, last), {"status": "empty"})
+
+    async def test_an_end_repeated_after_the_turn_was_cancelled_is_unknown(self):
+        turn_id = await self.transcribed()
+        self.controller.cancel(turn_id)
+        self.assertEqual(await self.controller.end(turn_id, self.last), {"status": "error", "error": "unknown_turn"})
+        self.assertIsNone(self.controller.client_of(turn_id))
+
+    async def test_a_repeated_end_keeps_the_lease_alive(self):
+        turn_id = await self.transcribed()
+        self.clock.advance(15)
+        await self.controller.end(turn_id, self.last)
+        self.clock.advance(15)
+        self.controller.tick()
+        self.assertEqual(self.lock.owner(), "REMOTE")
+
+    async def test_an_answer_asked_again_while_the_chatbot_thinks_joins_it(self):
+        self.controller._clock = self.lock._clock = asyncio.get_running_loop().time
+        turn_id = await self.transcribed()
+        self.host.delay = 0.2
+        first, second = await asyncio.gather(self.controller.answer(turn_id), self.controller.answer(turn_id))
+        self.assertEqual(first["status"], "ok")
+        self.assertEqual(second, first)
+        self.assertEqual(len([c for c in self.host.calls if c[0] == "ask"]), 1)
+        self.assertEqual([c for c in self.host.calls if c[0] == "end"], [("end", Outcome.ANSWERED)])
+
+    async def test_an_answer_asked_again_after_it_was_given_is_the_same_and_belongs_to_the_same_client(self):
+        turn_id = await self.transcribed()
+        first = await self.controller.answer(turn_id)
+        self.assertEqual(self.controller.client_of(turn_id), "zero-1")
+        self.assertEqual(await self.controller.answer(turn_id), first)
+        self.assertEqual(self.lock.owner(), "NONE")
+
+    async def test_the_kept_replies_are_forgotten(self):
         turn_id = await self.transcribed()
         await self.controller.answer(turn_id)
+        self.clock.advance(61)
+        self.controller.tick()
         self.assertEqual(await self.controller.answer(turn_id), {"status": "error", "error": "unknown_turn"})
+        self.assertIsNone(self.controller.client_of(turn_id))
+
+    async def test_only_a_few_replies_are_kept(self):
+        ids = []
+        for _ in range(10):
+            turn_id = await self.transcribed()
+            await self.controller.answer(turn_id)
+            ids.append(turn_id)
+        self.assertIsNone(self.controller.client_of(ids[0]))
+        self.assertEqual(self.controller.client_of(ids[-1]), "zero-1")
+
+    async def test_a_chatbot_that_fails_gives_the_same_error_to_the_calls_that_wait(self):
+        turn_id = await self.transcribed()
+
+        async def broken(text, client_id):
+            await asyncio.sleep(0.05)
+            raise RuntimeError("quota")
+        self.host.ask_chatbot = broken
+        first, second = await asyncio.gather(self.controller.answer(turn_id), self.controller.answer(turn_id))
+        self.assertEqual((first, second), ({"status": "error", "error": "chatbot_error"},) * 2)
+        self.assertEqual([c for c in self.host.calls if c[0] == "end"], [("end", Outcome.FAILED)])
 
 
 class CancelTests(Case):

@@ -139,6 +139,24 @@ this response is delivered (or the Client cancels / the lease expires).
 
 Always allowed, always idempotent. Resets the STT context, releases the lock.
 
+### Repeated calls (a client on a poor network)
+
+A call whose reply was lost is sent again by the Client, so every call of a turn gives the same reply to the same request:
+
+- `audio`: a repeated `seq` is a duplicate, answered `ok`.
+- `end`: the same `last_seq` again joins the wait for the transcription (the end marker goes to the queue once), or gets the
+  stored transcription. A different `last_seq` is another request (`wrong_phase`). If the turn ended with nothing (`empty`),
+  the same `end` gets `empty` again.
+- `answer`: asked again while the chatbot works, it waits for the same task (the chatbot is asked once); asked again after
+  the turn gave the answer, it gets that answer.
+- `cancel`: always.
+
+Only the empty `end` and the `answer` of a turn that is over are kept, for `reply_retention_seconds` (60) and for up to 8
+turns, and only for the client that owned the turn. A failed or cancelled turn is just unknown afterwards.
+
+The Client repeats only when the transport fails (timeout, no connection), waiting 0.5, 1, 2, 2... seconds within
+`client.retry_budget_seconds` (8; `cancel`: 3). `start` is never repeated.
+
 ### `POST /synthesize` (already exists)
 
 The second call: the Client sends the text of the answer and gets its audio, and plays it. The Zero cannot run the voice

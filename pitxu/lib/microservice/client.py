@@ -24,11 +24,16 @@ class Client(PyXavi, MicroserviceBase):
     DEFAULT_CONNECT_TIMEOUT_SECONDS: float = 3
     # How long `/status` may take in total (it is a quick call: Main only reads its state).
     DEFAULT_STATUS_TIMEOUT_SECONDS: float = 5
-    # A chunk of audio that failed in the transport is sent again this many times (Main takes a repeated chunk as a retry).
-    DEFAULT_AUDIO_RETRIES: int = 1
-    DEFAULT_AUDIO_RETRY_DELAY_SECONDS: float = 0.2
-    # A chunk is a fraction of a second of audio: if it does not go through in this time, the link is dead. The worst case
-    # for a chunk is (retries + 1) * this, which must stay far below the 20 s lease that Main gives to a turn.
+    # A call that failed in the transport (not what Main says: that is final) is sent again, waiting a bit more each time
+    # (the last wait repeats), until this many seconds have passed since the first attempt. Every call of a turn is safe to
+    # repeat for Main: a chunk is taken as a duplicate by its seq, and `end`, `answer` and `cancel` give the same reply again.
+    # It must stay far below the 20 s lease that Main gives to a turn. `start` is not repeated: a turn that cannot start
+    # is for the user to know, not to wait.
+    DEFAULT_RETRY_BUDGET_SECONDS: float = 8
+    RETRY_DELAYS_SECONDS: tuple = (0.5, 1, 2)
+    # `cancel` is called while the turn is falling apart: the user must not wait for it long.
+    CANCEL_RETRY_BUDGET_SECONDS: float = 3
+    # A chunk is a fraction of a second of audio: if it does not go through in this time, the link is dead.
     DEFAULT_AUDIO_REQUEST_TIMEOUT_SECONDS: float = 4
     TRANSPORT_ERRORS: tuple = ("timeout", "unreachable")
 
@@ -97,32 +102,49 @@ class Client(PyXavi, MicroserviceBase):
     def send_audio(self, turn_id: str, seq: int, data: bytes) -> dict:
         """ One chunk of audio (raw PCM bytes), numbered from 0. `ok` with the `partial` transcription. """
         payload = {"seq": seq, "data_b64": base64.b64encode(data).decode("utf-8")}
-        retries = max(0, int(self._xconfig.get("client.audio_retries", self.DEFAULT_AUDIO_RETRIES)))
-        delay = float(self._xconfig.get("client.audio_retry_delay_seconds", self.DEFAULT_AUDIO_RETRY_DELAY_SECONDS))
         timeout = float(self._xconfig.get("client.audio_request_timeout_seconds", self.DEFAULT_AUDIO_REQUEST_TIMEOUT_SECONDS))
-        reply = {}
-        for attempt in range(retries + 1):
-            reply = self._turn_request("POST", f"turn/{turn_id}/audio", payload, timeout=timeout)
-            # Only the transport is retried: what Main says is final. Main takes the same seq again as a duplicate: it is fine.
-            if reply.get("status") != "error" or reply.get("error") not in self.TRANSPORT_ERRORS:
-                return reply
-            if attempt < retries:
-                time.sleep(delay)
-        return reply
+        return self._retrying(lambda: self._turn_request("POST", f"turn/{turn_id}/audio", payload, timeout=timeout))
 
     def end_turn(self, turn_id: str, last_seq: int) -> dict:
         """ The audio is over. It waits for the transcription: `ok` with `transcription`, or `empty`. """
-        return self._turn_request("POST", f"turn/{turn_id}/end", {"last_seq": last_seq},
-                                  timeout=self._wait_timeout("client.transcription_wait_seconds", self.DEFAULT_TRANSCRIPTION_WAIT_SECONDS))
+        timeout = self._wait_timeout("client.transcription_wait_seconds", self.DEFAULT_TRANSCRIPTION_WAIT_SECONDS)
+        return self._retrying(lambda: self._turn_request("POST", f"turn/{turn_id}/end", {"last_seq": last_seq}, timeout=timeout))
 
     def answer(self, turn_id: str) -> dict:
         """ The answer of the chatbot: `ok` with `text`, `emotion`, `function_calls` and `end_of_conversation`. """
-        return self._turn_request("GET", f"turn/{turn_id}/answer",
-                                  timeout=self._wait_timeout("client.answer_wait_seconds", self.DEFAULT_ANSWER_WAIT_SECONDS))
+        timeout = self._wait_timeout("client.answer_wait_seconds", self.DEFAULT_ANSWER_WAIT_SECONDS)
+        return self._retrying(lambda: self._turn_request("GET", f"turn/{turn_id}/answer", timeout=timeout))
 
     def cancel(self, turn_id: str) -> dict:
         """ Gives the turn back. Safe to call at any time and twice. """
-        return self._turn_request("POST", f"turn/{turn_id}/cancel", {}, timeout=min(self._request_timeout(), 5))
+        timeout = min(self._request_timeout(), 5)
+        return self._retrying(lambda: self._turn_request("POST", f"turn/{turn_id}/cancel", {}, timeout=timeout),
+                              budget=min(self._retry_budget(), self.CANCEL_RETRY_BUDGET_SECONDS))
+
+    def _retry_budget(self) -> float:
+        return max(0.0, float(self._xconfig.get("client.retry_budget_seconds", self.DEFAULT_RETRY_BUDGET_SECONDS)))
+
+    def _retrying(self, send: callable, budget: float = None) -> dict:
+        """
+        Sends, and sends again while the transport fails and the budget lasts (see DEFAULT_RETRY_BUDGET_SECONDS).
+        What Main says (ok, busy, empty, any error of its own) is returned at once. A call that lasted the whole budget
+        (a long wait that timed out) is not repeated either: Main is not answering, and waiting more would be waiting for nothing.
+        """
+        budget = self._retry_budget() if budget is None else budget
+        began = time.monotonic()
+        reply = send()
+        attempt = 0
+        while reply.get("status") == "error" and reply.get("error") in self.TRANSPORT_ERRORS:
+            delay = self.RETRY_DELAYS_SECONDS[min(attempt, len(self.RETRY_DELAYS_SECONDS) - 1)]
+            if time.monotonic() - began + delay >= budget:
+                break
+            log = getattr(self, "_xlog", None)
+            if log is not None:
+                log.warning(f"🟠 Call failed ({reply.get('error')}: {reply.get('detail', '')}), retrying in {delay}s")
+            time.sleep(delay)
+            attempt += 1
+            reply = send()
+        return reply
 
     def status(self):
         # It has its own timeouts: without them a connection that gets no answer waits for the OS to give up (more than 2

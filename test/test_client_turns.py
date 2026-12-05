@@ -34,6 +34,17 @@ def make_client(config=None, client_id="zero-a", token=TOKEN):
     return client
 
 
+class FakeTime:
+    """ Time that only moves when someone sleeps (or when a request takes `cost` seconds): the retries run in no time. """
+
+    def __init__(self): self.now, self.sleeps = 100.0, []
+    def monotonic(self): return self.now
+    def sleep(self, seconds): self.sleeps.append(seconds); self.now += seconds
+
+    def patched(self):
+        return mock.patch.multiple("time", monotonic=self.monotonic, sleep=self.sleep)
+
+
 class Case(unittest.TestCase):
 
     def call(self, method, response=None, side_effect=None, client=None):
@@ -41,7 +52,7 @@ class Case(unittest.TestCase):
         client = client or make_client()
         with mock.patch("requests.Session.post", return_value=response, side_effect=side_effect) as post, \
                 mock.patch("requests.Session.get", return_value=response, side_effect=side_effect) as get, \
-                mock.patch("time.sleep"):
+                FakeTime().patched():
             return method(client), post, get
 
 
@@ -167,27 +178,86 @@ class AnswersTests(Case):
             self.assertEqual(result, {"status": "error", "error": "bad_response", "http_status": 502}, content)
 
 
-class AudioRetryTests(Case):
-    """ A chunk that fails in the transport is sent again: Main takes the same seq as a duplicate, so it is harmless. """
+class FailingThenOk:
+    """ Post/get mock: the transport fails `failures` times (each attempt takes `cost` seconds), then the reply. """
 
-    def test_a_chunk_that_failed_in_the_transport_is_sent_again(self):
-        sequence = [requests.exceptions.ConnectionError("reset"), Response({"status": "ok", "partial": "hi"})]
-        with mock.patch("requests.Session.post", side_effect=sequence) as post, mock.patch("time.sleep") as sleep:
-            result = make_client().send_audio("t_1", 4, b"\x01\x02")
-        self.assertEqual(result, {"status": "ok", "partial": "hi"})
-        self.assertEqual(post.call_count, 2)
-        self.assertEqual(post.call_args_list[0][1]["json"], post.call_args_list[1][1]["json"])
-        self.assertEqual(post.call_args_list[1][1]["json"]["seq"], 4)
-        sleep.assert_called_once_with(0.2)
+    def __init__(self, fake_time, failures, exception, reply, cost=0):
+        self.fake_time, self.failures, self.exception, self.reply, self.cost, self.calls = fake_time, failures, exception, reply, cost, []
 
-    def test_it_gives_up_after_the_retries(self):
-        with mock.patch("requests.Session.post", side_effect=requests.exceptions.ConnectTimeout("slow")) as post, \
-                mock.patch("time.sleep") as sleep:
-            result = make_client().send_audio("t_1", 0, b"x")
+    def __call__(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        self.fake_time.now += self.cost
+        if len(self.calls) <= self.failures:
+            raise self.exception
+        return Response(self.reply)
+
+
+class RetryTests(Case):
+    """ A call that failed in the transport is sent again with a growing wait, within a budget. Main takes them as repeats. """
+
+    CALLS = (("audio", lambda c: c.send_audio("t_1", 4, b"\x01\x02"), "requests.Session.post"),
+             ("end", lambda c: c.end_turn("t_1", 4), "requests.Session.post"),
+             ("answer", lambda c: c.answer("t_1"), "requests.Session.get"),
+             ("cancel", lambda c: c.cancel("t_1"), "requests.Session.post"))
+
+    def run_call(self, method, patched, failures, exception=None, cost=0, config=None, reply=None):
+        fake = FakeTime()
+        mocked = FailingThenOk(fake, failures, exception or requests.exceptions.ConnectionError("reset"),
+                               reply or {"status": "ok", "partial": "hi"}, cost)
+        with mock.patch(patched, side_effect=mocked), fake.patched():
+            result = method(make_client(config))
+        return result, mocked.calls, fake.sleeps
+
+    def test_every_call_of_a_turn_is_sent_again_after_a_transport_failure(self):
+        for name, method, patched in self.CALLS:
+            result, calls, sleeps = self.run_call(method, patched, failures=1)
+            self.assertEqual(result["status"], "ok", name)
+            self.assertEqual(len(calls), 2, name)
+            self.assertEqual(calls[0][1].get("json"), calls[1][1].get("json"), name)   # the same request
+            self.assertEqual(sleeps, [0.5], name)
+
+    def test_the_wait_grows_and_the_last_one_repeats(self):
+        result, calls, sleeps = self.run_call(self.CALLS[0][1], self.CALLS[0][2], failures=3, config={"client.retry_budget_seconds": 30})
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(sleeps, [0.5, 1, 2])
+        _, _, sleeps = self.run_call(self.CALLS[0][1], self.CALLS[0][2], failures=99, config={"client.retry_budget_seconds": 9})
+        self.assertEqual(sleeps, [0.5, 1, 2, 2, 2])
+
+    def test_it_gives_up_when_the_budget_is_over(self):
+        result, calls, sleeps = self.run_call(self.CALLS[0][1], self.CALLS[0][2], failures=99,
+                                              exception=requests.exceptions.ConnectTimeout("slow"))
         self.assertEqual((result["status"], result["error"]), ("error", "timeout"))
         self.assertIn("ConnectTimeout", result["detail"])
-        self.assertEqual(post.call_count, 2)       # the first one and 1 retry
-        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(sleeps, [0.5, 1, 2, 2, 2])               # 7.5 s of waiting, and the next 2 would not fit in 8
+        self.assertEqual(len(calls), 6)
+
+    def test_the_time_of_the_attempts_counts_in_the_budget(self):
+        # Each attempt takes 3 s (a connect timeout): 3, wait 0.5, 3, wait 1, 3 = 9.5 s; no other wait fits in 8.
+        _, calls, sleeps = self.run_call(self.CALLS[0][1], self.CALLS[0][2], failures=99, cost=3)
+        self.assertEqual((len(calls), sleeps), (3, [0.5, 1]))
+
+    def test_a_call_that_used_the_whole_budget_is_not_repeated(self):
+        for name, method, patched in self.CALLS[1:3]:
+            _, calls, sleeps = self.run_call(method, patched, failures=99, exception=requests.exceptions.ReadTimeout("slow"), cost=45)
+            self.assertEqual((len(calls), sleeps), (1, []), name)
+
+    def test_cancel_does_not_make_the_user_wait_as_much(self):
+        _, calls, sleeps = self.run_call(self.CALLS[3][1], self.CALLS[3][2], failures=99)
+        self.assertEqual(sleeps, [0.5, 1])       # 3 s at most
+        _, _, sleeps = self.run_call(self.CALLS[3][1], self.CALLS[3][2], failures=99, config={"client.retry_budget_seconds": 1})
+        self.assertEqual(sleeps, [0.5])
+
+    def test_the_budget_zero_turns_it_off(self):
+        for name, method, patched in self.CALLS:
+            _, calls, sleeps = self.run_call(method, patched, failures=99, config={"client.retry_budget_seconds": 0})
+            self.assertEqual((len(calls), sleeps), (1, []), name)
+
+    def test_what_main_says_is_final_and_is_not_retried(self):
+        for body in ({"status": "error", "error": "wrong_phase"}, {"status": "error", "error": "unknown_turn"},
+                     {"status": "busy"}, {"status": "empty"}, {"status": "ok", "partial": ""}):
+            for name, method, patched in self.CALLS:
+                result, calls, sleeps = self.run_call(method, patched, failures=0, reply=body)
+                self.assertEqual((result, len(calls), sleeps), (body, 1, []), (name, body))
 
     def test_a_chunk_has_a_short_timeout_and_the_others_keep_theirs(self):
         with mock.patch("requests.Session.post", return_value=Response({"status": "ok", "partial": ""})) as post:
@@ -198,40 +268,17 @@ class AudioRetryTests(Case):
         self.assertEqual(post.call_args_list[1][1]["timeout"], (2, 2))
         self.assertEqual(post.call_args_list[2][1]["timeout"], (3, 10))
 
-    def test_the_retries_come_from_the_config(self):
-        for retries, calls in ((0, 1), (1, 2), (4, 5)):
-            with mock.patch("requests.Session.post", side_effect=requests.exceptions.ConnectionError()) as post, mock.patch("time.sleep"):
-                make_client({"client.audio_retries": retries}).send_audio("t_1", 0, b"x")
-            self.assertEqual(post.call_count, calls, retries)
-
-    def test_the_delay_comes_from_the_config(self):
-        with mock.patch("requests.Session.post", side_effect=requests.exceptions.ConnectionError()), mock.patch("time.sleep") as sleep:
-            make_client({"client.audio_retry_delay_seconds": 0.5}).send_audio("t_1", 0, b"x")
-        sleep.assert_called_with(0.5)
-
-    def test_what_main_says_is_final_and_is_not_retried(self):
-        for body in ({"status": "error", "error": "wrong_phase"}, {"status": "error", "error": "unknown_turn"},
-                     {"status": "busy"}, {"status": "ok", "partial": ""}):
-            with mock.patch("requests.Session.post", return_value=Response(body)) as post, mock.patch("time.sleep") as sleep:
-                result = make_client().send_audio("t_1", 0, b"x")
-            self.assertEqual(result, body)
-            self.assertEqual(post.call_count, 1, body)
-            sleep.assert_not_called()
+    def test_start_is_never_retried(self):
+        result, calls, sleeps = self.run_call(lambda c: c.start_turn(), "requests.Session.post", failures=99)
+        self.assertEqual((result["error"], len(calls), sleeps), ("unreachable", 1, []))
 
     def test_without_credentials_there_is_nothing_to_retry(self):
-        with mock.patch("requests.Session.post") as post, mock.patch("time.sleep") as sleep:
+        fake = FakeTime()
+        with mock.patch("requests.Session.post") as post, fake.patched():
             result = make_client(token=None).send_audio("t_1", 0, b"x")
         self.assertEqual(result, {"status": "error", "error": "no_credentials"})
         post.assert_not_called()
-        sleep.assert_not_called()
-
-    def test_the_other_calls_are_not_retried(self):
-        # Asking for a second turn, ending twice or asking twice for the answer would not be the same request for Main.
-        for method, patched in ((lambda c: c.start_turn(), "requests.Session.post"), (lambda c: c.end_turn("t", 0), "requests.Session.post"),
-                                (lambda c: c.answer("t"), "requests.Session.get"), (lambda c: c.cancel("t"), "requests.Session.post")):
-            with mock.patch(patched, side_effect=requests.exceptions.ConnectionError()) as request, mock.patch("time.sleep"):
-                method(make_client())
-            self.assertEqual(request.call_count, 1)
+        self.assertEqual(fake.sleeps, [])
 
 
 class BaseCompatibilityTests(Case):

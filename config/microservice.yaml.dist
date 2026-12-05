@@ -46,14 +46,14 @@ client:
   # [Integer] The calls to Main reuse one connection while they come in a burst (the chunks of a turn). A connection that rested
   # longer than this is not reused (a hotspot or a router forgets the idle ones). 0 opens a new connection every time. Defaults to 20
   keepalive_idle_seconds: 20
-  # [Integer] How many times a chunk of audio that failed in the transport is sent again (Main takes it as a duplicate if it
-  # had arrived). 0 disables it.
-  audio_retries: 1
-  # [Float] Seconds between those retries.
-  audio_retry_delay_seconds: 0.2
+  # [Float] A call of a turn (audio chunk, end, answer, cancel) that failed in the transport (not what Main says, that is
+  # final) is sent again, waiting 0.5, 1, 2, 2... seconds, until this many seconds passed since the first attempt. Main takes
+  # every one of them as safe to repeat (a duplicate chunk, or the same reply again). A call that already used the whole
+  # budget is not repeated. Keep it far below the 20 s that Main gives to a turn. 0 disables it. `cancel` uses at most 3.
+  # `start` is never repeated. Defaults to 8
+  retry_budget_seconds: 8
   # [Float] Seconds to wait for the answer of one chunk of audio. A chunk is a fraction of a second: if Main does not
-  # answer in this time the link is dead, and waiting longer only freezes the button. Worst case for a chunk:
-  # (audio_retries + 1) * this, which must stay far below the 20 s that Main gives to a turn.
+  # answer in this time the link is dead, and waiting longer only freezes the button.
   audio_request_timeout_seconds: 4
   # [Integer] Seconds of audio that may wait to be sent while the user speaks. If the network is so slow that it fills,
   # the turn is cancelled ("the network is too slow").
