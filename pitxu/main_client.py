@@ -302,8 +302,8 @@ class MainClient(BaseMain):
         self._show_network_effect()
 
     def turn_transcribed(self, question: str):
-        self._interaction.unset_communication_busy()
-        self._networking_shown = False
+        # The network flag stays UP: the Client now asks Main for the answer (a call that waits for the chatbot), and that is
+        #   network too. It goes down in turn_answered (or turn_goodbye), right before the voice is asked for.
         self._log_debug("💬 Recognised dictate: " + question)
         # The thinking animation and the chatbot flag are up since the release (see _show_network_effect).
         # The question is shown while thinking.
@@ -314,11 +314,13 @@ class MainClient(BaseMain):
         return self._text_has_exit_intention(question)
 
     def turn_goodbye(self, question: str):
+        self._end_network_stage()
         self._interaction.unset_chatbot_busy()
         self._interaction.say(self._goodbye_sentence)
 
     def turn_answered(self, question: str, answer: dict) -> bool:
         """ Reacts to what Main answered (animation, tools) and says it. True if the conversation is over. """
+        self._end_network_stage()
         self._interaction.unset_chatbot_busy()
         chat_response = ChatbotResponse.from_dict({
             "text": answer.get("text", ""),
@@ -495,6 +497,15 @@ class MainClient(BaseMain):
         #   is transcribed and answered, not only for the last part. The same stage, so the same single registration.
         self._interaction.show_thinking()
         self._interaction.set_chatbot_busy()
+
+    def _end_network_stage(self):
+        """
+        The audio, the transcription and the answer of Main are one network stage for the user, from the release on. It ends
+        when the answer is here: the flag goes down BEFORE the voice is asked for, as `Interaction.say` waits for it to
+        go busy (the speech synthesis raises it again) and idle. Next stage, next registration of the effect.
+        """
+        self._interaction.unset_communication_busy()
+        self._networking_shown = False
 
     def _stop_listening(self):
         """ The microphone is closed (and its stream stopped). Safe to call when it already is. """

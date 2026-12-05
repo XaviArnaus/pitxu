@@ -12,7 +12,7 @@ from pitxu.lib.core.client_turn import ClientTurn
 
 FILE = "pitxu/main_client.py"
 NAMES = ["turn_starting", "turn_connection_lost", "turn_connection_back", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
-         "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening", "_show_network_effect",
+         "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening", "_show_network_effect", "_end_network_stage",
          "_turn_message", "_show_hold_bar_now", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
          "_microphone_callback", "_turn_sample_rate", "turn_empty", "_open_listening_window", "_close_listening_window", "_skip_listening",
          "_after_listening_phase_ended", "_on_speech_start", "_on_speech_end", "_initialize_listener"]
@@ -258,7 +258,10 @@ class StepsTests(unittest.TestCase):
     def test_the_network_effect_can_be_shown_again_in_the_next_stage_and_turn(self):
         holder = make()
         holder.turn_audio_ended(); holder.turn_transcribed("hi")
-        holder.turn_audio_ended()
+        holder.turn_audio_ended()                       # the answer is not here yet: the stage goes on, no second registration
+        self.assertEqual(names(holder).count("show_networking"), 1)
+        holder.turn_answered("hi", {"text": "Hello", "emotion": "calm", "function_calls": []})
+        holder.turn_audio_ended()                       # the answer was here: next stage
         self.assertEqual(names(holder).count("show_networking"), 2)
         holder.turn_failed("timeout", {}); holder.turn_audio_ended()
         self.assertEqual(names(holder).count("show_networking"), 3)
@@ -270,10 +273,30 @@ class StepsTests(unittest.TestCase):
         holder = make()
         holder.turn_transcribed("what time is it")
         order = names(holder)
-        self.assertIn("unset_communication_busy", order)
         self.assertIn("show_arbitrary_text_on_foreground_while_thinking", order)
         self.assertNotIn("show_thinking", order)
         self.assertNotIn("set_chatbot_busy", order)
+
+    def test_the_network_stays_flagged_from_the_release_until_the_answer_is_here(self):
+        # The Client asks Main for the answer (it waits for the chatbot): that is network, and the effect must not disappear.
+        holder = make()
+        holder.turn_audio_ended(); holder.turn_processing(); holder.turn_transcribed("what time is it")
+        self.assertNotIn("unset_communication_busy", names(holder))
+        self.assertTrue(holder._networking_shown)
+        holder.turn_answered("what time is it", {"text": "It is ten.", "emotion": "calm", "function_calls": []})
+        order = names(holder)
+        self.assertIn("unset_communication_busy", order)
+        # It is down BEFORE the voice is asked for: say waits for the flag to go busy and idle.
+        self.assertLess(order.index("unset_communication_busy"), order.index("deliver"))
+        self.assertFalse(holder._networking_shown)
+
+    def test_the_goodbye_also_ends_the_network_stage_before_saying(self):
+        holder = make()
+        holder.turn_audio_ended(); holder.turn_transcribed("exit")
+        holder.turn_goodbye("exit")
+        order = names(holder)
+        self.assertLess(order.index("unset_communication_busy"), order.index("say"))
+        self.assertFalse(holder._networking_shown)
 
     def test_the_exit_words_are_asked_to_the_parent(self):
         holder = make(exit_words=("exit",))
