@@ -86,6 +86,7 @@ class Case(unittest.TestCase):
     def make(self, main=None, ui=None, **kwargs):
         self.main, self.ui = main or Main(), ui or Ui()
         kwargs.setdefault("tail_seconds", 0)
+        kwargs.setdefault("batch_seconds", 0)   # the tests count chunks of CHUNK bytes; the batching has its own tests
         self.turn = ClientTurn(self.main, self.ui, sample_rate=16000, logger=Log(), **kwargs)
         return self.turn
 
@@ -665,6 +666,66 @@ class CloseTests(Case):
         self.turn.close()
         self.assertEqual(self.turn.state, TurnState.IDLE)
         self.assertIn(("cancel", "t_1"), main.calls)
+
+
+class BatchingTests(Case):
+    """ What waited during a slow call goes in one bigger chunk (whole chunks of Main's size), under one seq. """
+
+    class SlowFirstMain(Main):
+        """ The first chunk takes as long as the test wants (`arrived` tells it is in, `go` lets it return). """
+        def __init__(self):
+            super().__init__()
+            self.arrived, self.go = threading.Event(), threading.Event()
+        def send_audio(self, turn_id, seq, data):
+            if seq == 0:
+                self.arrived.set()
+                self.go.wait(5)
+            return super().send_audio(turn_id, seq, data)
+
+    def slow_first_turn(self, backlog: bytes, **kwargs):
+        main = self.SlowFirstMain()
+        self.make(main=main, **kwargs)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"0" * CHUNK)
+        self.assertTrue(main.arrived.wait(3))
+        self.turn.feed(backlog)             # waits while the first call takes its time
+        main.go.set()
+        self.wait_for(lambda: len(main.sent) >= 2)
+        self.turn.on_button_released()
+        self.wait_idle()
+        return main
+
+    def test_the_backlog_goes_in_bigger_chunks_up_to_the_limit_and_nothing_is_lost(self):
+        backlog = b"".join(bytes([65 + i]) * CHUNK for i in range(5))      # 5 chunks wait
+        main = self.slow_first_turn(backlog, batch_seconds=12 / 16000)     # at most 12 samples = 24 bytes = 3 chunks per call
+        self.assertEqual([len(data) for data in main.sent], [8, 24, 16])
+        self.assertEqual(b"".join(main.sent), b"0" * CHUNK + backlog)
+        self.assertEqual(main.calls, ["start", ("audio", 0), ("audio", 1), ("audio", 2), ("end", 2), "answer"])
+
+    def test_without_batching_it_is_one_chunk_per_call_as_always(self):
+        main = self.slow_first_turn(b"x" * (CHUNK * 3), batch_seconds=0)
+        self.assertEqual([len(data) for data in main.sent], [8, 8, 8, 8])
+
+    def test_with_nothing_waiting_a_chunk_goes_alone(self):
+        self.make(batch_seconds=1.5)
+        self.press_and_wait_streaming()
+        self.turn.feed(b"x" * CHUNK)
+        self.wait_for(lambda: len(self.main.sent) == 1)
+        self.turn.on_button_released()
+        self.wait_idle()
+        self.assertEqual([len(data) for data in self.main.sent], [8])
+
+    def test_a_chunk_is_whole_chunks_of_mains_size_and_never_over_what_main_takes(self):
+        turn = ClientTurn(Main(), Ui(), sample_rate=16000, logger=Log(), batch_seconds=100)
+        self.assertEqual(turn._next_chunk_size(10 ** 6, 4000), 4000 * 16)      # 64000 bytes: under the 64 KiB of Main
+        self.assertEqual(turn._next_chunk_size(4000 * 3 + 100, 4000), 4000 * 3)
+        self.assertEqual(turn._next_chunk_size(4000, 4000), 4000)
+        off = ClientTurn(Main(), Ui(), sample_rate=16000, logger=Log(), batch_seconds=0)
+        self.assertEqual(off._next_chunk_size(10 ** 6, 4000), 4000)
+
+    def test_a_chunk_asked_bigger_than_the_batch_still_goes_whole(self):
+        turn = ClientTurn(Main(), Ui(), sample_rate=16000, logger=Log(), batch_seconds=0.01)    # 320 bytes
+        self.assertEqual(turn._next_chunk_size(9000, 4000), 4000)
 
 
 if __name__ == "__main__":

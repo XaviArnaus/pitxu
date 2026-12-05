@@ -81,12 +81,17 @@ class ClientTurn:
     #   sees that the link is back before the microphone opens.
     DEFAULT_START_RETRY_SECONDS = 1.0
     DEFAULT_CONNECTED_SECONDS = 1.0
+    # When the audio waits because a call was slow, the backlog goes in fewer, bigger chunks (see `_next_chunk_size`). The most
+    #   audio in one of them, and the most that Main takes in one chunk (RemoteTurnController.max_chunk_bytes).
+    DEFAULT_BATCH_SECONDS = 1.5
+    MAX_BATCH_BYTES = 64 * 1024
 
     def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
                  tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None,
                  is_held: callable = None, max_seconds: float = DEFAULT_MAX_SECONDS,
                  release_grace_seconds: float = DEFAULT_RELEASE_GRACE_SECONDS,
-                 start_retry_seconds: float = DEFAULT_START_RETRY_SECONDS, connected_seconds: float = DEFAULT_CONNECTED_SECONDS):
+                 start_retry_seconds: float = DEFAULT_START_RETRY_SECONDS, connected_seconds: float = DEFAULT_CONNECTED_SECONDS,
+                 batch_seconds: float = DEFAULT_BATCH_SECONDS):
         """
         Args:
             client: The microservice `Client` (its turn calls).
@@ -103,7 +108,10 @@ class ClientTurn:
             release_grace_seconds (float): The pin must read "not held" this long, without a release event, to end the audio.
             start_retry_seconds (float): With the link down and the button held, every how many seconds the turn is asked again.
             connected_seconds (float): When it works again, how long the user sees it before the microphone opens.
+            batch_seconds (float): When audio waits (the link is slow), it goes in chunks of up to this many seconds instead of
+                one by one. With nothing waiting nothing changes. 0 or less: always one chunk at a time.
         """
+        self._max_batch_bytes = min(int(self._bytes_of(batch_seconds, sample_rate)), self.MAX_BATCH_BYTES)
         self._start_retry_seconds = max(0.01, float(start_retry_seconds))
         self._connected_seconds = max(0.0, float(connected_seconds))
         self._is_held = is_held
@@ -413,8 +421,11 @@ class ClientTurn:
 
             drained = self._drain_into(buffer)
             while len(buffer) >= chunk_bytes:
-                seq, last_partial = self._send(turn_id, seq, bytes(buffer[:chunk_bytes]), last_partial)
-                del buffer[:chunk_bytes]
+                size = self._next_chunk_size(len(buffer), chunk_bytes)
+                seq, last_partial = self._send(turn_id, seq, bytes(buffer[:size]), last_partial)
+                del buffer[:size]
+                # What waited while the call took its time is in the queue now.
+                self._drain_into(buffer)
 
             if finishing:
                 # What is left of the last block goes too (whole samples only).
@@ -427,6 +438,20 @@ class ClientTurn:
             if not drained:
                 self._wakeup.wait(timeout=self.POLL_SECONDS)
                 self._wakeup.clear()
+
+    @staticmethod
+    def _bytes_of(seconds: float, sample_rate: int) -> int:
+        """ Bytes of whole samples (16 bit mono) in some seconds. """
+        return max(int(float(seconds or 0) * int(sample_rate)), 0) * 2
+
+    def _next_chunk_size(self, waiting: int, chunk_bytes: int) -> int:
+        """
+        How many bytes go in the next chunk. Normally the size that Main asks (`chunk_bytes`). When more than that is waiting
+        the link was slow, and sending the backlog one chunk per call would only make it slower (every call costs a round
+        trip): it goes in one call, in whole chunks of Main's size, up to `batch_seconds`. Main takes any size up to its limit.
+        """
+        fits = self._max_batch_bytes // chunk_bytes
+        return chunk_bytes * max(min(waiting // chunk_bytes, fits), 1)
 
     def _end_if_not_held_or_too_long(self, began: float):
         """ The safety nets of the release: the button is read (its event may be lost), and the audio has a limit. """

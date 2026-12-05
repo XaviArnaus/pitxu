@@ -200,7 +200,9 @@ The press means what the turn is doing (`pitxu/lib/core/client_turn.py`):
 
 How it goes: the button and the audio callbacks never block (they note the press, or queue audio); one worker thread per turn
 does the calls to Main in order. The audio waits in a queue of `client.audio_queue_seconds`: if the network is so slow that
-it fills, the turn is cancelled ("the network is too slow"). After the release the audio goes on for
+it fills, the turn is cancelled ("the network is too slow"). When audio waits (a slow call), the backlog goes in one bigger
+chunk under one `seq` (up to `client.audio_batch_seconds`, in whole chunks of the size Main asked), so every slow round trip
+clears more; with nothing waiting a chunk goes alone, as always. A repeated `seq` carries the same bytes. After the release the audio goes on for
 `client.end_tail_seconds` so the end of the sentence is not cut. Any failure after `start` gives the turn back to Main with
 `cancel`, and a closing Client cancels the turn in course; the lease of Main covers a Client that dies.
 

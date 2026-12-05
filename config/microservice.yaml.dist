@@ -58,6 +58,10 @@ client:
   # [Integer] Seconds of audio that may wait to be sent while the user speaks. If the network is so slow that it fills,
   # the turn is cancelled ("the network is too slow").
   audio_queue_seconds: 8
+  # [Float] When audio waits to be sent (a slow link), it goes in bigger chunks, up to this many seconds of audio per call,
+  # instead of one small chunk per call: the backlog clears faster. With nothing waiting nothing changes. Main takes up to
+  # 2 s per chunk, so keep it below. 0: always one chunk at a time. Defaults to 1.5
+  audio_batch_seconds: 1.5
   # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
   end_tail_seconds: 0.5
   # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.
