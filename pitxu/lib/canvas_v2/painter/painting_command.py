@@ -145,6 +145,8 @@ class AnimationsCommand(PaintingCommand):
     LISTENING: str = "LISTENING"
     # The animation of the countdown when it has its own: the user can press, but nobody listens yet.
     WAITING: str = "WAITING"
+    # The animation that goes with an error, for as long as the error is shown.
+    ERROR: str = "ERROR"
 
     def __init__(self, command: str):
         available_commands = [
@@ -153,6 +155,7 @@ class AnimationsCommand(PaintingCommand):
             self.EMOTION,
             self.LISTENING,
             self.WAITING,
+            self.ERROR,
             self.CLEAR,
         ]
         super(AnimationsCommand, self).__init__(command, available_commands)

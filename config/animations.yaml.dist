@@ -59,6 +59,10 @@ animations:
   # Then `listening` is shown from the press, while the microphone is open. Any animation of the `map` or the `composites`.
   # Not set (comment it out): the countdown shows `listening`, as it always did (what Main does). "" (empty quotes): none.
   # hold_time: eyes
+  # [String] The animation shown in the animations area while an error is shown (for the same time as the error text, see
+  # `<display>.delays.error`). It takes the place of whatever animation was there (listening, waiting, thinking).
+  # Any animation of the `map` or the `composites`. Not set (comment it out): the error shows no animation, as it always did.
+  # error: cross
   # [String] The animation shown with an announcement that Pitxu starts by itself (a reminder), from before it is said until
   # it leaves the screen. Any animation of the `map` or the `composites`. Empty for none.
   reminder: reminder

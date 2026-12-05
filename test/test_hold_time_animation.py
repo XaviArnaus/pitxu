@@ -11,7 +11,7 @@ from pitxu.lib.canvas_v2.painter.painting_command import AnimationsCommand
 
 FILE = "pitxu/lib/canvas_v2/visualizer.py"
 NAMES = ["_animation_name", "_listening_animation_name", "_hold_time_animation", "_animation_paint", "_show_hold_time_animation",
-         "listening_started", "listening_ended", "_end_waiting_animation", "_end_listening_animation"]
+         "listening_started", "listening_ended", "_end_waiting_animation", "_end_listening_animation", "_show_error_animation"]
 
 
 class Paint:
@@ -62,6 +62,7 @@ Base = methods_of(FILE, NAMES, {
 class Visualizer(Base):
     LISTENING_PAINT_NAME = "ListeningAnimationPaint"
     WAITING_PAINT_NAME = "WaitingAnimationPaint"
+    ERROR_PAINT_NAME = "ErrorAnimationPaint"
 
     def __init__(self, config, shown=(), available=("listening", "eyes")):
         self._xconfig, self._xlog = Config(config), logging.getLogger("t")
@@ -127,10 +128,33 @@ class ListeningTests(unittest.TestCase):
         self.assertEqual(sorted(visualizer.painter.removed), sorted([("WaitingAnimationPaint", AnimationsCommand.WAITING),
                                                                       ("ListeningAnimationPaint", AnimationsCommand.LISTENING)]))
 
-    def test_the_dist_documents_the_key_commented_out_so_main_keeps_its_behaviour(self):
+    def test_the_dist_documents_the_keys_commented_out_so_main_keeps_its_behaviour(self):
         source = read_file(os.path.join(REPO, "config/animations.yaml.dist"))
-        self.assertIn("# hold_time: eyes", source)
-        self.assertNotIn("\n  hold_time:", source)
+        for key, example in (("hold_time", "eyes"), ("error", "cross")):
+            self.assertIn(f"# {key}: {example}", source)
+            self.assertNotIn(f"\n  {key}:", source)
+
+
+class ErrorAnimationTests(unittest.TestCase):
+
+    def test_an_error_shows_its_animation_for_as_long_as_the_error(self):
+        visualizer = Visualizer({"animations.error": "eyes"})
+        visualizer._show_error_animation(3.0)
+        paint = visualizer.painter.painted[0][Queue.ANIMATIONS]
+        self.assertEqual((paint.name, paint.command.command), ("ErrorAnimationPaint", AnimationsCommand.ERROR))
+        self.assertEqual(paint.kwargs["maintain_paint_for_seconds"], 3.0)
+        self.assertEqual(paint.kwargs["drawing_callback_parameters"], {"animation": "eyes"})
+
+    def test_it_does_not_wait_for_a_free_area_the_painter_replaces_what_stays(self):
+        visualizer = Visualizer({"animations.error": "eyes"}, shown=("ListeningAnimationPaint",))
+        visualizer._show_error_animation(3.0)
+        self.assertEqual(visualizer.painted_names(), ["ErrorAnimationPaint"])
+
+    def test_without_the_key_or_with_an_animation_that_is_not_there_nothing_is_shown(self):
+        for config in ({}, {"animations.error": ""}, {"animations.error": "nope"}):
+            visualizer = Visualizer(config)
+            visualizer._show_error_animation(3.0)
+            self.assertEqual(visualizer.painter.painted, [], config)
 
 
 if __name__ == "__main__":

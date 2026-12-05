@@ -488,8 +488,20 @@ class Visualizer(PyXavi):
             )
         )
     
+    def _show_error_animation(self, for_seconds: float):
+        """
+        The animation of an error (`animations.error`, none if not set) in the animations area, for as long as the error is shown.
+        Whatever animation was there without a flag (the listening or the waiting one) gives way: the painter replaces it.
+        """
+        animation_name = self._animation_name("animations.error")
+        if animation_name is None:
+            return
+        paint = self._animation_paint(self.ERROR_PAINT_NAME, AnimationsCommand.ERROR, animation_name, "emotion", for_seconds=for_seconds)
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
+
     def error(self, params: dict):
 
+        self._show_error_animation(params.get("for_seconds", self.DEFAULT_FOREGROUND_MAINTAIN_SECONDS))
         self.painter.paint(
             PaintObject(
                 paints_by_queue={
@@ -1021,6 +1033,8 @@ class Visualizer(PyXavi):
 
     # The animation of the countdown when it has its own (`animations.hold_time`): the user can press, but nobody listens yet.
     WAITING_PAINT_NAME: str = "WaitingAnimationPaint"
+    # The animation that goes with an error (`animations.error`).
+    ERROR_PAINT_NAME: str = "ErrorAnimationPaint"
 
     def _animation_name(self, key: str, default: str = None) -> str | None:
         """ The animation that a key of the config names. None if there is none, or it is not available (said once). """
@@ -1055,9 +1069,13 @@ class Visualizer(PyXavi):
             return self._listening_animation_name(), False
         return self._animation_name("animations.hold_time"), True
 
-    def _animation_paint(self, name: str, command: str, animation_name: str, delay_key: str) -> AnimationPaint:
-        """ An animation of the animations area that has no flag to live by: it stays until it is taken away, or another takes the area. """
+    def _animation_paint(self, name: str, command: str, animation_name: str, delay_key: str, for_seconds: float = None) -> AnimationPaint:
+        """
+        An animation of the animations area that has no flag to live by: it stays until it is taken away, or another takes the area.
+        With `for_seconds` the painter takes it away after that time (it counts from the moment that it is on screen).
+        """
         return AnimationPaint(
+            maintain_paint_for_seconds=for_seconds,
             name=name,
             command=AnimationsCommand(command),
             loop_iterations=self.animations.get_animation(animation_name).get_frame_count() - 1,
