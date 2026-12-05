@@ -134,17 +134,25 @@ class DsiLcd(XprocessDisplayCombined):
     def idle(self):
         pass
     
-    def show_error(self, text: str, for_seconds: float = 3.0):
+    # How long every error stays when `<display>.delays.error` is not configured.
+    DEFAULT_ERROR_SECONDS: float = 5.0
+
+    def _error_seconds(self) -> float:
+        """ The time of every error: it comes from the config (`<display>.delays.error`), the callers do not choose it. """
+        seconds = self.interaction_delays.get("error")
+        return self.DEFAULT_ERROR_SECONDS if seconds is None else seconds
+
+    def show_error(self, text: str):
         # Draw the error splash screen
+        for_seconds = self._error_seconds()
         self._xlog.info(f"👀 Showing error screen for {for_seconds} seconds")
-        
+
         param = {
             "text": text,
             "font_size": self.canvas.FONT_SIZE_MEDIUM,
-            "font_header_size": self.canvas.FONT_SIZE_BIG
+            "font_header_size": self.canvas.FONT_SIZE_BIG,
+            "for_seconds": for_seconds
         }
-        if for_seconds is None:
-            param["for_seconds"] = self.interaction_delays.get("error", 3.0)
 
         self.visualizer.error(param)
 

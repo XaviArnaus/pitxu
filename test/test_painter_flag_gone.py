@@ -24,7 +24,7 @@ class Area:
 
 
 def make(areas, flags):
-    painter = methods_of(FILE, ["_drop_paints_whose_flag_is_gone"], {})()
+    painter = methods_of(FILE, ["_drop_paints_whose_flag_is_gone", "_flag_is_gone"], {"BasePaint": object})()
     painter.areas = areas
     painter.painter_shared_memory = types.SimpleNamespace(shared_memory=types.SimpleNamespace(read_shared_memory_flag=lambda flag: flags[flag]))
     painter.removed = []

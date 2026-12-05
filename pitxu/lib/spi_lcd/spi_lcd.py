@@ -159,12 +159,12 @@ for _name in SpiLcd.STATUS_METHODS:
 del _name, _names, _group, _parent
 
 
-def _show_error_and_protect_it(self, text: str, for_seconds: float = 3.0):
+def _show_error_and_protect_it(self, text: str):
     """ An error that is shown keeps its place for as long as it lasts: the answers that come meanwhile are not shown over it. """
     shown = self._is_area_enabled(DisplayArea.MESSAGES) and self._is_group_allowed("error")
-    result = _show_error_when_the_area_is_shown(self, text, for_seconds)
+    result = _show_error_when_the_area_is_shown(self, text)
     if shown:
-        self._error_protected_until = time.monotonic() + float(for_seconds or 0)
+        self._error_protected_until = time.monotonic() + float(self._error_seconds())
     return result
 
 

@@ -890,22 +890,11 @@ class Painter(PyXavi):
         paint would stay on screen for ever (a scanner at idle, a mouth that never comes because the scanner is in front).
         So the loop also looks at the flag itself: a paint whose flag is not at its value is not there any more.
         """
-        try:
-            shared_memory = self.painter_shared_memory.shared_memory
-        except AttributeError:
-            return
         for queue_name, area in self.areas.items():
             for paint in list(area.paints):
-                flag = paint.while_shared_memory_flag
-                if flag is None or paint.while_shared_memory_flag_value is None:
+                if not self._flag_is_gone(paint):
                     continue
-                try:
-                    live_value = shared_memory.read_shared_memory_flag(flag)
-                except Exception:
-                    continue
-                if live_value == paint.while_shared_memory_flag_value:
-                    continue
-                self._log_debug(f"🧹 [{paint.name}] in [{queue_name}] lives while its flag is [{paint.while_shared_memory_flag_value}], but it is [{live_value}]. Removing it.")
+                self._log_debug(f"🧹 [{paint.name}] in [{queue_name}] lives while its flag is [{paint.while_shared_memory_flag_value}], but it is not any more. Removing it.")
                 self.timings.count(f"flag_gone_removed:{queue_name}")
                 if area.current() is paint:
                     self._remove_interaction(interaction=paint, queue_name=queue_name)

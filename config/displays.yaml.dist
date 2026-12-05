@@ -144,7 +144,7 @@ lcd:
     idle_status_foreground_notification: 15.0
     # [Float] Time showing the "startup splash" screen. Defaults to 3.0 secs
     startup_splash: 4.0
-    # [Float] Time showing an error message in the foreground. Defaults to 3.0 secs
+    # [Float] Time showing an error message in the foreground. Every error stays this long, the callers do not choose it. Defaults to 3.0 secs
     error: 3.0
     # [Float] General delay between frames when animating. Defaults to 0.05 secs
     default_delay_between_frames: 0.05
@@ -262,13 +262,13 @@ dsi_lcd:
     # [Float] Time showing the "startup splash" screen. Defaults to 3.0 secs
     startup_splash: 4.0
     # [Float] Time showing a code block in the foreground. Defaults to 10.0 secs
-    code_block_foreground_notification: 10.0
+    code_block: 10.0
     # [Float] Time showing a text block in the foreground. Defaults to 10.0 secs
-    text_block_foreground_notification: 10.0
+    text_block: 10.0
     # [Float] Time showing the idle status in the foreground. Defaults to 10.0 secs
     idle_status_foreground_notification: 15.0
-    # [Float] Time showing an error message in the foreground. Defaults to 3.0 secs
-    error: 3.0
+    # [Float] Time showing an error message in the foreground. Every error stays this long, the callers do not choose it. Defaults to 5.0 secs
+    error: 5.0
     # [Float] General delay between frames when animating. Defaults to 0.05 secs
     default_delay_between_frames: 0.05
     # [Float] Delay for the "thinking" animation frames. Defaults to default_delay_between_frames

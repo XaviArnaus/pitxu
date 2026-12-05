@@ -131,10 +131,7 @@ class MainClient(BaseMain):
                         if not already_shown_connectivity_error:
                             # No connectivity, show an error and wait for connectivity to be back.
                             error_message = self._xconfig.get("language.connectivity_error." + self._xparams.get("language"))
-                            self._interaction.show_error(
-                                text=error_message,
-                                for_seconds=5
-                            )
+                            self._interaction.show_error(text=error_message)
                             already_shown_connectivity_error = True
 
                         await asyncio.sleep(self._seconds_before_check_within_interaction)
@@ -145,7 +142,7 @@ class MainClient(BaseMain):
                 if not self._client.has_credentials():
                     self._xlog.error("🛑 PITXU_CLIENT_ID and PITXU_SERVER_TOKEN are not in the .env: Main will not accept this Client. "
                                      "`bin/pitxu generate_token <client_id>` in Main gives them.")
-                    self._interaction.show_error(text=self._turn_message("no_credentials"), for_seconds=8)
+                    self._interaction.show_error(text=self._turn_message("no_credentials"))
 
                 # Welcome greeting
                 sw_greeting = self._stopwatch.start(name="greeting")
@@ -305,7 +302,7 @@ class MainClient(BaseMain):
         self._interaction.unset_chatbot_busy()
         self._interaction.clear_foreground_display()
         message = self._turn_message(kind, reply)
-        self._interaction.show_error(text=message, for_seconds=5)
+        self._interaction.show_error(text=message)
         if kind == "nothing_heard":
             # It is also said, as it always was: the user may not be looking.
             self._interaction.say(message)

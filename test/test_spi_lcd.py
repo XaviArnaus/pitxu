@@ -88,7 +88,7 @@ class PortraitDisplayTests(unittest.TestCase):
         self.assertEqual(seen[0][0]["for_seconds"], 15.0)
 
     def test_an_error_is_not_shown_but_it_is_not_lost_either(self):
-        self.display.show_error("I can't connect", 5)
+        self.display.show_error("I can't connect")
         self.assertEqual(self.display.calls, [])
         self.assertEqual(len(self.display._xlog.warnings), 1)
         self.assertIn("I can't connect", self.display._xlog.warnings[0])
@@ -111,7 +111,7 @@ class GridDisplayTests(unittest.TestCase):
 
     def test_the_foreground_reaches_the_visualizer(self):
         self.display.show_arbitrary_text_on_foreground({"text": "hello"})
-        self.display.show_error("oops", 3)
+        self.display.show_error("oops")
         self.display.show_status_line({"entries": []})
         self.assertEqual(self.display.calls, ["arbitrary_text", "error", "show_status_line"])
 
@@ -120,7 +120,7 @@ class GridDisplayTests(unittest.TestCase):
         self.assertEqual(self.display.calls, ["arbitrary_text_while_idle"])
 
     def test_nothing_is_ignored_so_nothing_is_warned(self):
-        self.display.show_error("oops", 3)
+        self.display.show_error("oops")
         self.assertEqual(self.display._xlog.warnings, [])
 
 
@@ -134,7 +134,7 @@ class MessagesInTopTests(unittest.TestCase):
         display.show_arbitrary_text_on_foreground({"text": "hello"})
         display.show_arbitrary_text_while_speaking({"text": "sunny"})
         display.show_arbitrary_icon_on_foreground({"icon": "x", "text": "HOLD", "color": None})
-        display.show_error("oops", 3)
+        display.show_error("oops")
         display.show_code_block({"code": "print(1)"})
         display.show_code_block_while_speaking({"code": "print(1)"})
         display.show_text_block({"text": "long"})
@@ -181,7 +181,7 @@ class MessagesInTopTests(unittest.TestCase):
 
     def test_a_dropped_error_is_still_a_warning(self):
         display = make_display(self.AREAS, **{"lcd.messages.allowed": ["text"]})
-        display.show_error("I can't connect", 5)
+        display.show_error("I can't connect")
         self.assertEqual(display.calls, [])
         self.assertIn("I can't connect", display._xlog.warnings[0])
 
@@ -198,7 +198,7 @@ class MessagesInTopTests(unittest.TestCase):
         for wrong in (["text", "weather"], "text"):
             display = make_display(self.AREAS, **{"lcd.messages.allowed": wrong})
             with self.assertRaises(ValueError) as raised:
-                display.show_error("oops", 3)
+                display.show_error("oops")
             self.assertIn("lcd.messages.allowed", str(raised.exception))
 
     def test_without_the_area_the_list_makes_no_difference(self):
@@ -208,7 +208,7 @@ class MessagesInTopTests(unittest.TestCase):
 
     def test_an_error_keeps_its_place_while_it_lasts(self):
         display = make_display(self.AREAS)
-        display.show_error("oops", 3)
+        display.show_error("oops")
         display.show_arbitrary_text_on_foreground({"text": "sunny"})
         display.show_arbitrary_text_while_speaking({"text": "sunny"})
         self.assertEqual(display.calls, ["error"])
@@ -217,36 +217,53 @@ class MessagesInTopTests(unittest.TestCase):
 
     def test_the_texts_are_shown_again_when_the_error_is_over(self):
         display = make_display(self.AREAS)
-        display.show_error("oops", 3)
-        display._error_protected_until = 0.0   # the 3 seconds passed
+        display.show_error("oops")
+        display._error_protected_until = 0.0   # the time of the error passed
         display.show_arbitrary_text_on_foreground({"text": "sunny"})
         self.assertEqual(display.calls, ["error", "arbitrary_text"])
 
     def test_another_error_is_not_held_back_by_an_error(self):
         display = make_display(self.AREAS)
-        display.show_error("oops", 3)
-        display.show_error("again", 3)
+        display.show_error("oops")
+        display.show_error("again")
         self.assertEqual(display.calls, ["error", "error"])
 
     def test_an_error_that_is_not_shown_protects_nothing(self):
         for config in ({"lcd.messages.allowed": ["text"]}, {"lcd.messages.allowed": []}):
             display = make_display(self.AREAS, **config)
-            display.show_error("oops", 3)
+            display.show_error("oops")
             display.calls.clear()
             display.show_arbitrary_text_on_foreground({"text": "sunny"})
             self.assertEqual(display.calls, ["arbitrary_text"] if config["lcd.messages.allowed"] else [], config)
         display = make_display([DisplayArea.ANIMATIONS, DisplayArea.BACKGROUND])
-        display.show_error("oops", 3)
+        display.show_error("oops")
         self.assertEqual(display._error_protected_until, 0.0)
 
     def test_the_protection_lasts_as_long_as_the_error(self):
         display = make_display(self.AREAS)
-        display.show_error("oops", 0.2)
+        display.interaction_delays = {"error": 0.2}
+        display.show_error("oops")
         display.show_arbitrary_text_on_foreground({"text": "early"})
         import time as real_time
         real_time.sleep(0.25)
         display.show_arbitrary_text_on_foreground({"text": "late"})
         self.assertEqual(display.calls, ["error", "arbitrary_text"])
+
+    def test_every_error_stays_the_time_of_the_config(self):
+        for delays, expected in (({}, 5.0), ({"error": 8.0}, 8.0), ({"error": None}, 5.0)):
+            display = make_display(self.AREAS)
+            display.interaction_delays = delays
+            seen = []
+            display.visualizer.error = lambda params: seen.append(params["for_seconds"])
+            display.show_error("oops")
+            self.assertEqual(seen, [expected], delays)
+
+    def test_the_protection_is_as_long_as_the_time_of_the_config(self):
+        display = make_display(self.AREAS)
+        display.interaction_delays = {"error": 30.0}
+        before = __import__("time").monotonic()
+        display.show_error("oops")
+        self.assertGreaterEqual(display._error_protected_until - before, 29.9)
 
     def test_a_grid_screen_shows_everything_when_nothing_is_configured(self):
         display = make_display(self.AREAS + [DisplayArea.STATUS], profile="grid")

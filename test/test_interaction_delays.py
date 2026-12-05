@@ -18,7 +18,8 @@ class Config:
 def make(**values):
     interaction = methods_of(FILE, ["_extra_frame_delays"], {})()
     interaction.EXTRA_FRAME_DELAYS = ("networking", "emotion", "listening",
-                                      "foreground_notification", "idle_status_foreground_notification")
+                                      "foreground_notification", "idle_status_foreground_notification",
+                                      "error", "code_block", "text_block")
     interaction._xconfig = Config(**values)
     return interaction
 
@@ -37,6 +38,10 @@ class ExtraDelaysTests(unittest.TestCase):
         interaction = make(**{"lcd.delays.foreground_notification": 3.0, "lcd.delays.idle_status_foreground_notification": 15.0})
         self.assertEqual(interaction._extra_frame_delays("lcd"),
                          {"foreground_notification": 3.0, "idle_status_foreground_notification": 15.0})
+
+    def test_the_duration_of_the_errors_and_the_blocks_go_too(self):
+        interaction = make(**{"dsi_lcd.delays.error": 5.0, "dsi_lcd.delays.code_block": 10.0, "dsi_lcd.delays.text_block": 12.0})
+        self.assertEqual(interaction._extra_frame_delays("dsi_lcd"), {"error": 5.0, "code_block": 10.0, "text_block": 12.0})
 
     def test_nothing_configured_leaves_the_defaults_as_they_were(self):
         self.assertEqual(make()._extra_frame_delays("lcd"), {})

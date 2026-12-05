@@ -216,8 +216,6 @@ class Interaction(PyXavi):
             if self._xconfig.key_exists(f"{display_name}.delays"):
                 # Foreground display
                 if display_name == foreground_display:
-                    if self._xconfig.key_exists(f"{display_name}.delays.foreground_notifications"):
-                        self.map_actions_to_delays[XprocAction.SHOW_ARBITRARY_TEXT_FOREGROUND] = self._xconfig.get(f"{display_name}.delays.foreground_notifications")
                     if self._xconfig.key_exists(f"{display_name}.delays.startup_splash"):
                         self.map_actions_to_delays[XprocAction.STARTUP] = self._xconfig.get(f"{display_name}.delays.startup_splash")
                 # Background display
@@ -241,7 +239,6 @@ class Interaction(PyXavi):
                 # ⚠️ This double mapping is a mess.
                 params.set("interaction_delays", {
                     "default_delay_between_frames": self.DEFAULT_DELAY_BETWEEN_FRAMES,
-                    "foreground_notifications": self.map_actions_to_delays.get(XprocAction.SHOW_ARBITRARY_TEXT_FOREGROUND),
                     "startup_splash": self.map_actions_to_delays.get(XprocAction.STARTUP),
                     "thinking": self.map_actions_to_delays.get(XprocAction.THINKING),
                     "speaking": self.map_actions_to_delays.get(XprocAction.SAY),
@@ -523,11 +520,11 @@ class Interaction(PyXavi):
         """
         self.foreground.show_startup()
     
-    def show_error(self, text: str, for_seconds: float = 3.0):
+    def show_error(self, text: str):
         """
-        Show the error screen on the Foreground display.
+        Show the error screen on the Foreground display. All the errors stay the same time: `<display>.delays.error`.
         """
-        self.foreground.show_error(text, for_seconds)
+        self.foreground.show_error(text)
 
     def show_init_phases(self, step: int, text: str = None):
         """
@@ -957,9 +954,11 @@ class Interaction(PyXavi):
     
     # The delays that the displays read besides the ones above. They only go if the display configures them,
     #   otherwise each one falls back to its own default as it always did.
-    #   `foreground_notification` and `idle_status_foreground_notification` are durations; the rest are delays between frames.
+    #   `foreground_notification`, `idle_status_foreground_notification`, `error`, `code_block` and `text_block` are durations;
+    #   the rest are delays between frames.
     EXTRA_FRAME_DELAYS: tuple[str, ...] = ("networking", "emotion", "listening",
-                                           "foreground_notification", "idle_status_foreground_notification")
+                                           "foreground_notification", "idle_status_foreground_notification",
+                                           "error", "code_block", "text_block")
 
     def _extra_frame_delays(self, display_name: str) -> dict:
         """ The `<display>.delays.*` of the effects that have their own speed or duration (the scanner, the emojis, the notifications), only the configured ones. """

@@ -35,13 +35,12 @@ class Foreground(ShortcutBase):
         """
         self.process_pool.send(self.get_queue(), XprocAction.STARTUP)
     
-    def show_error(self, text: str, for_seconds: float = 3.0):
+    def show_error(self, text: str):
         """
-        Show the error screen on the Foreground display.
+        Show the error screen on the Foreground display. How long it stays is the display's business (`<display>.delays.error`).
         """
         self.process_pool.send(self.get_queue(), XprocAction.SHOW_ERROR, {
-            "text": text,
-            "for_seconds": for_seconds
+            "text": text
         })
 
     def show_init_phases(self, step: int, text: str = None):
