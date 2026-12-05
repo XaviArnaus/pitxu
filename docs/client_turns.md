@@ -225,7 +225,12 @@ queues the block (`ClientListener.feed`, it never blocks, as a late callback mak
 (`ClientVAD`) cuts it, feeds the VAD and calls back; the callbacks only queue or note (`ClientTurn` works in its own thread).
 The speaker flag is asked for every block and `client.echo_guard_seconds` is ignored after it. The VAD settings are those of Main
 (`speech-to-text.vad.*`) unless `client.vad.*` is set. The logs say, per speech, its peak level and the threshold, and per
-window the loudest silence: that is what to tune `threshold` with.
+window the loudest silence: that is what to tune with. The VAD adapts its threshold to the room (it drops to just above the
+silence, ~0.03), so a quiet sound can start a "speech" that Main then finds `empty`. `client.vad.min_peak_level` stops that
+before the network: the speech is held in the listener until it gets that loud (its audio and pre-buffer are kept and
+told at that moment, nothing is lost), and a sound that ends, or lasts 4 seconds, below it is dropped ("Noise ignored").
+It is off by default (0): a quiet speaker would be dropped too, so set it between the peaks of the noises and of the
+speech in the logs.
 
 The answer is reacted to as in Main (`Reactions.react_on_answer`, the emotion animation) and said with `deliver_outcome`.
 The calls of the tools that Main did not run for a Client (`remote.blocked_tools`) are dropped from the reactions. A text with

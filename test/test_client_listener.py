@@ -160,7 +160,68 @@ class EventTests(Case):
         self.listener.mute(); self.work()
         text = self.log.text("debug")
         self.assertIn("Listening window over", text)
-        self.assertIn("3 blocks, 1 speeches, loudest silence 0.10, threshold 0.70", text)
+        self.assertIn("3 blocks, 1 speeches, 0 noises ignored, loudest silence 0.10, threshold 0.70", text)
+
+
+class PeakGateTests(Case):
+    """ `min_peak_level`: a sound that never gets loud enough is dropped here, before it costs a call to Main. """
+
+    def feed_chunks(self, count):
+        self.listener.listen()
+        for _ in range(count):
+            self.listener.feed(b"z" * 8)
+        self.work()
+
+    def test_a_quiet_sound_that_ends_is_dropped_and_nothing_is_told(self):
+        self.make([[Event("SPEECH_START", 0.05, pre_buffer=[b"p"])], [Event("AUDIO", 0.06, chunk=b"c")], [Event("SPEECH_END")]],
+                  min_peak_level=0.07)
+        self.feed_chunks(3)
+        self.assertEqual(self.told, [])
+        self.assertIn("Noise ignored (SPEECH_END): 0.0s, peak level 0.06, minimum 0.07", self.log.text("info"))
+
+    def test_a_sound_that_gets_loud_enough_is_told_from_its_start_with_all_that_was_held(self):
+        self.make([[Event("SPEECH_START", 0.05, pre_buffer=[b"p1", b"p2"])], [Event("AUDIO", 0.06, chunk=b"c0")],
+                   [Event("AUDIO", 0.20, chunk=b"c1")], [Event("AUDIO", 0.10, chunk=b"c2")], [Event("SPEECH_END")]], min_peak_level=0.07)
+        self.feed_chunks(5)
+        self.assertEqual(self.told, [("start", [b"p1", b"p2"]), ("audio", b"c0"), ("audio", b"c1"), ("audio", b"c2"), ("end",)])
+
+    def test_a_speech_that_starts_loud_is_told_at_once(self):
+        self.make([[Event("SPEECH_START", 0.30, pre_buffer=[b"p"])], [Event("AUDIO", 0.04, chunk=b"c")]], min_peak_level=0.07)
+        self.feed_chunks(1)
+        self.assertEqual(self.told, [("start", [b"p"])])
+        self.listener.feed(b"z" * 8); self.work()
+        self.assertEqual(self.told[-1], ("audio", b"c"))                     # once told, it goes on even if it gets quieter
+
+    def test_without_a_minimum_everything_is_told_as_before(self):
+        self.make([[Event("SPEECH_START", 0.01, pre_buffer=[])], [Event("SPEECH_END")]])
+        self.feed_chunks(2)
+        self.assertEqual([t[0] for t in self.told], ["start", "end"])
+
+    def test_a_sound_that_goes_on_below_the_minimum_is_dropped_after_a_while_and_its_end_is_silent(self):
+        now = [0.0]
+        self.make([[Event("SPEECH_START", 0.04, pre_buffer=[])]] + [[Event("AUDIO", 0.05, chunk=b"c")]] * 3 + [[Event("AUDIO", 0.40, chunk=b"loud")], [Event("SPEECH_END")]],
+                  min_peak_level=0.07, clock=lambda: now[0])
+        self.listener.listen()
+        for step in range(6):
+            now[0] += 2.0                                                  # the fan goes on for 10 s, and then a loud block comes
+            self.listener.feed(b"z" * 8); self.work()
+        self.assertEqual(self.told, [])
+        self.assertIn("is not speech: dropped", self.log.text("debug"))
+        self.assertIn("Noise ignored", self.log.text("info"))
+
+    def test_the_gate_starts_clean_in_every_window(self):
+        self.make([[Event("SPEECH_START", 0.04, pre_buffer=[b"p"])]], min_peak_level=0.07)
+        self.feed_chunks(1)                                                # a sound is held when the window closes
+        self.listener.mute(); self.work()
+        self.vad.script = [[Event("SPEECH_START", 0.30, pre_buffer=[b"q"])], [Event("SPEECH_END")]]
+        self.listener.listen(); self.listener.feed(b"z" * 8); self.listener.feed(b"z" * 8); self.work()
+        self.assertEqual(self.told, [("start", [b"q"]), ("end",)])         # nothing of the held sound came out
+
+    def test_the_window_counts_the_noises_it_ignored(self):
+        self.make([[Event("SPEECH_START", 0.05, pre_buffer=[])], [Event("SPEECH_END")]], min_peak_level=0.07)
+        self.feed_chunks(2)
+        self.listener.mute(); self.work()
+        self.assertIn("0 speeches, 1 noises ignored", self.log.text("debug"))
 
 
 class OverloadTests(Case):

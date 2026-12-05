@@ -34,6 +34,8 @@ class ClientListener:
     DEFAULT_QUEUE_BLOCKS = 100
     THREAD_NAME = "ClientVAD"
     POLL_SECONDS = 0.5
+    # A sound that is still below the minimum level after this long is not speech (a fan, a hum): it is dropped.
+    MAX_UNCONFIRMED_SECONDS = 4.0
 
     _RESET = "reset"
 
@@ -41,7 +43,7 @@ class ClientListener:
                  threshold: float = DEFAULT_THRESHOLD, attack_seconds: float = DEFAULT_ATTACK_SECONDS,
                  release_seconds: float = DEFAULT_RELEASE_SECONDS, chunk_samples: int = DEFAULT_CHUNK_SAMPLES,
                  queue_blocks: int = DEFAULT_QUEUE_BLOCKS, logger=None, clock: callable = None, vad_factory: callable = None,
-                 should_skip: callable = None, guard_seconds: float = 0.0):
+                 should_skip: callable = None, guard_seconds: float = 0.0, min_peak_level: float = 0.0):
         """
         Args:
             on_speech_start, on_audio, on_speech_end: What is told (see the top of this file), from the worker thread.
@@ -56,7 +58,16 @@ class ClientListener:
                 it does not hear itself. The block is dropped, and the guard starts.
             guard_seconds (float): Audio dropped after the Client stopped making noise (the echo of the room), and after the
                 window opens (the stream is starting).
+            min_peak_level (float): The VAD triggers on any sound a little above the room (its threshold adapts to it down to
+                ~0.03). A speech is only told once it gets this loud (0 to 1, the `rms_level` of the VAD); until then it is
+                held here, and if it ends (or goes on for `MAX_UNCONFIRMED_SECONDS`) without getting there it is a noise: dropped,
+                with no network call. 0: every speech is told at once.
         """
+        self._min_peak = max(0.0, float(min_peak_level or 0))
+        self._confirmed = True
+        self._ignoring = False
+        self._held_pre: list = []
+        self._held_chunks: list = []
         self._should_skip = should_skip
         self._guard_seconds = max(0.0, float(guard_seconds or 0))
         self._quiet_until = 0.0
@@ -189,6 +200,8 @@ class ClientListener:
         self._report_window()
         self._pending.clear()
         self._speaking = False
+        self._confirmed, self._ignoring = True, False
+        self._held_pre, self._held_chunks = [], []
         if self._vad is not None:
             self._vad.reset()
         self._window_began = self._clock()
@@ -212,20 +225,54 @@ class ClientListener:
         level = float(getattr(event, "rms_level", 0.0) or 0.0)
         if kind == "SPEECH_START":
             self._speaking, self._peak, self._speech_began = True, level, self._clock()
-            self._debug(f"Speech starts (level {level:.2f}, threshold {self._threshold_now()}).")
-            self._call(self._on_speech_start, list(getattr(event, "pre_buffer", None) or []))
+            self._ignoring = False
+            self._held_pre, self._held_chunks = list(getattr(event, "pre_buffer", None) or []), []
+            self._confirmed = self._min_peak <= 0 or level >= self._min_peak
+            if self._confirmed:
+                self._debug(f"Speech starts (level {level:.2f}, threshold {self._threshold_now()}).")
+                self._tell_the_start()
+            else:
+                self._debug(f"A sound starts (level {level:.2f}, threshold {self._threshold_now()}): it is held until "
+                            f"it gets to {self._min_peak:.2f}.")
         elif kind == "AUDIO":
-            if self._speaking:
-                self._peak = max(self._peak, level)
+            if not self._speaking or self._ignoring:
+                return
+            self._peak = max(self._peak, level)
+            if self._confirmed:
                 self._call(self._on_audio, event.chunk)
+                return
+            self._held_chunks.append(event.chunk)
+            if level >= self._min_peak:
+                self._confirmed = True
+                self._debug(f"Speech confirmed (level {level:.2f}) after {self._clock() - self._speech_began:.1f}s.")
+                self._tell_the_start()
+            elif self._clock() - self._speech_began > self.MAX_UNCONFIRMED_SECONDS:
+                self._ignoring = True
+                self._held_pre, self._held_chunks = [], []
+                self._debug(f"A sound that lasts over {self.MAX_UNCONFIRMED_SECONDS:g}s and never reaches "
+                            f"{self._min_peak:.2f} (peak {self._peak:.2f}) is not speech: dropped.")
         elif kind in ("SPEECH_END", "SPEECH_TIMEOUT"):
             if not self._speaking:
                 return
             self._speaking = False
-            self._window["utterances"] = self._window.get("utterances", 0) + 1
             took = self._clock() - self._speech_began
+            if not self._confirmed or self._ignoring:
+                self._window["noises"] = self._window.get("noises", 0) + 1
+                self._held_pre, self._held_chunks = [], []
+                self._info(f"Noise ignored ({kind}): {took:.1f}s, peak level {self._peak:.2f}, minimum {self._min_peak:.2f}, "
+                           f"threshold {self._threshold_now()}.")
+                return
+            self._window["utterances"] = self._window.get("utterances", 0) + 1
             self._info(f"Speech ends ({kind}): {took:.1f}s, peak level {self._peak:.2f}, threshold {self._threshold_now()}.")
             self._call(self._on_speech_end)
+
+    def _tell_the_start(self):
+        """ The speech is confirmed: its start with the pre-buffer, then what was held while it was not (in order). """
+        pre, held = self._held_pre, self._held_chunks
+        self._held_pre, self._held_chunks = [], []
+        self._call(self._on_speech_start, pre)
+        for chunk in held:
+            self._call(self._on_audio, chunk)
 
     def _report_window(self):
         window = self._window
@@ -234,7 +281,8 @@ class ClientListener:
             return
         dropped, self._dropped = self._dropped, 0
         line = (f"Listening window over: {self._clock() - self._window_began:.1f}s, {window['blocks']} blocks, "
-                f"{window['utterances']} speeches, loudest silence {window['noise_peak']:.2f}, threshold {self._threshold_now()}")
+                f"{window['utterances']} speeches, {window.get('noises', 0)} noises ignored, "
+                f"loudest silence {window['noise_peak']:.2f}, threshold {self._threshold_now()}")
         if dropped:
             self._warn(f"{line}. {dropped} blocks were dropped: the listener was too slow.")
         else:

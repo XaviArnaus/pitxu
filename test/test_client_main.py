@@ -47,6 +47,7 @@ class FakeListener:
     def __init__(self, **kwargs):
         self.kwargs, self.calls, self.is_listening = kwargs, [], False
         self._settings = (kwargs["threshold"], kwargs["attack_seconds"], kwargs["release_seconds"])
+        self._min_peak = kwargs.get("min_peak_level", 0)
         FakeListener.built.append(self)
 
     def listen(self): self.calls.append("listen"); self.is_listening = True
@@ -730,6 +731,12 @@ class ListenerSetupTests(unittest.TestCase):
         listener = FakeListener.built[0]
         self.assertEqual(listener.kwargs["threshold"], 0.3)
         self.assertEqual(listener.kwargs["guard_seconds"], 1.0)
+
+    def test_the_minimum_peak_is_off_by_default_and_comes_from_the_client_vad_settings(self):
+        self.init({"client.listening": "vad"})
+        self.assertEqual(FakeListener.built[0].kwargs["min_peak_level"], 0.0)
+        self.init({"client.listening": "vad", "client.vad.min_peak_level": 0.07})
+        self.assertEqual(FakeListener.built[1].kwargs["min_peak_level"], 0.07)
 
     def test_the_mode_is_not_case_sensitive_and_an_unknown_one_is_push_to_talk(self):
         self.assertTrue(self.init({"client.listening": " VAD "})._voice)
