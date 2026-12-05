@@ -40,7 +40,8 @@ class ClientListener:
     def __init__(self, on_speech_start: callable, on_audio: callable, on_speech_end: callable, sample_rate: int = 16000,
                  threshold: float = DEFAULT_THRESHOLD, attack_seconds: float = DEFAULT_ATTACK_SECONDS,
                  release_seconds: float = DEFAULT_RELEASE_SECONDS, chunk_samples: int = DEFAULT_CHUNK_SAMPLES,
-                 queue_blocks: int = DEFAULT_QUEUE_BLOCKS, logger=None, clock: callable = None, vad_factory: callable = None):
+                 queue_blocks: int = DEFAULT_QUEUE_BLOCKS, logger=None, clock: callable = None, vad_factory: callable = None,
+                 should_skip: callable = None, guard_seconds: float = 0.0):
         """
         Args:
             on_speech_start, on_audio, on_speech_end: What is told (see the top of this file), from the worker thread.
@@ -51,7 +52,14 @@ class ClientListener:
             logger: Something with `debug`, `info`, `warning` and `error`.
             clock (callable): Monotonic seconds. For the tests.
             vad_factory (callable): `factory(threshold, attack, release, sample_rate, chunk_samples)` returns the VAD. For the tests.
+            should_skip (callable): Asked by the worker for every block: True while the Client itself makes noise (it speaks), so
+                it does not hear itself. The block is dropped, and the guard starts.
+            guard_seconds (float): Audio dropped after the Client stopped making noise (the echo of the room), and after the
+                window opens (the stream is starting).
         """
+        self._should_skip = should_skip
+        self._guard_seconds = max(0.0, float(guard_seconds or 0))
+        self._quiet_until = 0.0
         self._on_speech_start, self._on_audio, self._on_speech_end = on_speech_start, on_audio, on_speech_end
         self._chunk_bytes = max(int(chunk_samples), 1) * 2
         self._log = logger
@@ -109,13 +117,26 @@ class ClientListener:
         """ Opens the window: from now on the audio is heard, with a clean VAD and nothing from before. """
         self._generation += 1
         self._open = True
-        self._queue.put((self._generation, self._RESET))
+        self._post_reset()
 
     def mute(self) -> None:
         """ Closes the window: the audio is not heard, and what is waiting is thrown away. """
         self._open = False
         self._generation += 1
-        self._queue.put((self._generation, self._RESET))
+        self._post_reset()
+
+    def _post_reset(self):
+        """ The order to start over. It never waits, not even when the worker itself asks (a callback muting the window). """
+        item = (self._generation, self._RESET)
+        try:
+            self._queue.put_nowait(item)
+        except queue.Full:
+            # The worker is behind: all that waits is older than this order and is thrown away anyway.
+            self._empty_queue()
+            try:
+                self._queue.put_nowait(item)
+            except queue.Full:
+                pass
 
     @property
     def is_listening(self) -> bool:
@@ -150,6 +171,13 @@ class ClientListener:
             return
         if generation != self._generation or not self._open:
             return          # from a window that is over
+        now = self._clock()
+        skipping = self._skipping()
+        if skipping:
+            self._quiet_until = now + self._guard_seconds
+        if skipping or now < self._quiet_until:
+            self._pending.clear()
+            return
         self._pending.extend(block)
         while len(self._pending) >= self._chunk_bytes:
             chunk = bytes(self._pending[:self._chunk_bytes])
@@ -164,6 +192,8 @@ class ClientListener:
         if self._vad is not None:
             self._vad.reset()
         self._window_began = self._clock()
+        # The microphone is starting, or the Client just stopped speaking: the first moments are not the user.
+        self._quiet_until = self._window_began + self._guard_seconds if self._open else 0.0
         self._window = {"blocks": 0, "utterances": 0, "noise_peak": 0.0}
 
     def _feed_the_vad(self, chunk: bytes):
@@ -209,6 +239,16 @@ class ClientListener:
             self._warn(f"{line}. {dropped} blocks were dropped: the listener was too slow.")
         else:
             self._debug(line + ".")
+
+    def _skipping(self) -> bool:
+        """ The Client makes noise right now (it is asked for every block, by the worker). """
+        if self._should_skip is None:
+            return False
+        try:
+            return bool(self._should_skip())
+        except Exception as e:
+            self._warn(f"The check of the speaker failed: {e!r}")
+            return False
 
     def _threshold_now(self) -> str:
         value = getattr(self._vad, "threshold", None)

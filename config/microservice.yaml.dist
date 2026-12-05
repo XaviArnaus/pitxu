@@ -65,6 +65,21 @@ client:
   # [Float] Listening by voice only: if the user finished speaking and Main still cannot be reached, the turn is asked again
   # for this many seconds as a last try (the audio waits), before the error. 0: the error comes at the end of the speech. Defaults to 5
   speech_retry_seconds: 5
+  # [String] How the user speaks to the Client. Defaults to ptt
+  #   ptt: push to talk. Hold the trigger button while speaking, release it to end.
+  #   vad: the trigger button wakes the Client up and it listens during the hold time (also after every answer and after the
+  #        greeting), as Main does: speak, and the end of your speech is detected. The button skips the listening. The
+  #        microphone is open only then, never while the Client thinks or speaks.
+  listening: ptt
+  # [Float] Listening by voice: audio ignored after the Client stops speaking (the echo of the room) and when the listening
+  # starts (the microphone is starting). Defaults to 0.4
+  echo_guard_seconds: 0.4
+  # Listening by voice: the VAD settings. If not set here, those of Main are used (`speech-to-text.vad`). The RMS level that the
+  # logs show per speech ("peak level") is the one that `threshold` is compared with (0 to 1).
+  # vad:
+  #   threshold: 0.7
+  #   attack: 0.05
+  #   release: 1.2
   # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
   end_tail_seconds: 0.5
   # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.

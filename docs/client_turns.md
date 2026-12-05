@@ -213,6 +213,19 @@ read; `max_turn_seconds` still limits the audio. If the speech ends while the tu
 is asked again for `client.speech_retry_seconds` more, as a last try, before the error. A press while speaking or thinking cancels the turn. If Main hears nothing
 (`empty`) it is not an error: `turn_empty` and the turn ends quietly (`empty`), and the Client goes on listening.
 
+**Listening by voice** (`client.listening: vad`, default `ptt`). The listener (`ClientListener`) is what calls `speech_started` and
+`speech_ended`. The trigger button only wakes the Client up: it opens a listening window (the hold time, with the microphone
+open), as Main does after an answer and after the greeting. In it the VAD decides when the user starts and stops
+speaking; the button skips the listening (the Client goes idle). The window closes (microphone stream stopped) when the speech
+ends, while Main thinks and while the Client speaks, so it does not hear itself; it opens again after the answer, and after
+an `empty` turn without starting the hold time again (the countdown kept running, so a noisy room does not keep the Client
+awake). After a failure or a cancel the Client does not listen: the button wakes it up again. Threads: the microphone callback only
+queues the block (`ClientListener.feed`, it never blocks, as a late callback makes sounddevice drop audio); one worker thread
+(`ClientVAD`) cuts it, feeds the VAD and calls back; the callbacks only queue or note (`ClientTurn` works in its own thread).
+The speaker flag is asked for every block and `client.echo_guard_seconds` is ignored after it. The VAD settings are those of Main
+(`speech-to-text.vad.*`) unless `client.vad.*` is set. The logs say, per speech, its peak level and the threshold, and per
+window the loudest silence: that is what to tune `threshold` with.
+
 The answer is reacted to as in Main (`Reactions.react_on_answer`, the emotion animation) and said with `deliver_outcome`.
 The calls of the tools that Main did not run for a Client (`remote.blocked_tools`) are dropped from the reactions. A text with
 the exit words closes the Client and does not go to the chatbot (the turn is cancelled). The hold time on the Client is

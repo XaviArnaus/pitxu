@@ -46,7 +46,8 @@ class FakeInteraction:
 
 
 PHASE_METHODS = ["get_seconds_since_last_interaction", "reset_last_interaction_event_mark", "_holding_percentage_for", "_wake_up",
-                 "_start_listening_phase", "_listen_again_after_outcome", "_end_listening_phase", "_go_idle_now", "_show_holding_bar_now"]
+                 "_start_listening_phase", "_listen_again_after_outcome", "_end_listening_phase", "_after_listening_phase_ended",
+                 "_go_idle_now", "_show_holding_bar_now"]
 
 
 def app(seconds_since=None, **interaction):
@@ -154,6 +155,13 @@ class StartAndEndTests(unittest.TestCase):
         holder._end_listening_phase("user finished speaking")
         self.assertEqual(holder.calls, [("mute", "stream")])
         self.assertEqual(holder._last_processed_interaction_percentage, 80)
+
+    def test_ending_tells_the_application_through_its_hook(self):
+        holder = app(seconds_since=3)
+        told = []
+        holder._after_listening_phase_ended = lambda reason: told.append(reason)
+        holder._end_listening_phase("hold time over", mute=False)
+        self.assertEqual(told, ["hold time over"])
 
     def test_ending_can_clear_the_bar_and_leave_the_microphone(self):
         holder = app(seconds_since=3)

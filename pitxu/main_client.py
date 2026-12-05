@@ -2,6 +2,7 @@ from pyxavi import Dictionary, full_stack
 
 from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.core.client_turn import ClientTurn
+from pitxu.lib.core.client_listener import ClientListener
 from pitxu.lib.utils.emoji_stats import EmojiStats
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
 from pitxu.lib.interaction.reactions import Reactions
@@ -18,6 +19,11 @@ class MainClient(BaseMain):
     The Client: the extension of Pitxu that runs in another device (a small one). The user presses the trigger button,
     speaks, and presses it again: the audio goes to Main as it is recorded, and Main (with its own transcription, the
     shared conversation and its tools) answers. The Client shows the answer and says it.
+
+    With `client.listening: vad` the button only wakes the Client up: it listens during the hold time (as Main does after
+    an answer, and after the greeting) and a voice activity detector (`ClientListener`) decides when the user starts and
+    stops speaking. The button then skips the listening. The microphone is open only in that window: it is closed while
+    the Client thinks and speaks, so it does not hear itself.
 
     The flow of the turn is `ClientTurn` (pitxu/lib/core/client_turn.py), that calls the `turn_*` methods below to
     show, say and mute. See docs/client_turns.md.
@@ -38,6 +44,10 @@ class MainClient(BaseMain):
 
     _client: Client = None
     _turn: ClientTurn = None
+    # Listening by voice (`client.listening: vad`): the listener, and when the turn started (for the hold time).
+    _voice: bool = False
+    _listener: ClientListener = None
+    _turn_began_at: float = 0.0
 
     TRIGGER_BUTTON: str = "WAKE_UP"
 
@@ -163,7 +173,11 @@ class MainClient(BaseMain):
                 self._interaction.clear_combined_display()
                 self._interaction.wait_for_all_queues_to_empty()
                 # The bar of the hold time comes now, not at the next tick: no empty moment after the greeting.
-                self._show_hold_bar_now()
+                #   By voice the hold time is a listening window, as in Main after the greeting.
+                if self._voice:
+                    self._open_listening_window("greeting", reset_mark=False)
+                else:
+                    self._show_hold_bar_now()
                 self._xlog.debug("⏱️  Initialisations: " + str(self._stopwatch.stop(sw_init)))
 
                 # At this point, all initialisations are done.
@@ -188,7 +202,17 @@ class MainClient(BaseMain):
 
     @staticmethod
     def _on_trigger_button(button, cls: "MainClient" = None, button_name: str = None):
-        """ The press of the trigger button. All the flow is in ClientTurn: this only hands it over. """
+        """
+        The press of the trigger button. All the flow is in ClientTurn: this only hands it over. By voice, a press
+        while a turn is in course is the same (cancel, skip the speech), but when idle it is about the listening:
+        it wakes the Client up, or skips it if it was listening.
+        """
+        if cls._voice and not cls._turn.is_active():
+            if cls._listener.is_listening:
+                cls._skip_listening()
+            else:
+                cls._open_listening_window("trigger button pressed")
+            return
         cls._turn.on_button()
 
     @staticmethod
@@ -197,10 +221,13 @@ class MainClient(BaseMain):
         cls._turn.on_button_released()
 
     def _microphone_callback(self, indata, frames, time_info, status):
-        """ Called from the audio thread for every block: the turn takes it if it is listening. """
+        """ Called from the audio thread for every block: the turn takes it if it is listening (by voice, the listener first). """
         if status:
             self._xlog.debug(f"*️⃣  Audio input callback's status: {status}")
-        self._turn.feed(indata)
+        if self._voice:
+            self._listener.feed(indata)
+        else:
+            self._turn.feed(indata)
 
     # ------------- What ClientTurn asks the Client to do (see client_turn.py) -------------
 
@@ -208,6 +235,7 @@ class MainClient(BaseMain):
         # Pressing it is a certain interaction: the screen leaves the idle mode now and the hold time stops counting.
         # A press INSIDE the hold time does not start it again: the bar stays where it was while the user speaks (the
         #   hold time starts anew after the answer, see turn_over). From the idle mode, it starts from the beginning.
+        self._turn_began_at = time.monotonic()
         keep_the_bar = self._holding and self._last_interaction_datetime is not None
         self._hold_seconds_frozen = (self.get_seconds_since_last_interaction() or 0) if keep_the_bar else 0
         self._holding = False
@@ -227,6 +255,11 @@ class MainClient(BaseMain):
                 animation, float(self._xconfig.get("client.connected_seconds", ClientTurn.DEFAULT_CONNECTED_SECONDS)))
 
     def turn_started(self):
+        if self._voice:
+            # The microphone has been open since the window opened and the user is already speaking: nothing to say
+            #   "speak now" to. The listening animation is shown again, in case an error or the connection took its place.
+            self._interaction.show_listening()
+            return
         self._interaction.unmute_microphone(input_stream=self._client_stream)
         # Because the input stream starts with it, it may take a bit extra. That's why we wait.
         self._interaction.wait_for_microphone_to_be_unmuted()
@@ -250,7 +283,10 @@ class MainClient(BaseMain):
 
     def turn_audio_ended(self):
         """ The button was released. Called from the button callback: it must not wait for anything. The microphone stays
-        open for the tail, `turn_processing` closes it. This only tells the user that the release was noticed. """
+        open for the tail, `turn_processing` closes it. This only tells the user that the release was noticed.
+        By voice it is the listener's worker that calls it (the speech ended): the listener stops hearing right away. """
+        if self._voice:
+            self._listener.mute()
         self._interaction.clear_foreground_display()
         self._show_network_effect()
 
@@ -310,6 +346,11 @@ class MainClient(BaseMain):
             self._xlog.info("Button pressed while speaking. Interrupting the speech.")
             self._interaction.request_speech_interrupt()
 
+    def turn_empty(self):
+        # By voice: what the listener took for speech was noise or nothing Main understood. Nothing is shown or said:
+        #   turn_over ends the effects and the listening goes on.
+        self._log_debug("🙉 Nothing was heard in what was taken for speech: ignored.")
+
     def turn_failed(self, kind: str, reply: dict):
         self._stop_listening()
         self._interaction.end_listening()
@@ -332,6 +373,8 @@ class MainClient(BaseMain):
         self._interaction.unset_communication_busy()
         self._networking_shown = False
         self._interaction.unset_chatbot_busy()
+        if self._voice:
+            self._interaction.unset_vad_detected()
         if outcome == "exit":
             self._xlog.info("Exit intention detected in the transcription, closing MainClient nicely.")
             self.close_nicely()
@@ -345,10 +388,65 @@ class MainClient(BaseMain):
             return
         # The screen stays on for the hold time. A press inside it is a normal new turn.
         self._holding = True
-        self.reset_last_interaction_event_mark()
+        if outcome == "empty":
+            # Nothing was heard: the countdown went on while Main was asked, it does not start again. Otherwise a noisy room
+            #   would keep the Client awake for ever.
+            since = self._hold_seconds_frozen + (time.monotonic() - self._turn_began_at)
+            self._last_interaction_datetime = datetime.now() - timedelta(seconds=since)
+            self._last_interaction_paused_seconds = 0
+        else:
+            self.reset_last_interaction_event_mark()
+        if self._voice and outcome in ("finished", "empty"):
+            # The user may go on speaking without pressing: listening again, as Main does after an answer.
+            self._open_listening_window("answer delivered" if outcome == "finished" else "nothing heard", reset_mark=False)
+            return
         # The bar is drawn now, not at the next one-second tick: the speech effects end with the speaker, and until the bar
         #   comes the screen would show their last frame (the mouth) or nothing at all.
         self._show_hold_bar_now()
+
+    # ------------- Listening by voice -------------
+
+    def _open_listening_window(self, reason: str, reset_mark: bool = True):
+        """
+        The Client listens: awake, the hold time counting, the microphone open and the listener hearing it. The listener
+        ignores the audio while the Client speaks and a moment after it, and the first moments of the window.
+        Idempotent. `reset_mark` False keeps the hold time where it is.
+        """
+        self._log_debug(f"👂 Opening the listening window [{reason}] (reset mark: {reset_mark}).")
+        self._wake_up(reason, reset_mark=reset_mark)
+        self._holding = True
+        self._interaction.unmute_microphone(input_stream=self._client_stream)
+        self._listener.listen()
+        self._interaction.show_listening()
+        self._show_hold_bar_now()
+
+    def _close_listening_window(self):
+        """ Nobody listens: the listener is deaf and the microphone stream is stopped (it saves battery). Idempotent. """
+        self._listener.mute()
+        self._interaction.mute_microphone(input_stream=self._client_stream)
+        self._interaction.end_listening()
+
+    def _skip_listening(self):
+        """ The button while listening: the user does not want to speak now. The Client goes idle, as when the hold time is over. """
+        self._xlog.info("Button pressed while listening: skipping the listening.")
+        self._holding = False
+        self._interaction.set_idle_mode_on()
+        self._end_listening_phase("listening skipped by the button", mute=False, clear_bar=True)
+
+    def _after_listening_phase_ended(self, reason: str):
+        """ Taking the turn away from the user (the hold time is over, the conversation ended...) is closing the listening window too, by voice. """
+        if self._voice:
+            self._close_listening_window()
+
+    def _on_speech_start(self, pre_buffer: list):
+        """ The listener heard the user start (its worker calls it): the turn is asked and the audio goes. """
+        self._interaction.set_vad_detected()
+        self._turn.speech_started(pre_buffer)
+
+    def _on_speech_end(self):
+        """ The listener heard the user stop (its worker calls it): the audio ends. """
+        self._interaction.unset_vad_detected()
+        self._turn.speech_ended()
 
     # ------------- Helpers of the turn -------------
 
@@ -386,6 +484,8 @@ class MainClient(BaseMain):
 
     def _stop_listening(self):
         """ The microphone is closed (and its stream stopped). Safe to call when it already is. """
+        if self._voice:
+            self._listener.mute()
         self._interaction.mute_microphone(input_stream=self._client_stream)
         self._interaction.wait_for_microphone_to_be_muted()
 
@@ -432,7 +532,10 @@ class MainClient(BaseMain):
             self._interaction.set_idle_mode_on()
             self._end_listening_phase("hold time over", mute=False, clear_bar=True)
             return
-        # The microphone is closed between turns, so the base countdown does not run: the bar is drawn here.
+        # The microphone is closed between turns, so the base countdown does not run: the bar is drawn here. (By voice the
+        #   microphone is open during the hold time: the base countdown draws it.)
+        if self._voice and not self._interaction.is_microphone_muted():
+            return
         if not self._interaction.is_background_display_busy():
             percentage = self._holding_percentage_for(since)
             if percentage >= 0:
@@ -445,6 +548,8 @@ class MainClient(BaseMain):
 
     def _before_closing_resources(self):
         # A turn in course is given back to Main, so it is not left waiting for this device.
+        if self._listener is not None:
+            self._safe_step("client listener", self._listener.stop)
         if self._turn is not None:
             self._safe_step("client turn", self._turn.close)
 
@@ -480,6 +585,40 @@ class MainClient(BaseMain):
             connected_seconds=float(self._xconfig.get("client.connected_seconds", ClientTurn.DEFAULT_CONNECTED_SECONDS)),
             batch_seconds=float(self._xconfig.get("client.audio_batch_seconds", ClientTurn.DEFAULT_BATCH_SECONDS)),
             speech_retry_seconds=float(self._xconfig.get("client.speech_retry_seconds", ClientTurn.DEFAULT_SPEECH_RETRY_SECONDS)))
+        self._initialize_listener()
+
+    def _initialize_listener(self):
+        """
+        `client.listening`: `ptt` (default) is the button held while speaking. `vad` is the listener: the button wakes the
+        Client up and the user speaks, with no button held. The VAD settings are those of Main (`speech-to-text.vad.*`)
+        unless the Client has its own (`client.vad.*`).
+        """
+        mode = str(self._xconfig.get("client.listening", "ptt") or "ptt").strip().lower()
+        if mode not in ("ptt", "vad"):
+            self._xlog.warning(f"🟠 client.listening [{mode}] is not 'ptt' or 'vad': using 'ptt'.")
+            mode = "ptt"
+        self._voice = mode == "vad"
+        if not self._voice:
+            return
+
+        def vad_setting(name: str, default: float) -> float:
+            return float(self._xconfig.get(f"client.vad.{name}", self._xconfig.get(f"speech-to-text.vad.{name}", default)))
+
+        self._listener = ClientListener(
+            on_speech_start=self._on_speech_start,
+            on_audio=self._turn.feed,
+            on_speech_end=self._on_speech_end,
+            sample_rate=self._turn_sample_rate(),
+            threshold=vad_setting("threshold", ClientListener.DEFAULT_THRESHOLD),
+            attack_seconds=vad_setting("attack", ClientListener.DEFAULT_ATTACK_SECONDS),
+            release_seconds=vad_setting("release", ClientListener.DEFAULT_RELEASE_SECONDS),
+            logger=self._xlog,
+            # The Client speaks through its own speaker, next to the microphone: it must not hear itself.
+            should_skip=lambda: self._interaction is not None and self._interaction.is_speaker_busy(),
+            guard_seconds=float(self._xconfig.get("client.echo_guard_seconds", 0.4)))
+        self._listener.start()
+        self._xlog.info(f"🎧 Listening by voice (threshold {self._listener._settings[0]}, release {self._listener._settings[2]}s): "
+                        "the trigger button wakes the Client up, and skips the listening.")
 
     async def _initialize_chatbot(self):
         """

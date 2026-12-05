@@ -281,6 +281,7 @@ class ClientClosingTests(unittest.TestCase):
             close=step("interaction"))
         holder._scheduler = types.SimpleNamespace(shutdown=step("scheduler"))
         holder._turn = types.SimpleNamespace(close=step("client turn"))
+        holder._listener = None           # push to talk: there is no listener to stop
         for name, value in only.items():
             setattr(holder, name, value)
         holder._xlog, holder._log_debug = types.SimpleNamespace(info=lambda m: None, warning=lambda m: None, error=lambda m: None,

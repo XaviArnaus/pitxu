@@ -183,6 +183,64 @@ class OverloadTests(Case):
         self.assertIn("4 blocks were dropped", self.log.text("warning"))
 
 
+class EchoTests(Case):
+    """ The Client does not hear itself: nothing while the speaker is busy, and a guard after it and after the window opens. """
+
+    def test_nothing_is_heard_while_the_speaker_is_busy_and_for_the_guard_after_it(self):
+        now, busy = [0.0], [True]
+        self.make(clock=lambda: now[0], should_skip=lambda: busy[0], guard_seconds=0.5)
+        self.listener.listen(); self.work()
+        self.listener.feed(b"a" * 8); self.work()                 # the speaker is busy
+        busy[0] = False; now[0] = 0.3
+        self.listener.feed(b"b" * 8); self.work()                 # 0.3 s after: still the echo
+        now[0] = 1.0
+        self.listener.feed(b"c" * 8); self.work()
+        self.assertEqual(self.vad.chunks, [b"cccccccc"])
+
+    def test_the_first_moments_of_a_window_are_not_heard(self):
+        now = [0.0]
+        self.make(clock=lambda: now[0], guard_seconds=0.4)
+        self.listener.listen(); self.work()
+        self.listener.feed(b"a" * 8); self.work()
+        now[0] = 0.5
+        self.listener.feed(b"b" * 8); self.work()
+        self.assertEqual(self.vad.chunks, [b"bbbbbbbb"])
+
+    def test_without_a_guard_or_a_speaker_check_everything_is_heard(self):
+        self.make()
+        self.listener.listen(); self.listener.feed(b"a" * 8); self.work()
+        self.assertEqual(self.vad.chunks, [b"aaaaaaaa"])
+
+    def test_a_speaker_check_that_fails_does_not_stop_the_listening(self):
+        def broken(): raise RuntimeError("no shared memory")
+        self.make(should_skip=broken)
+        self.listener.listen(); self.listener.feed(b"a" * 8); self.work()
+        self.assertEqual(self.vad.chunks, [b"aaaaaaaa"])
+        self.assertIn("The check of the speaker failed", self.log.text("warning"))
+
+    def test_the_half_audio_of_before_the_speaker_does_not_join_what_comes_after(self):
+        busy = [False]
+        self.make(should_skip=lambda: busy[0], guard_seconds=0)
+        self.listener.listen(); self.listener.feed(b"a" * 6); self.work()
+        busy[0] = True; self.listener.feed(b"b" * 8); self.work()
+        busy[0] = False; self.listener.feed(b"c" * 8); self.work()
+        self.assertEqual(self.vad.chunks, [b"cccccccc"])
+
+
+class ControlTests(Case):
+
+    def test_muting_from_the_worker_with_a_full_queue_does_not_wait(self):
+        self.make(queue_blocks=2)
+        self.listener.listen()
+        self.listener.feed(b"a" * 8)                                # the queue is full: reset + 1 block
+        began = time.monotonic()
+        self.listener.mute()
+        self.assertLess(time.monotonic() - began, 0.5)
+        self.assertFalse(self.listener.is_listening)
+        self.work()
+        self.assertEqual(self.vad.chunks, [])                       # what waited was of the window that closed
+
+
 class ThreadTests(Case):
 
     def wait_for(self, condition, timeout=3):

@@ -14,7 +14,8 @@ FILE = "pitxu/main_client.py"
 NAMES = ["turn_starting", "turn_connection_lost", "turn_connection_back", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
          "turn_goodbye", "turn_answered", "turn_interrupt_speech", "turn_failed", "turn_over", "_stop_listening", "_show_network_effect",
          "_turn_message", "_show_hold_bar_now", "_without_blocked_tools", "_every_second_extras", "_remote_turn_active", "_on_trigger_button", "_on_trigger_button_released",
-         "_microphone_callback", "_turn_sample_rate"]
+         "_microphone_callback", "_turn_sample_rate", "turn_empty", "_open_listening_window", "_close_listening_window", "_skip_listening",
+         "_after_listening_phase_ended", "_on_speech_start", "_on_speech_end", "_initialize_listener"]
 
 
 class Response:
@@ -38,13 +39,34 @@ class Config:
     def get(self, key, default=None): return self.values.get(key, default)
 
 
+class FakeListener:
+    """ The ClientListener as the Client sees it: records what it is asked, and is built with the arguments of the Client. """
+    DEFAULT_THRESHOLD, DEFAULT_ATTACK_SECONDS, DEFAULT_RELEASE_SECONDS = 0.7, 0.05, 1.2
+    built = []
+
+    def __init__(self, **kwargs):
+        self.kwargs, self.calls, self.is_listening = kwargs, [], False
+        self._settings = (kwargs["threshold"], kwargs["attack_seconds"], kwargs["release_seconds"])
+        FakeListener.built.append(self)
+
+    def listen(self): self.calls.append("listen"); self.is_listening = True
+    def mute(self): self.calls.append("mute"); self.is_listening = False
+    def feed(self, data): self.calls.append(("feed", data))
+    def start(self): self.calls.append("start")
+    def stop(self): self.calls.append("stop")
+
+
 def make(config=None, exit_words=(), **flags):
     calls, listening = [], []
     def record(name):
         def run(*args, **kwargs): calls.append((name, *args))
         return run
 
-    holder = methods_of(FILE, NAMES, {"time": __import__("time"), "datetime": datetime, "timedelta": timedelta, "ChatbotResponse": Response, "ChatbotSessionManager": Blocked, "ClientTurn": ClientTurn})()
+    holder = methods_of(FILE, NAMES, {"time": __import__("time"), "datetime": datetime, "timedelta": timedelta, "ChatbotResponse": Response, "ChatbotSessionManager": Blocked, "ClientTurn": ClientTurn,
+                                      "ClientListener": FakeListener})()
+    holder._voice = flags.get("voice", False)
+    holder._listener = FakeListener(threshold=0, attack_seconds=0, release_seconds=0) if flags.get("voice") else None
+    holder._turn_began_at = __import__("time").monotonic()
     interaction = types.SimpleNamespace(
         **{name: record(name) for name in (
             "unmute_microphone", "mute_microphone", "wait_for_microphone_to_be_unmuted", "wait_for_microphone_to_be_muted",
@@ -52,7 +74,9 @@ def make(config=None, exit_words=(), **flags):
             "wait_for_busy_foreground_display_to_idle", "show_networking", "set_communication_busy", "unset_communication_busy",
             "show_thinking", "show_arbitrary_text_on_foreground_while_thinking", "wait_for_background_display_queue_to_empty",
             "set_chatbot_busy", "unset_chatbot_busy", "say", "show_error", "request_speech_interrupt", "show_animation_for_seconds",
-            "show_arbitrary_text_on_foreground_while_networking", "set_idle_mode_on", "show_interaction_holding_percentage")},
+            "show_arbitrary_text_on_foreground_while_networking", "set_idle_mode_on", "show_interaction_holding_percentage",
+            "set_vad_detected", "unset_vad_detected")},
+        is_microphone_muted=lambda: flags.get("mic_muted", True),
         # Apart from `calls`: what the listening animation does is tested on its own (ListeningAnimationTests).
         show_listening=lambda: listening.append("show"), end_listening=lambda: listening.append("end"),
         is_background_display_busy=lambda: flags.get("background_busy", False),
@@ -80,11 +104,14 @@ def make(config=None, exit_words=(), **flags):
     holder.reset_last_interaction_event_mark = record("reset mark")
     holder.close_nicely = record("close nicely")
     holder._holding_percentage_for = lambda since: int(100 - since / 15 * 100)
-    holder._end_listening_phase = lambda reason, mute=True, clear_bar=False: calls.append(("end listening", reason, mute, clear_bar))
+    # What BaseMain does: it records the end of the listening phase and asks the application's hook.
+    holder._end_listening_phase = lambda reason, mute=True, clear_bar=False: (
+        calls.append(("end listening", reason, mute, clear_bar)), holder._after_listening_phase_ended(reason))
     holder._last_processed_interaction_percentage = -1
     holder.get_seconds_since_last_interaction = lambda: flags.get("since", 0)
     holder._reactions = types.SimpleNamespace(react_on_answer=lambda chat_response: calls.append(("react", chat_response)))
-    holder._turn = types.SimpleNamespace(on_button=record("button"), on_button_released=record("released"), feed=record("feed"), is_active=lambda: flags.get("active", False))
+    holder._turn = types.SimpleNamespace(on_button=record("button"), on_button_released=record("released"), feed=record("feed"), is_active=lambda: flags.get("active", False),
+                                         speech_started=record("speech started"), speech_ended=record("speech ended"))
     return holder
 
 
@@ -486,6 +513,202 @@ class WiringTests(unittest.TestCase):
     def test_a_turn_in_course_blocks_the_idle_recovery_of_the_microphone(self):
         self.assertTrue(make(active=True)._remote_turn_active())
         self.assertFalse(make(active=False)._remote_turn_active())
+
+
+class VoiceTests(unittest.TestCase):
+    """ `client.listening: vad`: the button wakes the Client up and skips the listening, the window opens after the answers. """
+
+    def press(self, holder):
+        holder._on_trigger_button("button", cls=holder, button_name="side")
+
+    def test_a_press_when_idle_opens_the_listening_window_instead_of_starting_a_turn(self):
+        holder = make(voice=True)
+        self.press(holder)
+        self.assertNotIn("button", names(holder))
+        self.assertEqual(holder.calls[0], ("wake up", "trigger button pressed"))
+        self.assertIn("unmute_microphone", names(holder))
+        self.assertEqual(holder._listener.calls, ["listen"])
+        self.assertEqual(holder.listening, ["show"])
+        self.assertTrue(holder._holding)
+
+    def test_a_press_while_listening_skips_the_listening_and_the_client_goes_idle(self):
+        holder = make(voice=True)
+        holder._listener.is_listening = True
+        holder._holding = True
+        self.press(holder)
+        self.assertFalse(holder._holding)
+        self.assertEqual(names(holder), ["set_idle_mode_on", "end listening", "mute_microphone"])
+        self.assertIn(("end listening", "listening skipped by the button", False, True), holder.calls)
+        self.assertEqual(holder._listener.calls, ["mute"])
+        self.assertEqual(holder.listening, ["end"])
+
+    def test_a_press_during_a_turn_is_the_turns_as_always(self):
+        holder = make(voice=True, active=True)
+        self.press(holder)
+        self.assertEqual(names(holder), ["button"])
+
+    def test_with_the_button_held_to_talk_nothing_changes(self):
+        holder = make(voice=False)
+        self.press(holder)
+        self.assertEqual(names(holder), ["button"])
+
+    def test_the_microphone_goes_to_the_listener_and_not_to_the_turn(self):
+        holder = make(voice=True)
+        holder._microphone_callback(b"\x00\x01", 1, None, None)
+        self.assertEqual(holder._listener.calls, [("feed", b"\x00\x01")])
+        self.assertNotIn("feed", names(holder))
+
+    def test_speech_starts_and_ends_the_turn_and_tells_it_to_the_flag(self):
+        holder = make(voice=True)
+        holder._on_speech_start([b"p"])
+        holder._on_speech_end()
+        self.assertEqual(holder.calls, [("set_vad_detected",), ("speech started", [b"p"]), ("unset_vad_detected",), ("speech ended",)])
+
+    def test_the_turn_started_by_voice_does_not_say_speak_now_nor_open_the_microphone_again(self):
+        holder = make(voice=True)
+        holder.turn_started()
+        self.assertEqual(names(holder), [])
+        self.assertEqual(holder.listening, ["show"])
+
+    def test_the_end_of_the_speech_makes_the_listener_deaf_at_once(self):
+        holder = make(voice=True)
+        holder._listener.is_listening = True
+        holder.turn_audio_ended()
+        self.assertEqual(holder._listener.calls, ["mute"])
+
+    def test_closing_the_microphone_for_the_processing_closes_the_listener_too(self):
+        holder = make(voice=True)
+        holder._stop_listening()
+        self.assertEqual(holder._listener.calls, ["mute"])
+        ptt = make(); ptt._stop_listening()
+        self.assertEqual(names(ptt), ["mute_microphone", "wait_for_microphone_to_be_muted"])
+
+    def test_after_an_answer_the_client_listens_again_without_a_press(self):
+        holder = make(voice=True, since=0)
+        holder.turn_over("finished", False)
+        self.assertIn(("reset mark",), holder.calls)
+        self.assertIn(("wake up", "answer delivered"), holder.calls)
+        self.assertEqual(holder._listener.calls, ["mute", "listen"])       # turn_over closes the turn's listening first
+        self.assertTrue(holder._holding)
+
+    def test_the_listening_window_keeps_the_hold_time_where_it_is(self):
+        holder = make(voice=True)
+        seen = []
+        holder._wake_up = lambda reason, reset_mark=True: seen.append(reset_mark)
+        holder.turn_over("finished", False)
+        self.assertEqual(seen, [False])         # the mark was reset by turn_over: it starts now, and is not reset again
+
+    def test_nothing_heard_goes_on_listening_and_the_countdown_does_not_start_again(self):
+        holder = make(voice=True)
+        holder._hold_seconds_frozen = 5
+        holder._turn_began_at = __import__("time").monotonic() - 2
+        holder.turn_over("empty", False)
+        self.assertNotIn(("reset mark",), holder.calls)
+        spent = (datetime.now() - holder._last_interaction_datetime).total_seconds()
+        self.assertAlmostEqual(spent, 7, delta=0.5)
+        self.assertEqual(holder._listener.calls, ["mute", "listen"])
+        self.assertNotIn("show_error", names(holder))
+        self.assertNotIn("say", names(holder))
+
+    def test_a_failed_or_cancelled_turn_does_not_listen_the_button_wakes_it_up_again(self):
+        for outcome in ("failed", "cancelled"):
+            holder = make(voice=True)
+            holder.turn_over(outcome, False)
+            self.assertNotIn("listen", holder._listener.calls, outcome)
+            self.assertTrue(holder._holding)
+
+    def test_at_the_end_of_the_conversation_it_does_not_listen_either(self):
+        holder = make(voice=True)
+        holder.turn_over("finished", True)
+        self.assertNotIn("listen", holder._listener.calls)
+        self.assertEqual(holder._listener.calls, ["mute", "mute"])          # turn_over's own, and the one of ending the listening phase
+
+    def test_ending_the_listening_phase_closes_the_window_by_voice_and_not_with_the_button_held(self):
+        holder = make(voice=True)
+        holder._end_listening_phase("hold time over", mute=False, clear_bar=True)
+        self.assertEqual(holder._listener.calls, ["mute"])
+        self.assertIn("mute_microphone", names(holder))
+        self.assertEqual(holder.listening, ["end"])
+        ptt = make(); ptt._end_listening_phase("hold time over", mute=False, clear_bar=True)
+        self.assertEqual(names(ptt), ["end listening"])
+
+    def test_the_hold_time_over_closes_the_window(self):
+        holder = make(voice=True, since=16, mic_muted=False); holder._holding = True; holder._last_interaction_datetime = object()
+        holder._every_second_extras()
+        self.assertFalse(holder._holding)
+        self.assertEqual(holder._listener.calls, ["mute"])
+
+    def test_with_the_microphone_open_the_base_countdown_draws_the_bar_and_not_this_one(self):
+        holder = make(voice=True, since=3, mic_muted=False); holder._holding = True; holder._last_interaction_datetime = object()
+        holder._every_second_extras()
+        self.assertNotIn("show_interaction_holding_percentage", names(holder))
+        holder = make(voice=True, since=3, mic_muted=True); holder._holding = True; holder._last_interaction_datetime = object()
+        holder._every_second_extras()
+        self.assertIn("show_interaction_holding_percentage", names(holder))
+
+    def test_an_empty_turn_is_not_shown_to_the_user(self):
+        holder = make(voice=True)
+        holder.turn_empty()
+        self.assertEqual(holder.calls, [])
+
+    def test_over_clears_the_flag_of_the_speech(self):
+        holder = make(voice=True)
+        holder.turn_over("failed", False)
+        self.assertIn(("unset_vad_detected",), holder.calls)
+        ptt = make(); ptt.turn_over("failed", False)
+        self.assertNotIn(("unset_vad_detected",), ptt.calls)
+
+
+class ListenerSetupTests(unittest.TestCase):
+
+    def setUp(self):
+        FakeListener.built.clear()
+
+    def init(self, config):
+        holder = make(config)
+        holder._turn = types.SimpleNamespace(feed=lambda data: None)
+        holder._interaction = types.SimpleNamespace(is_speaker_busy=lambda: True)
+        holder._voice = False
+        holder._initialize_listener()
+        return holder
+
+    def test_by_default_the_button_is_held_to_talk_and_there_is_no_listener(self):
+        holder = self.init({})
+        self.assertFalse(holder._voice)
+        self.assertEqual(FakeListener.built, [])
+
+    def test_vad_makes_the_listener_with_the_settings_of_main_and_starts_it(self):
+        holder = self.init({"client.listening": "vad", "speech-to-text.vad.threshold": 0.6, "speech-to-text.vad.release": 1.5})
+        self.assertTrue(holder._voice)
+        listener = FakeListener.built[0]
+        self.assertEqual((listener.kwargs["threshold"], listener.kwargs["attack_seconds"], listener.kwargs["release_seconds"]), (0.6, 0.05, 1.5))
+        self.assertEqual(listener.calls, ["start"])
+        self.assertEqual(listener.kwargs["guard_seconds"], 0.4)
+        self.assertTrue(listener.kwargs["should_skip"]())          # it hears nothing while the speaker is busy
+
+    def test_the_client_can_have_its_own_settings(self):
+        self.init({"client.listening": "vad", "client.vad.threshold": 0.3, "speech-to-text.vad.threshold": 0.9, "client.echo_guard_seconds": 1})
+        listener = FakeListener.built[0]
+        self.assertEqual(listener.kwargs["threshold"], 0.3)
+        self.assertEqual(listener.kwargs["guard_seconds"], 1.0)
+
+    def test_the_mode_is_not_case_sensitive_and_an_unknown_one_is_push_to_talk(self):
+        self.assertTrue(self.init({"client.listening": " VAD "})._voice)
+        self.assertFalse(self.init({"client.listening": "words"})._voice)
+
+    def test_the_audio_that_the_listener_finds_goes_to_the_turn(self):
+        self.init({"client.listening": "vad"})
+        self.assertEqual(FakeListener.built[0].kwargs["on_audio"].__name__, "<lambda>")     # the turn's `feed` of this test
+
+    def test_the_dist_documents_the_mode_with_the_default_that_keeps_the_button(self):
+        source = read_file(os.path.join(REPO, "config/microservice.yaml.dist"))
+        self.assertRegex(source, r"\n  listening: ptt\n")
+        self.assertIn("echo_guard_seconds", source)
+
+    def test_the_client_stops_the_listener_and_opens_its_window_after_the_greeting(self):
+        source = read_file(os.path.join(REPO, FILE))
+        self.assertIn('self._open_listening_window("greeting", reset_mark=False)', source)
+        self.assertIn('self._safe_step("client listener", self._listener.stop)', source)
 
 
 if __name__ == "__main__":

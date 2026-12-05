@@ -472,6 +472,11 @@ class BaseMain(PyXavi):
         if mute:
             self._interaction.mute_microphone(input_stream=self._input_stream)
 
+        self._after_listening_phase_ended(reason)
+
+    def _after_listening_phase_ended(self, reason: str):
+        """ Hook: what the application does once the turn was taken away from the user (the Client by voice closes its listening). """
+
     def _go_idle_now(self, reason: str):
         """
         Nobody is expected to speak after what was just said (the conversation is over and the ending sentence was said,
