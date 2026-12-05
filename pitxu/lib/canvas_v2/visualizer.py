@@ -1019,29 +1019,66 @@ class Visualizer(PyXavi):
 
     LISTENING_PAINT_NAME: str = "ListeningAnimationPaint"
 
-    def _listening_animation_name(self) -> str | None:
-        """ The animation shown while listening (`animations.listening`). None if there is none, or it is not available. """
-        if getattr(self, "_listening_animation_unavailable", False):
-            return None
-        name = self._xconfig.get("animations.listening", "listening")
+    # The animation of the countdown when it has its own (`animations.hold_time`): the user can press, but nobody listens yet.
+    WAITING_PAINT_NAME: str = "WaitingAnimationPaint"
+
+    def _animation_name(self, key: str, default: str = None) -> str | None:
+        """ The animation that a key of the config names. None if there is none, or it is not available (said once). """
+        name = self._xconfig.get(key, default)
         if not name:
+            return None
+        unavailable = getattr(self, "_unavailable_animations", None)
+        if unavailable is None:
+            unavailable = self._unavailable_animations = set()
+        if name in unavailable:
             return None
         try:
             self.animations.get_animation(name)
         except Exception as e:
             # Said once: this is asked at every tick of the countdown.
-            self._listening_animation_unavailable = True
-            self._xlog.warning(f"🟠 The listening animation [{name}] (animations.listening) is not available, so none is shown: {e}")
+            unavailable.add(name)
+            self._xlog.warning(f"🟠 The animation [{name}] ({key}) is not available, so none is shown: {e}")
             return None
         return name
 
-    def _show_listening_animation(self):
+    def _listening_animation_name(self) -> str | None:
+        """ The animation shown while listening (`animations.listening`). None if there is none, or it is not available. """
+        return self._animation_name("animations.listening", "listening")
+
+    def _hold_time_animation(self) -> tuple[str | None, bool]:
         """
-        Shows the listening animation in the animations area, for as long as the countdown is there: the user can speak.
+        The animation of the countdown, and if it is the waiting one (its own) and not the listening one.
+        `animations.hold_time` not set: the countdown shows the listening animation (what Main always did).
+        Set to a name: that one. Set to "" (empty quotes): none.
+        """
+        if self._xconfig.get("animations.hold_time", None) is None:
+            return self._listening_animation_name(), False
+        return self._animation_name("animations.hold_time"), True
+
+    def _animation_paint(self, name: str, command: str, animation_name: str, delay_key: str) -> AnimationPaint:
+        """ An animation of the animations area that has no flag to live by: it stays until it is taken away, or another takes the area. """
+        return AnimationPaint(
+            name=name,
+            command=AnimationsCommand(command),
+            loop_iterations=self.animations.get_animation(animation_name).get_frame_count() - 1,
+            delay_between_frames=self.interaction_delays.get(delay_key,
+                                                            self.interaction_delays.get("emotion",
+                                                                                        self.interaction_delays.get("default_delay_between_frames",
+                                                                                                                    0.05))),
+            drawing_callback=self.macros_animation.merge_animation,
+            drawing_callback_parameters={"animation": animation_name},
+            cache_control_parameters=["current_loop_iteration"],
+            final_area_clearing=True,
+            remove_interaction_after_painting=False
+        )
+
+    def _show_hold_time_animation(self):
+        """
+        Shows the animation of the countdown in the animations area, for as long as the countdown is there.
         It is part of the countdown: it starts with it (holding_percentage()) and ends with it (holding_percentage_end()),
         or when something else takes the area, like the thinking animation.
         """
-        animation_name = self._listening_animation_name()
+        animation_name, waiting = self._hold_time_animation()
         if animation_name is None:
             return
 
@@ -1056,35 +1093,43 @@ class Visualizer(PyXavi):
                 SHARED_NETWORK_BUSY, SHARED_CHATBOT_BUSY, SHARED_SPEAKER_BUSY, SHARED_ANNOUNCEMENT_BUSY)):
             return
 
-        self.painter.paint(
-            PaintObject(
-                paints_by_queue={
-                    PainterQueue.ANIMATIONS: AnimationPaint(
-                        name=self.LISTENING_PAINT_NAME,
-                        command=AnimationsCommand(AnimationsCommand.LISTENING),
+        if waiting:
+            paint = self._animation_paint(self.WAITING_PAINT_NAME, AnimationsCommand.WAITING, animation_name, "waiting")
+        else:
+            paint = self._animation_paint(self.LISTENING_PAINT_NAME, AnimationsCommand.LISTENING, animation_name, "listening")
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
 
-                        # It has no flag to live by: it stays until the countdown ends (see _end_listening_animation()),
-                        #   or until another animation takes the area.
-                        loop_iterations=self.animations.get_animation(animation_name).get_frame_count() - 1,
-                        delay_between_frames=self.interaction_delays.get("listening",
-                                                                        self.interaction_delays.get("emotion",
-                                                                                                    self.interaction_delays.get("default_delay_between_frames",
-                                                                                                                                0.05))),
+    def listening_started(self):
+        """
+        The microphone is open: Pitxu really listens. The waiting animation of the countdown (if it has its own) gives way
+        to the listening one. It does not wait for the area to be free: the user asked for this, and the removal of the waiting
+        one goes first in the same queue.
+        """
+        self._end_waiting_animation()
+        animation_name = self._listening_animation_name()
+        if animation_name is None:
+            return
+        # With no waiting animation of its own the countdown already shows the listening one: it must not restart.
+        if any(paint.name == self.LISTENING_PAINT_NAME for paint in list(self.painter.areas[PainterQueue.ANIMATIONS].paints)):
+            return
+        paint = self._animation_paint(self.LISTENING_PAINT_NAME, AnimationsCommand.LISTENING, animation_name, "listening")
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
 
-                        drawing_callback=self.macros_animation.merge_animation,
-                        drawing_callback_parameters={"animation": animation_name},
-                        cache_control_parameters=["current_loop_iteration"],
+    def listening_ended(self):
+        """ The turn is over without the thinking animation taking the place of the listening one: takes it away. """
+        self._end_listening_animation()
 
-                        final_area_clearing=True,
-                        remove_interaction_after_painting=False
-                    )
-                }
-            )
-        )
+    def _end_waiting_animation(self):
+        # Same name and command as the paint set by _show_hold_time_animation(), so the Painter can find it.
+        self.painter.request_removal(
+            AnimationPaint(name=self.WAITING_PAINT_NAME, command=AnimationsCommand(AnimationsCommand.WAITING)),
+            PainterQueue.ANIMATIONS,
+            blank_screen=False)
 
     def _end_listening_animation(self):
-        """ Takes the listening animation away. If it is not there (it was already gone), nothing happens. """
-        # Same name and command as the paint set by _show_listening_animation(), so the Painter can find it.
+        """ Takes the animation of the countdown away (the listening or the waiting one). If it is not there, nothing happens. """
+        self._end_waiting_animation()
+        # Same name and command as the paint set by _show_hold_time_animation(), so the Painter can find it.
         self.painter.request_removal(
             AnimationPaint(
                 name=self.LISTENING_PAINT_NAME,
@@ -1125,8 +1170,8 @@ class Visualizer(PyXavi):
             )
         )
 
-        # The countdown means that the user can speak: Pitxu listens.
-        self._show_listening_animation()
+        # The countdown means that the user can speak: by default Pitxu is shown listening (or waiting, if it has its own animation).
+        self._show_hold_time_animation()
 
     def holding_percentage_end(self, blank_screen: bool = True, end_listening_animation: bool = True):
         """

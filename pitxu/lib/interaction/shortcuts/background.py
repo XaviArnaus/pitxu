@@ -44,6 +44,16 @@ class Background(ShortcutBase):
         self._log_debug("🚥 Ending interaction holding percentage on background display")
         self.process_pool.send(self.get_queue(), XprocAction.INTERACTION_HOLDING_PERCENTAGE_END)
 
+    def show_listening(self):
+        """ The microphone is open for the user: the display shows that Pitxu listens (the displays that have nothing for it ignore it). """
+        self._log_debug("👂 Showing the listening state on background display")
+        self.process_pool.send(self.get_queue(), XprocAction.LISTENING_STARTED)
+
+    def end_listening(self):
+        """ The turn ended without the thinking state taking the place of the listening one. """
+        self._log_debug("👂 Ending the listening state on background display")
+        self.process_pool.send(self.get_queue(), XprocAction.LISTENING_ENDED)
+
 
     # --------- (Proxy) Functions to clear screens ---------
 

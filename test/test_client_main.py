@@ -37,7 +37,7 @@ class Config:
 
 
 def make(config=None, exit_words=(), **flags):
-    calls = []
+    calls, listening = [], []
     def record(name):
         def run(*args, **kwargs): calls.append((name, *args))
         return run
@@ -51,12 +51,14 @@ def make(config=None, exit_words=(), **flags):
             "show_thinking", "show_arbitrary_text_on_foreground_while_thinking", "wait_for_background_display_queue_to_empty",
             "set_chatbot_busy", "unset_chatbot_busy", "say", "show_error", "request_speech_interrupt",
             "show_arbitrary_text_on_foreground_while_networking", "set_idle_mode_on", "show_interaction_holding_percentage")},
+        # Apart from `calls`: what the listening animation does is tested on its own (ListeningAnimationTests).
+        show_listening=lambda: listening.append("show"), end_listening=lambda: listening.append("end"),
         is_background_display_busy=lambda: flags.get("background_busy", False),
         get_canvas_from_foreground_display=lambda: types.SimpleNamespace(COLOR_GREEN="green"),
         is_speech_interrupt_by_button_wanted=lambda: flags.get("interrupt_wanted", True),
         is_speaker_busy=lambda: flags.get("speaker_busy", False))
     holder._interaction = interaction
-    holder.calls = calls
+    holder.calls, holder.listening = calls, listening
     holder._xconfig = Config(**(config or {}))
     holder._xparams = types.SimpleNamespace(get=lambda key, default=None: {"language": "en"}.get(key, default))
     holder._xlog = types.SimpleNamespace(info=lambda m: None, debug=lambda m: None, error=lambda m: None, warning=lambda m: None)
@@ -154,6 +156,16 @@ class StepsTests(unittest.TestCase):
                                          "wait_for_foreground_display_queue_to_empty"])
         icon = [call for call in holder.calls if call[0] == "show_arbitrary_icon_on_foreground"][0]
         self.assertEqual(icon[1:], ())   # called with keywords only
+
+    def test_the_listening_animation_is_shown_when_the_microphone_is_open_and_taken_away_when_the_turn_fails_or_ends(self):
+        holder = make()
+        holder.turn_started()
+        self.assertEqual(holder.listening, ["show"])
+        holder.turn_processing()
+        self.assertEqual(holder.listening, ["show"])      # the thinking animation takes its place: not taken away before
+        holder.turn_failed("timeout", {})
+        holder.turn_over("cancelled", False)
+        self.assertEqual(holder.listening, ["show", "end", "end"])
 
     def test_the_partials_are_throttled(self):
         holder = make()

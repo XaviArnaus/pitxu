@@ -42,6 +42,12 @@ class XprocessDisplayBackground(Xprocess):
 
         if action == XprocAction.INTERACTION_HOLDING_PERCENTAGE_END:
             self.interaction_holding_percentage_end()
+
+        if action == XprocAction.LISTENING_STARTED:
+            self.listening_started()
+
+        if action == XprocAction.LISTENING_ENDED:
+            self.listening_ended()
         
         # Clears the background screen only
         if action == XprocAction.BACKGROUND_CLEAR or action == XprocAction.SOFT_CLEAR:
@@ -98,6 +104,13 @@ class XprocessDisplayBackground(Xprocess):
 
     def interaction_holding_percentage_end(self):
         # Let's not affect the other displays currently implemented.
+        pass
+
+    def listening_started(self):
+        # Only the displays that have a listening state show it.
+        pass
+
+    def listening_ended(self):
         pass
 
     # ------- Communication with Flags ---------

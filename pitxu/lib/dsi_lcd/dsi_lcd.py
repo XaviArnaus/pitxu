@@ -278,6 +278,14 @@ class DsiLcd(XprocessDisplayCombined):
     def interaction_holding_percentage_end(self):
         self._xlog.info("🚥 Ending interaction holding percentage on DSI LCD")
         self.visualizer.holding_percentage_end()
+
+    def listening_started(self):
+        self._xlog.info("👂 Showing the listening animation on DSI LCD")
+        self.visualizer.listening_started()
+
+    def listening_ended(self):
+        self._xlog.info("👂 Ending the listening animation on DSI LCD")
+        self.visualizer.listening_ended()
     
     # ------- Status functions ---------
 

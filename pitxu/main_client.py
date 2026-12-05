@@ -217,6 +217,8 @@ class MainClient(BaseMain):
         self._interaction.unmute_microphone(input_stream=self._client_stream)
         # Because the input stream starts with it, it may take a bit extra. That's why we wait.
         self._interaction.wait_for_microphone_to_be_unmuted()
+        # The microphone is open: now Pitxu listens (the countdown of the hold time, if it was there, only waited).
+        self._interaction.show_listening()
         self._interaction.show_arbitrary_icon_on_foreground(
             icon="🎙️",
             text="HOLD AND SPEAK",
@@ -297,6 +299,7 @@ class MainClient(BaseMain):
 
     def turn_failed(self, kind: str, reply: dict):
         self._stop_listening()
+        self._interaction.end_listening()
         self._interaction.unset_communication_busy()
         self._networking_shown = False
         self._interaction.unset_chatbot_busy()
@@ -311,6 +314,8 @@ class MainClient(BaseMain):
 
     def turn_over(self, outcome: str, conversation_ended: bool):
         self._stop_listening()
+        # Normally the thinking animation took its place long ago: this is for a turn that was cancelled while listening.
+        self._interaction.end_listening()
         self._interaction.unset_communication_busy()
         self._networking_shown = False
         self._interaction.unset_chatbot_busy()

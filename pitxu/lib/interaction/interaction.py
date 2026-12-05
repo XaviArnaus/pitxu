@@ -718,6 +718,14 @@ class Interaction(PyXavi):
         """
         # No logging here: the Background shortcut already logs it.
         self.background.end_interaction_holding_percentage()
+
+    def show_listening(self):
+        """ The microphone is open for the user: shows the listening state (the animation) on the background display. """
+        self.background.show_listening()
+
+    def end_listening(self):
+        """ The turn ended without the thinking state taking the place of the listening one. """
+        self.background.end_listening()
     
     def add_new_status_line(self, text: str, color: str | tuple | int = None, wake_screen: bool | None = None):
         """

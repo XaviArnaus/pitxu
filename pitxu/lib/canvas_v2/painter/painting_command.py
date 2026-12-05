@@ -143,6 +143,8 @@ class AnimationsCommand(PaintingCommand):
     EMOTION: str = "EMOTION"
     # The animation shown while the user can speak (the countdown phase).
     LISTENING: str = "LISTENING"
+    # The animation of the countdown when it has its own: the user can press, but nobody listens yet.
+    WAITING: str = "WAITING"
 
     def __init__(self, command: str):
         available_commands = [
@@ -150,6 +152,7 @@ class AnimationsCommand(PaintingCommand):
             self.IDLE,
             self.EMOTION,
             self.LISTENING,
+            self.WAITING,
             self.CLEAR,
         ]
         super(AnimationsCommand, self).__init__(command, available_commands)
