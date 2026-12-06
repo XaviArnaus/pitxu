@@ -312,6 +312,11 @@ class BaseMain(PyXavi):
         if not self._is_pitxu_active:
             # Already closing: a new signal means "stop waiting for the summary". Its raw copy is kept.
             self._skip_summary_wait = True
+            if self._run_loop_active:
+                # It was closed by something else than a signal (a reaction: shutdown, reboot, restart) and the process is waiting
+                #   for the system to end it. This is that signal: the run loop leaves, and the process with it. Without this the
+                #   loop sleeps for ever, and the system has to kill the process after its timeout (a minute and a half for systemd).
+                self._exit_requested = True
             self._xlog.warning(f"🔪 Signal [{signal_name}] received while closing: not waiting for the conversation summary any more.")
             return
 

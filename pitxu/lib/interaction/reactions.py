@@ -368,10 +368,24 @@ class Reactions(PyXavi):
             args
         )()
     
+    def _say_power_notice(self, kind: str) -> None:
+        """
+        Tells the user what is about to happen (`shutdown`, `reboot` or `restart`) before everything is closed: after that
+        there is no screen and no voice, and the device would just go silent. It never prevents the action.
+        The sentences are `language.power_notice.<kind>.<language>`; without one nothing is said.
+        """
+        try:
+            sentence = self._xconfig.get(f"language.power_notice.{kind}.{self._xparams.get('language')}", None)
+            if sentence:
+                self.interaction.say(sentence)
+        except Exception as e:
+            self._xlog.error(f"🛑 Could not say the notice of the {kind}: {e}")
+
     def handle_shutdown_request(self):
         self._xlog.debug("💤 Preparing for shutdown...")
 
         try:
+            self._say_power_notice("shutdown")
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Calling system shutdown now...")
@@ -383,6 +397,7 @@ class Reactions(PyXavi):
         self._xlog.debug("♻️  Preparing for reboot...")
 
         try:
+            self._say_power_notice("reboot")
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Calling system reboot now...")
@@ -394,6 +409,7 @@ class Reactions(PyXavi):
         self._xlog.debug("🔄 Preparing for restart...")
 
         try:
+            self._say_power_notice("restart")
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Restarting the application now...")

@@ -63,6 +63,23 @@ language:
     es: "Hasta la próxima! Adiós"
     en: "See you next time! Goodbye!"
     de: "Bis zum nächsten Mal! Auf Wiedersehen!"
+  # What is said right before the device shuts down, reboots or restarts the application (nothing is said without a sentence)
+  power_notice:
+    shutdown:
+      ca: "M'aturo. Fins aviat!"
+      es: "Me apago. ¡Hasta pronto!"
+      en: "Shutting down. See you soon!"
+      de: "Ich fahre herunter. Bis bald!"
+    reboot:
+      ca: "Reinicio el dispositiu. Torno de seguida."
+      es: "Reinicio el dispositivo. Vuelvo enseguida."
+      en: "Rebooting the device. Back in a moment."
+      de: "Ich starte das Gerät neu. Gleich bin ich wieder da."
+    restart:
+      ca: "Reinicio l'aplicació. Torno de seguida."
+      es: "Reinicio la aplicación. Vuelvo enseguida."
+      en: "Restarting the application. Back in a moment."
+      de: "Ich starte die Anwendung neu. Gleich bin ich wieder da."
   general_error:
     ca: "Ho sento, ha hagut un error inesperat."
     es: "Lo siento, ha habido un error inesperado."
