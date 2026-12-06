@@ -29,6 +29,23 @@ class SystemPowerManagement(PyXavi, Command):
             self._xlog.warning("SystemPowerManagement did not receive the shared DeviceMonitor, creating its own.")
             self._monitor = DeviceMonitor(config=self._xconfig, params=self._xparams)
 
+    @staticmethod
+    def _is_unknown(value) -> bool:
+        """ The device could not read it: no value, "unknown" or the -1 of the tools. Never shown as a number. """
+        if value is None or value == "unknown":
+            return True
+        try:
+            return float(value) < 0
+        except (TypeError, ValueError):
+            return False
+
+    def _show_unknown(self, log: logging, interaction: Interaction, what: str) -> None:
+        log.info(f"❓ {what} is unknown on this device: showing it as such.")
+        interaction.show_arbitrary_text_on_foreground_while_speaking(
+            icon="❓",
+            text="Unknown",
+            font_size=interaction.get_canvas_from_foreground_display().FONT_SIZE_HUGE)
+
     def get_battery_level(self) -> int:
         '''
         Get the current battery level
@@ -62,6 +79,9 @@ class SystemPowerManagement(PyXavi, Command):
 
         """
         try:
+            if self._is_unknown(value):
+                self._show_unknown(log, interaction, "The power consumption")
+                return
             log.info(f"⚡️ Showing power consumption on Foreground display: {value} W")
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="⚡️",
@@ -111,6 +131,9 @@ class SystemPowerManagement(PyXavi, Command):
 
         """
         try:
+            if self._is_unknown(value):
+                self._show_unknown(log, interaction, "The time to full charge")
+                return
             log.info(f"⏳ Showing estimated time to full charge on Foreground display: {value}")
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="⏳",
@@ -160,10 +183,14 @@ class SystemPowerManagement(PyXavi, Command):
             fan_speed = value.get("cpu_fan_speed", -1)
             case_fans = value.get("case_fans", {})
             case_fans_text = "\n".join([f"{fan_name}: {speed * 100:.0f}%" for fan_name, speed in case_fans.items()])
-            text = f"{temperature} °C\n{fan_speed} RPM\n" + (f"Case fans: \n{case_fans_text}" if case_fans_text else "")
+            # A device without a fan (the Zero) has a temperature to show: only what could be read is on the screen.
+            lines = [f"{temperature} °C"]
+            if not self._is_unknown(fan_speed):
+                lines.append(f"{fan_speed} RPM")
+            text = "\n".join(lines) + "\n" + (f"Case fans: \n{case_fans_text}" if case_fans_text else "")
             font_size = interaction.get_canvas_from_foreground_display().FONT_SIZE_HUGE
 
-            if temperature == -1 or fan_speed == -1:
+            if self._is_unknown(temperature):
                 text = "❌ Error reading values"
                 font_size = interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG
 
@@ -217,6 +244,9 @@ class SystemPowerManagement(PyXavi, Command):
         log.info(f"The battery level in the callback is: {value}")
 
         try:
+            if self._is_unknown(value):
+                self._show_unknown(log, interaction, "The battery level")
+                return
             if float(value) < 30.0:
                 icon = "🪫"
             else:

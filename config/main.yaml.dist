@@ -149,6 +149,11 @@ remote:
     - shutdown_local_machine
     - reboot_local_machine
     - restart_system
+    - get_battery_level
+    - is_power_cable_connected
+    - get_power_consumption
+    - get_total_charging_estimation_time
+    - get_system_temperature_and_fan_speed
   # [Bool] Tell the chatbot which device the user is speaking through (a line at the start of the question, only when the
   #   device changes). Only used when the turns of the clients are available. Restart to apply. Defaults to true
   device_context: true
