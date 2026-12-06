@@ -377,6 +377,12 @@ class Reactions(PyXavi):
         try:
             sentence = self._xconfig.get(f"language.power_notice.{kind}.{self._xparams.get('language')}", None)
             if sentence:
+                # The face that goes with what is spoken without the chatbot (as the greeting): the answer's own emotion
+                #   is shown after the closing, when there is no screen any more.
+                try:
+                    self.show_animation(self.DEFAULT_ANIMATION)
+                except Exception as e:
+                    self._xlog.warning(f"🟠 Could not show the animation of the {kind} notice: {e}")
                 self.interaction.say(sentence)
         except Exception as e:
             self._xlog.error(f"🛑 Could not say the notice of the {kind}: {e}")

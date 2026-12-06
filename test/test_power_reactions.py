@@ -72,6 +72,8 @@ class NoticeTests(unittest.TestCase):
         sentences = {"shutdown": "Bye!", "reboot": "Rebooting.", "restart": "Restarting."} if sentences is None else sentences
         holder._xconfig = types.SimpleNamespace(get=lambda key, default=None: sentences.get(key.split(".")[2]) if key.startswith("language.power_notice.") else default)
         holder.interaction = types.SimpleNamespace(say=lambda text: events.append(("say", text)))
+        holder.DEFAULT_ANIMATION = "default"
+        holder.show_animation = lambda name: events.append(("animation", name))
         holder.close_nicely_callback = lambda avoid_final_exit: events.append(("close", avoid_final_exit))
         return holder, events
 
@@ -80,9 +82,17 @@ class NoticeTests(unittest.TestCase):
                                        ("handle_restart_request", "Restarting.", "systemctl restart pitxu")):
             holder, events = self.make()
             getattr(holder, handler)()
-            self.assertEqual([e[0] for e in events], ["say", "close", "call"], handler)
-            self.assertEqual(events[0], ("say", text))
-            self.assertIn(command, events[2][1])
+            self.assertEqual([e[0] for e in events], ["animation", "say", "close", "call"], handler)
+            self.assertEqual(events[0], ("animation", "default"))
+            self.assertEqual(events[1], ("say", text))
+            self.assertIn(command, events[3][1])
+
+    def test_a_failing_animation_does_not_stop_the_notice(self):
+        holder, events = self.make()
+        def broken(name): raise RuntimeError("no animations")
+        holder.show_animation = broken
+        holder.handle_reboot_request()
+        self.assertEqual([e[0] for e in events], ["say", "close", "call"])
 
     def test_without_a_sentence_nothing_is_said_and_the_action_goes_on(self):
         holder, events = self.make(sentences={})
@@ -94,7 +104,7 @@ class NoticeTests(unittest.TestCase):
         def broken(text): raise RuntimeError("no speaker")
         holder.interaction = types.SimpleNamespace(say=broken)
         holder.handle_shutdown_request()
-        self.assertEqual([e[0] for e in events], ["close", "call"])
+        self.assertEqual([e[0] for e in events], ["animation", "close", "call"])
         self.assertTrue(holder._xlog.lines)
 
 
