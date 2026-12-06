@@ -47,6 +47,18 @@ client:
     - get_power_consumption
     - get_total_charging_estimation_time
     - get_system_temperature_and_fan_speed
+    - get_local_system_speaker_volume_level
+    - set_local_system_speaker_volume_level
+    - get_local_system_speaker_mute_status
+    - set_local_system_speaker_mute_status
+    - get_local_system_microphone_volume_level
+    - set_local_system_microphone_volume_level
+    - get_local_system_microphone_mute_status
+    - set_local_system_microphone_mute_status
+  # The volumes and mutes are this device's own soundcard: they need `text-to-speech.alsa_*` right in the speech.yaml of this device
+  # (control names from `amixer scontrols`, mono or not). What it cannot read is answered and shown as unknown.
+  # Careful with the microphone mute: if the ALSA mute is on, the voice cannot undo it. Remove the mute tool from this list if unwanted.
+  
   # [Number] The most seconds that one of these tools may take here (keep it under `remote.tool_timeout_seconds` of Main). Defaults to 6
   tool_timeout_seconds: 6
   # [Integer] Seconds to wait for a normal call to the server (start a turn, send audio, cancel).

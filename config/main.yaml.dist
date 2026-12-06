@@ -154,6 +154,14 @@ remote:
     - get_power_consumption
     - get_total_charging_estimation_time
     - get_system_temperature_and_fan_speed
+    - get_local_system_speaker_volume_level
+    - set_local_system_speaker_volume_level
+    - get_local_system_speaker_mute_status
+    - set_local_system_speaker_mute_status
+    - get_local_system_microphone_volume_level
+    - set_local_system_microphone_volume_level
+    - get_local_system_microphone_mute_status
+    - set_local_system_microphone_mute_status
   # [Bool] Tell the chatbot which device the user is speaking through (a line at the start of the question, only when the
   #   device changes). Only used when the turns of the clients are available. Restart to apply. Defaults to true
   device_context: true
