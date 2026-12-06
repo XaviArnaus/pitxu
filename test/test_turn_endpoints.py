@@ -16,6 +16,7 @@ from pitxu.lib.core.remote_turns import RemoteTurnController
 from pitxu.lib.core.turn_lock import BusyReason, TurnLock
 from pitxu.lib.microservice.turn_endpoints import STATUS_BY_ERROR, TurnEndpoints
 from pitxu.lib.speech_to_text.state_machine import SttMarker
+from pitxu.lib.tooling.remote_tools import RemoteToolBroker, ToolAnswer, route_tool
 
 AUDIO = base64.b64encode(b"\x01\x00" * 100).decode()
 
@@ -256,6 +257,109 @@ class FlowTests(Case):
         self.assertEqual(self.endpoints.cancel(headers(self.token_a), turn_id), (200, {"status": "ok", "cancelled": True}))
         self.assertEqual(self.endpoints.cancel(headers(self.token_a), turn_id), (200, {"status": "ok", "cancelled": False}))
         self.assertEqual(self.controller.snapshot()["owner"], "NONE")
+
+
+class ToolEndpointsTests(Case):
+    """ The tools that the client runs for the chatbot: `tools` in the start, `tool_call` in the answer, POST tool_result. """
+
+    def setUp(self):
+        super().setUp()
+        self.broker = RemoteToolBroker(timeout_seconds=2)
+        self.controller = RemoteTurnController(
+            TurnLock(lease_seconds=20, local_busy_reasons=lambda: self.reasons), self.queue, self.host,
+            transcription_timeout=3, answer_timeout=3, broker=self.broker)
+        self.endpoints = TurnEndpoints(
+            self.controller, self.registry,
+            run_in_loop=lambda coroutine, timeout: asyncio.run_coroutine_threadsafe(coroutine, self.loop).result(timeout),
+            wait_margin_seconds=2)
+        self.battery = None
+
+        async def ask_chatbot(text, client_id):
+            class Device:
+                def get_battery_level(self): return "main"
+            self.battery = await route_tool(Device().get_battery_level, self.broker)()
+            return {"text": f"Battery: {self.battery}", "emotion": "calm", "function_calls": [], "end_of_conversation": False}
+        self.host.ask_chatbot = ask_chatbot
+
+    def start_with_tools(self, tools=("get_battery_level",), token=None):
+        status, body = self.endpoints.start(headers(token or self.token_a), {"kind": "voice", "tools": list(tools)})
+        self.assertEqual(status, 200, body)
+        return body
+
+    def transcribed(self, tools=("get_battery_level",)):
+        turn_id = self.start_with_tools(tools)["turn_id"]
+        last = self.send_audio(turn_id)
+        self.deliver()
+        self.assertEqual(self.endpoints.end(headers(self.token_a), turn_id, {"last_seq": last})[0], 200)
+        return turn_id
+
+    def test_the_start_confirms_the_tools_that_will_be_asked_for(self):
+        body = self.start_with_tools(["get_battery_level", "not valid!"])
+        self.assertEqual(body["tools"], ["get_battery_level"])
+
+    def test_tools_that_are_not_a_list_are_a_400(self):
+        for tools in ("get_battery_level", {"a": 1}, 5):
+            status, body = self.endpoints.start(headers(self.token_a), {"kind": "voice", "tools": tools})
+            self.assertEqual((status, body["error"]), (400, "bad_request"), str(tools))
+        self.assertEqual(self.controller.snapshot()["owner"], "NONE")
+
+    def test_the_answer_is_a_tool_call_and_the_result_gets_the_answer(self):
+        turn_id = self.transcribed()
+        status, body = self.endpoints.answer(headers(self.token_a), turn_id)
+        self.assertEqual((status, body), (200, {"status": "tool_call", "call_id": "c1", "name": "get_battery_level", "args": {}}))
+        status, body = self.endpoints.tool_result(headers(self.token_a), turn_id, {"call_id": "c1", "ok": True, "result": 80})
+        self.assertEqual((status, body["status"], body["text"]), (200, "ok", "Battery: 80"))
+        self.assertEqual(self.controller.snapshot()["owner"], "NONE")
+
+    def test_a_failed_tool_is_told_to_the_chatbot(self):
+        turn_id = self.transcribed()
+        self.endpoints.answer(headers(self.token_a), turn_id)
+        status, body = self.endpoints.tool_result(headers(self.token_a), turn_id, {"call_id": "c1", "ok": False, "error": "no sensor"})
+        self.assertEqual((status, body["status"]), (200, "ok"))
+        self.assertEqual(self.battery, ToolAnswer.FAILED)
+
+    def test_the_answer_asked_again_gets_the_same_call(self):
+        turn_id = self.transcribed()
+        first = self.endpoints.answer(headers(self.token_a), turn_id)
+        self.assertEqual(self.endpoints.answer(headers(self.token_a), turn_id), first)
+
+    def test_the_result_needs_a_valid_body(self):
+        turn_id = self.transcribed()
+        self.endpoints.answer(headers(self.token_a), turn_id)
+        h = headers(self.token_a)
+        for body in (None, [], {}, {"ok": True}, {"call_id": "c1"}, {"call_id": 1, "ok": True}, {"call_id": "c1", "ok": "yes"},
+                     {"call_id": "c1", "ok": False, "error": 5}):
+            status, answer = self.endpoints.tool_result(h, turn_id, body)
+            self.assertEqual((status, answer["error"]), (400, "bad_request"), str(body))
+        self.assertEqual(self.controller.snapshot()["owner"], "REMOTE")     # the turn waits for a valid one
+
+    def test_the_result_is_refused_without_token_and_for_the_turn_of_another_client(self):
+        turn_id = self.transcribed()
+        self.endpoints.answer(headers(self.token_a), turn_id)
+        body = {"call_id": "c1", "ok": True, "result": 1}
+        for token in (None, "pxt_wrong"):
+            self.assertEqual(self.endpoints.tool_result(headers(token), turn_id, body),
+                             (401, {"status": "error", "error": "unauthorized"}))
+        status, answer = self.endpoints.tool_result(headers(self.token_b), turn_id, body)
+        self.assertEqual((status, answer["error"]), (404, "unknown_turn"))
+        self.assertIsNone(self.battery)                                     # nothing arrived to the chatbot
+
+    def test_the_result_before_the_answer_is_a_409(self):
+        turn_id = self.start_with_tools()["turn_id"]
+        status, body = self.endpoints.tool_result(headers(self.token_a), turn_id, {"call_id": "c1", "ok": True, "result": 1})
+        self.assertEqual((status, body["error"]), (409, "wrong_phase"))
+
+    def test_the_result_of_a_turn_that_does_not_exist_is_a_404(self):
+        status, body = self.endpoints.tool_result(headers(self.token_a), "t_none", {"call_id": "c1", "ok": True, "result": 1})
+        self.assertEqual((status, body["error"]), (404, "unknown_turn"))
+
+    def test_a_result_that_arrives_again_gets_the_same_answer(self):
+        turn_id = self.transcribed()
+        self.endpoints.answer(headers(self.token_a), turn_id)
+        body = {"call_id": "c1", "ok": True, "result": 80}
+        first = self.endpoints.tool_result(headers(self.token_a), turn_id, body)
+        self.assertEqual(self.endpoints.tool_result(headers(self.token_a), turn_id, body), first)
+
 
 
 class MappingTests(unittest.TestCase):

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 
 from pitxu.lib.core.turn_lock import BusyReason, SeqResult, Turn, TurnLock
 from pitxu.lib.speech_to_text.state_machine import SttMarker
+from pitxu.lib.tooling.remote_tools import RemoteToolBroker, normalize_tools
+from pitxu.lib.tooling.tool_context import TurnContext, turn_context
 
 
 class Phase:
@@ -47,6 +49,8 @@ class _TurnState:
     end_reply: dict | None = None
     answer_task: asyncio.Future | None = field(default=None, repr=False)
     answer_reply: dict | None = None
+    # When the chatbot has to be done (the tools that the client runs for it are part of its time).
+    answer_deadline: float = 0.0
 
 
 @dataclass
@@ -67,7 +71,7 @@ class RemoteTurnController:
     def __init__(self, lock: TurnLock, stt_queue, host, audio_format: dict = None, make_item: callable = None,
                  transcription_timeout: float = 20, answer_timeout: float = 60, discard_seconds: float = None,
                  clock: callable = None, logger: logging.Logger = None, max_chunk_bytes: int = 64 * 1024,
-                 reply_retention_seconds: float = 60):
+                 reply_retention_seconds: float = 60, broker: RemoteToolBroker = None):
         """
         Args:
             lock (TurnLock): Who has the pipeline.
@@ -84,6 +88,8 @@ class RemoteTurnController:
             clock (callable): Monotonic seconds. For the tests.
             reply_retention_seconds (float): After a turn is over, for how long its empty `end` and its `answer` are kept, so a
                 client that lost the reply gets the same one when it asks again.
+            broker (RemoteToolBroker): The tools that the clients run for the chatbot. Without it the clients are not asked for
+                any: what they declare is ignored, and the answer is always the answer of the chatbot.
         """
         self._lock = lock
         self._queue = stt_queue
@@ -97,6 +103,7 @@ class RemoteTurnController:
         self._log = logger or logging.getLogger(__name__)
         self._max_chunk_bytes = max_chunk_bytes
         self._reply_retention = float(reply_retention_seconds)
+        self._broker = broker
 
         self._mutex = threading.RLock()
         self._states: dict[str, _TurnState] = {}
@@ -105,8 +112,13 @@ class RemoteTurnController:
 
     # ------------- The calls of the endpoints -------------
 
-    def start(self, client_id: str) -> dict:
-        """ Gives the turn to the client, or tells why not. """
+    def start(self, client_id: str, tools=None) -> dict:
+        """
+        Gives the turn to the client, or tells why not.
+
+        `tools` are the names of the tools that the client can run on its device (see RemoteToolBroker). The reply tells which
+        of them Main will ask for: none if Main does not route tools. A client that declares nothing is never asked.
+        """
         with self._mutex:
             grant = self._lock.try_acquire(client_id)
             if not grant.granted:
@@ -123,7 +135,11 @@ class RemoteTurnController:
                 return {"status": "error", "error": "start_failed"}
 
             self._states[turn.turn_id] = _TurnState(turn=turn)
-            return {**grant.to_dict(), "audio": dict(self._audio_format), "lease_seconds": self._lock.lease_seconds}
+            reply = {**grant.to_dict(), "audio": dict(self._audio_format), "lease_seconds": self._lock.lease_seconds}
+            if self._broker is not None:
+                self._broker.open(turn.turn_id, client_id, tools)
+                reply["tools"] = sorted(name for name in normalize_tools(tools))
+            return reply
 
     def audio(self, turn_id: str, seq: int, data: bytes) -> dict:
         """ A chunk of audio of the client. """
@@ -224,7 +240,8 @@ class RemoteTurnController:
             if state.phase == Phase.TRANSCRIBED:
                 state.phase = Phase.ANSWERING
                 self._lock.touch(turn_id)
-                state.answer_task = asyncio.ensure_future(self._host.ask_chatbot(state.transcription, state.turn.client_id))
+                state.answer_deadline = self._clock() + self._answer_timeout
+                state.answer_task = asyncio.ensure_future(self._ask_for_turn(state))
             elif state.phase == Phase.ANSWERING:
                 self._log.info("🔁 The client asks again for the answer: it waits for the same one.")
                 self._lock.touch(turn_id)
@@ -232,9 +249,65 @@ class RemoteTurnController:
                 return {"status": "error", "error": "wrong_phase"}
             task = state.answer_task
 
+        return await self._answer_step(turn_id, state, task)
+
+    async def tool_result(self, turn_id: str, call_id: str, ok: bool, result=None, error: str = None) -> dict:
+        """
+        The client gives the result of a tool that it ran for the chatbot (see RemoteToolBroker). The reply is what `answer`
+        gives: the next tool to run, or the answer. The same call again is a retry of a client that did not get the reply: the
+        result is not taken twice, and it gets what comes next (the same call, if it was not answered yet).
+        """
+        with self._mutex:
+            state = self._states.get(turn_id)
+            if state is None or not self._lock.is_active(turn_id):
+                return self._remembered_reply(turn_id, "answer") or {"status": "error", "error": "unknown_turn"}
+            if state.phase != Phase.ANSWERING or self._broker is None:
+                return {"status": "error", "error": "wrong_phase"}
+            self._lock.touch(turn_id)
+            task = state.answer_task
+
+        status = self._broker.deliver(turn_id, call_id, ok, result, error)
+        if status == "unknown":
+            # It took too long and the chatbot went on without it: nothing to do with the result, but the client waits for the rest.
+            self._log.warning(f"🟠 The result of the call [{call_id}] came when nobody waited for it: dropped.")
+        return await self._answer_step(turn_id, state, task)
+
+    async def _ask_for_turn(self, state: _TurnState):
+        """ The chatbot answers for the client. The tools see whose turn it is (see RemoteToolBroker). """
+        with turn_context(TurnContext(client_id=state.turn.client_id, turn_id=state.turn.turn_id)):
+            return await self._host.ask_chatbot(state.transcription, state.turn.client_id)
+
+    async def _wait_for_answer_or_call(self, state: _TurnState, task: asyncio.Future):
+        """
+        Waits for the answer of the chatbot or for a tool that it wants the client to run, keeping the lease alive.
+        Gives ("call", the call) or ("result", what the chatbot gave: `_TIMEOUT` if it took too long, None if the turn was
+        dropped). If the chatbot failed it raises, as `_wait_for` does.
+        """
+        turn_id = state.turn.turn_id
+        timeout = max(0.0, state.answer_deadline - self._clock())
+        # Shielded: when one of the calls that wait gives up, the others still have the task.
+        if self._broker is None or not self._broker.is_open(turn_id):
+            return "result", await self._wait_for(state, asyncio.shield(task), timeout)
+
+        shield = asyncio.ensure_future(asyncio.shield(task))
+        step = min(1.0, max(0.05, self._lock.lease_seconds / 4))
         try:
-            # Shielded: when one of the calls that wait gives up, the others still have the task.
-            result = await self._wait_for(state, asyncio.shield(task), self._answer_timeout)
+            call = await self._broker.wait_for_call(
+                turn_id, until=shield, timeout=timeout, on_wait=lambda: self._lock.touch(turn_id), step=step)
+            if call is not None:
+                return "call", call
+            if shield.done():
+                # The answer, or the failure of the chatbot (raised here).
+                return "result", None if shield.cancelled() else shield.result()
+            return "result", (_TIMEOUT if self._lock.is_active(turn_id) else None)
+        finally:
+            if not shield.done():
+                shield.cancel()
+
+    async def _answer_step(self, turn_id: str, state: _TurnState, task: asyncio.Future) -> dict:
+        """ What the client gets for `answer` or `tool_result`: a tool to run, or the answer of the chatbot (that ends the turn). """
+        try:
+            kind, result = await self._wait_for_answer_or_call(state, task)
         except Exception as e:
             with self._mutex:
                 if state.answer_reply is None:
@@ -242,6 +315,16 @@ class RemoteTurnController:
                     state.answer_reply = {"status": "error", "error": "chatbot_error"}
                     self._finish(turn_id, Outcome.FAILED)
                 return state.answer_reply
+
+        if kind == "call":
+            # The chatbot wants the device to run a tool. The turn goes on: the client runs it and gives the result back.
+            with self._mutex:
+                if state.answer_reply is not None:
+                    return state.answer_reply
+                if not self._lock.is_active(turn_id):
+                    return {"status": "error", "error": "cancelled"}
+                self._lock.touch(turn_id)
+            return {"status": "tool_call", **result}
 
         with self._mutex:
             if state.answer_reply is not None:
@@ -396,6 +479,7 @@ class RemoteTurnController:
         """ The turn ended by its own way: answered, or nothing was said. The pipeline is free, Main is told. """
         state = self._states.pop(turn_id, None)
         self._lock.release(turn_id)
+        self._close_tools(turn_id)
         if state is not None:
             self._safely(lambda: self._host.end_remote_turn(state.turn, outcome))
 
@@ -409,6 +493,7 @@ class RemoteTurnController:
             return
         if not already_released:
             self._lock.release(turn_id)
+        self._close_tools(turn_id)
 
         if state.phase == Phase.AWAITING_FINAL or final_pending:
             self._discard_until = self._clock() + self._discard_seconds
@@ -417,6 +502,11 @@ class RemoteTurnController:
         if state.final is not None and not state.final.done():
             self._cancel_future(state.final)
         self._safely(lambda: self._host.end_remote_turn(state.turn, outcome))
+
+    def _close_tools(self, turn_id: str):
+        """ The turn is over: the tool that waits for the device (if any) is told that it is gone, so the chatbot is not left waiting. """
+        if self._broker is not None:
+            self._safely(lambda: self._broker.close(turn_id))
 
     @staticmethod
     def _cancel_future(future: asyncio.Future):

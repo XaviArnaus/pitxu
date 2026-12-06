@@ -90,7 +90,10 @@ class TurnEndpoints:
         kind = body.get("kind", "voice") if isinstance(body, dict) else ("voice" if body is None else None)
         if kind != "voice":
             return 400, {"status": "error", "error": "bad_request", "detail": "only kind 'voice' is available"}
-        return self.respond(self._controller.start(client_id))
+        tools = body.get("tools") if isinstance(body, dict) else None
+        if tools is not None and not isinstance(tools, list):
+            return 400, {"status": "error", "error": "bad_request", "detail": "tools (a list of tool names) is the list of what the device can run"}
+        return self.respond(self._controller.start(client_id, tools=tools) if tools else self._controller.start(client_id))
 
     def audio(self, headers, turn_id: str, body: dict | None) -> tuple[int, dict]:
         client_id = self.authenticate(headers)
@@ -125,6 +128,20 @@ class TurnEndpoints:
         if not self._own_turn(client_id, turn_id):
             return 404, {"status": "error", "error": "unknown_turn"}
         return self.respond(self._wait(self._controller.answer(turn_id), self._controller_timeout("answer")))
+
+    def tool_result(self, headers, turn_id: str, body: dict | None) -> tuple[int, dict]:
+        """ What the device got from the tool that the answer asked it to run. The reply is the one of `answer`. """
+        client_id = self.authenticate(headers)
+        if client_id is None:
+            return self._unauthorized()
+        if not self._own_turn(client_id, turn_id):
+            return 404, {"status": "error", "error": "unknown_turn"}
+        if not isinstance(body, dict) or not isinstance(body.get("call_id"), str) or not isinstance(body.get("ok"), bool) \
+                or (body.get("error") is not None and not isinstance(body.get("error"), str)):
+            return 400, {"status": "error", "error": "bad_request", "detail": "call_id (text) and ok (true or false) are needed"}
+        return self.respond(self._wait(
+            self._controller.tool_result(turn_id, body["call_id"], body["ok"], body.get("result"), body.get("error")),
+            self._controller_timeout("answer")))
 
     def cancel(self, headers, turn_id: str) -> tuple[int, dict]:
         client_id = self.authenticate(headers)

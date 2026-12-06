@@ -496,6 +496,13 @@ class Server(PyXavi, MicroserviceBase):
             return {"status": "error", "error": "turns_unavailable"}, 503
         return Server._turn_response(endpoints.answer(request.headers, turn_id))
 
+    @server.route('/turn/<turn_id>/tool_result', methods=['POST'])
+    def turn_tool_result(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.tool_result(request.headers, turn_id, request.get_json(silent=True)))
+
     @server.route('/turn/<turn_id>/cancel', methods=['POST'])
     def turn_cancel(turn_id):
         endpoints = Server._turn_endpoints()

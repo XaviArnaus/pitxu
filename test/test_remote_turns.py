@@ -10,6 +10,8 @@ from support import *  # noqa: F401,F403
 from pitxu.lib.core.remote_turns import Outcome, Phase, RemoteTurnController
 from pitxu.lib.core.turn_lock import BusyReason, TurnLock
 from pitxu.lib.speech_to_text.state_machine import SttMarker
+from pitxu.lib.tooling.remote_tools import RemoteToolBroker, ToolAnswer, route_tool
+from pitxu.lib.tooling.tool_context import TurnContext, current_turn
 
 AUDIO = b"\x01\x00" * 100
 
@@ -252,6 +254,186 @@ class AnswerTests(Case):
         first = await self.controller.answer(turn_id)
         self.assertEqual(await self.controller.answer(turn_id), first)
         self.assertEqual([c for c in self.host.calls if c[0] == "ask"], [("ask", "what time is it", "zero-1")])
+
+
+class ToolCallsTests(Case):
+    """ The tools that the client runs for the chatbot: the answer says which, and the result goes back (docs/client_turns.md). """
+
+    def setUp(self):
+        super().setUp()
+        self.broker = RemoteToolBroker(timeout_seconds=2)
+        self.controller = RemoteTurnController(
+            self.lock, self.queue, self.host, make_item=lambda data: ("ts", data),
+            transcription_timeout=3, answer_timeout=5, clock=self.clock, broker=self.broker)
+        self.seen_turns = []
+        self.battery = None
+        self.host.ask_chatbot = self.ask_chatbot
+
+    async def ask_chatbot(self, text, client_id):
+        """ A chatbot that needs the battery of the device (a routed tool), like the SDK would call it. """
+        self.host.calls.append(("ask", text, client_id))
+        self.seen_turns.append(current_turn())
+        class Device:
+            def get_battery_level(self): return "main's battery"
+        tool = route_tool(Device().get_battery_level, self.broker)
+        self.battery = await tool()
+        return {"text": f"Battery: {self.battery}", "emotion": "neutral", "function_calls": [], "end_of_conversation": False}
+
+    def real_clock(self, lease=None):
+        self.controller._clock = self.lock._clock = asyncio.get_running_loop().time
+        if lease is not None:
+            self.lock._lease_seconds = lease
+
+    def start_with(self, tools=("get_battery_level",), client="zero-1"):
+        result = self.controller.start(client, tools=list(tools))
+        self.assertEqual(result["status"], "ok", result)
+        return result
+
+    async def transcribed(self, tools=("get_battery_level",)):
+        turn_id = self.start_with(tools)["turn_id"]
+        last = await self.speak(turn_id)
+        await asyncio.gather(self.controller.end(turn_id, last), self.deliver_later("how is the battery"))
+        return turn_id
+
+    async def test_the_start_tells_which_tools_will_be_asked_for(self):
+        result = self.start_with(["get_battery_level", "bad name", 5])
+        self.assertEqual(result["tools"], ["get_battery_level"])
+
+    async def test_without_a_broker_nothing_is_declared_or_asked(self):
+        plain = RemoteTurnController(self.lock, self.queue, self.host, clock=self.clock)
+        result = plain.start("zero-1", tools=["get_battery_level"])
+        self.assertNotIn("tools", result)
+
+    async def test_the_answer_asks_the_client_to_run_the_tool_and_the_result_ends_in_the_answer(self):
+        turn_id = await self.transcribed()
+        first = await self.controller.answer(turn_id)
+        self.assertEqual(first, {"status": "tool_call", "call_id": "c1", "name": "get_battery_level", "args": {}})
+        self.assertEqual(self.lock.owner(), "REMOTE")        # the turn goes on
+        final = await self.controller.tool_result(turn_id, "c1", True, 80)
+        self.assertEqual(final["status"], "ok")
+        self.assertEqual(final["text"], "Battery: 80")
+        self.assertEqual(self.battery, 80)                  # the chatbot got the device's value, not Main's
+        self.assertEqual((self.lock.owner(), self.host.calls[-1]), ("NONE", ("end", Outcome.ANSWERED)))
+
+    async def test_the_tool_sees_whose_turn_it_is(self):
+        turn_id = await self.transcribed()
+        await self.controller.answer(turn_id)
+        await self.controller.tool_result(turn_id, "c1", True, 80)
+        self.assertEqual(self.seen_turns, [TurnContext(client_id="zero-1", turn_id=turn_id)])
+
+    async def test_a_client_that_declared_nothing_is_never_asked_and_the_tool_is_not_available(self):
+        turn_id = await self.transcribed(tools=())
+        final = await self.controller.answer(turn_id)
+        self.assertEqual(final["status"], "ok")
+        self.assertEqual(self.battery, ToolAnswer.NOT_AVAILABLE)
+
+    async def test_asked_again_for_the_answer_it_is_the_same_call(self):
+        turn_id = await self.transcribed()
+        first = await self.controller.answer(turn_id)
+        self.assertEqual(await self.controller.answer(turn_id), first)
+        self.assertEqual([c for c in self.host.calls if c[0] == "ask"], [("ask", "how is the battery", "zero-1")])
+
+    async def test_the_result_sent_twice_is_taken_once_and_gets_the_same_reply_each_time(self):
+        turn_id = await self.transcribed()
+        await self.controller.answer(turn_id)
+        first = await self.controller.tool_result(turn_id, "c1", True, 80)
+        again = await self.controller.tool_result(turn_id, "c1", True, 80)      # after the turn is over: the answer that was kept
+        self.assertEqual(again, first)
+        self.assertEqual(self.battery, 80)
+
+    async def test_a_result_that_comes_when_the_tool_gave_up_does_not_break_the_turn(self):
+        self.real_clock()
+        self.broker._timeout = 0.05
+        turn_id = await self.transcribed()
+        first = await self.controller.answer(turn_id)
+        await asyncio.sleep(0.15)                        # nobody answers: the chatbot goes on with an error for the tool
+        late = await self.controller.tool_result(turn_id, first["call_id"], True, 80)
+        self.assertEqual(late["status"], "ok")
+        self.assertEqual(self.battery, ToolAnswer.NO_ANSWER)
+
+    async def test_a_tool_that_fails_on_the_device_goes_on_with_an_error_for_the_chatbot(self):
+        turn_id = await self.transcribed()
+        await self.controller.answer(turn_id)
+        final = await self.controller.tool_result(turn_id, "c1", False, error="no sensor")
+        self.assertEqual(final["status"], "ok")
+        self.assertEqual(self.battery, ToolAnswer.FAILED)
+
+    async def test_the_result_needs_a_turn_that_is_answering(self):
+        turn_id = self.start_with()["turn_id"]
+        self.assertEqual(await self.controller.tool_result(turn_id, "c1", True, 1), {"status": "error", "error": "wrong_phase"})
+        self.assertEqual(await self.controller.tool_result("t_none", "c1", True, 1), {"status": "error", "error": "unknown_turn"})
+
+    async def test_a_turn_that_is_cancelled_while_the_device_runs_the_tool_leaves_nobody_waiting(self):
+        turn_id = await self.transcribed()
+        await self.controller.answer(turn_id)
+        self.assertEqual(self.controller.cancel(turn_id)["cancelled"], True)
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.battery, ToolAnswer.GONE)       # the chatbot got an answer for the tool, it is not stuck
+        self.assertFalse(self.broker.is_open(turn_id))
+        self.assertEqual(self.lock.owner(), "NONE")
+
+    async def test_a_client_that_goes_silent_while_it_runs_the_tool_expires_and_frees_the_chatbot(self):
+        turn_id = await self.transcribed()
+        await self.controller.answer(turn_id)
+        self.clock.advance(100)
+        self.controller.tick()
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.battery, ToolAnswer.GONE)
+        self.assertEqual(self.lock.owner(), "NONE")
+
+    async def test_the_lease_is_kept_while_the_client_runs_the_tool(self):
+        self.real_clock(lease=0.4)
+        turn_id = await self.transcribed()
+        self.broker._timeout = 5.0
+        first = await self.controller.answer(turn_id)      # the tool is asked for
+        self.assertEqual(first["status"], "tool_call")
+        await asyncio.sleep(0.3)
+        again = await self.controller.answer(turn_id)      # the client asks again: the lease is renewed
+        self.assertEqual(again["call_id"], first["call_id"])
+        await asyncio.sleep(0.3)                           # 0.6 s since the first call, 0.3 since the renewal
+        self.controller.tick()
+        self.assertEqual(self.lock.owner(), "REMOTE")
+
+    async def test_a_chatbot_that_takes_too_long_counts_the_tools_in_its_time(self):
+        self.real_clock()
+        self.controller._answer_timeout = 0.3
+        turn_id = await self.transcribed()
+        first = await self.controller.answer(turn_id)
+        self.assertEqual(first["status"], "tool_call")
+        await asyncio.sleep(0.4)
+        result = await self.controller.tool_result(turn_id, first["call_id"], True, 80)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(self.lock.owner(), "NONE")
+
+    async def test_a_chatbot_that_fails_after_the_tool_ends_the_turn_with_an_error(self):
+        async def ask_then_fail(text, client_id):
+            class Device:
+                def get_battery_level(self): return 1
+            await route_tool(Device().get_battery_level, self.broker)()
+            raise RuntimeError("quota")
+        self.host.ask_chatbot = ask_then_fail
+        turn_id = await self.transcribed()
+        first = await self.controller.answer(turn_id)
+        final = await self.controller.tool_result(turn_id, first["call_id"], True, 80)
+        self.assertEqual(final, {"status": "error", "error": "chatbot_error"})
+        self.assertEqual(self.lock.owner(), "NONE")
+
+    async def test_several_tools_in_a_row_come_one_after_the_other(self):
+        async def ask_two(text, client_id):
+            class Device:
+                def get_battery_level(self): return 1
+                def is_power_cable_connected(self): return 2
+            device = Device()
+            a = await route_tool(device.get_battery_level, self.broker)()
+            b = await route_tool(device.is_power_cable_connected, self.broker)()
+            return {"text": f"{a} {b}", "emotion": None, "function_calls": [], "end_of_conversation": False}
+        self.host.ask_chatbot = ask_two
+        turn_id = await self.transcribed(tools=("get_battery_level", "is_power_cable_connected"))
+        first = await self.controller.answer(turn_id)
+        second = await self.controller.tool_result(turn_id, first["call_id"], True, 70)
+        self.assertEqual((first["name"], second["name"], second["status"]), ("get_battery_level", "is_power_cable_connected", "tool_call"))
+        final = await self.controller.tool_result(turn_id, second["call_id"], True, True)
+        self.assertEqual(final["text"], "70 True")
 
 
 class RepeatedCallsTests(Case):

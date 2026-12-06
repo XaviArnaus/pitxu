@@ -135,6 +135,39 @@ transcription, **without** its local effects (no local thinking effect, no local
 `function_calls` are what the Client's Reactions have to react on (see "Tools"). Releasing the lock happens here, when
 this response is delivered (or the Client cancels / the lease expires).
 
+#### Tools that run on the device (`tool_call`)
+
+A Client may offer tools that the chatbot can use on it (battery, volume, a GPS...). Main only asks for the ones the Client
+declared; everything is started by the Client (the Zero has no open port), so the call goes in the reply of `answer`:
+
+- `POST /turn/start` takes an optional `"tools": ["get_battery_level", ...]` (a list of names: letters, digits, `_`, up to
+  64 names). The reply has `"tools": [...]` with the names that Main accepted. A `tools` that is not a list is a 400.
+- While the chatbot works, `answer` can return, instead of the answer, one call for the device:
+
+  ```json
+  {"status": "tool_call", "call_id": "c1", "name": "get_battery_level", "args": {}}
+  ```
+
+- The Client runs it and sends the result; the reply to this call is the next event of the same kind (another
+  `tool_call`, or the final answer with `"status": "ok"`):
+
+  ```
+  POST /turn/{turn_id}/tool_result
+  {"call_id": "c1", "ok": true, "result": 80}
+  {"call_id": "c1", "ok": false, "error": "no sensor"}
+  ```
+
+  `result` is any JSON value; a failure of the device is told to the chatbot as an error, the turn goes on.
+
+Rules: the turn stays alive while it waits (every `answer` and `tool_result` renews the lease). An `answer` asked again
+while a call is pending gets the same call (same `call_id`); a `tool_result` sent again gets the same reply (the answer,
+if the turn is over). A result that comes when Main no longer waits for it (the call timed out) is dropped and the Client
+just goes on with the reply. Main waits 8 s for each call (to become `remote.tool_timeout_seconds` in step 3); no answer, a cancelled or
+expired turn, or a result too big (2000 characters, `remote.tool_result_max_chars` in step 3) reach the chatbot as an error text, never
+as an exception, so the chatbot is never left hanging. The time of the tools counts in the total `answer_timeout`. A Client
+that declared nothing is never asked: the tool answers "not available from this device". The Client must only run the
+names it offers.
+
 ### `POST /turn/{turn_id}/cancel`
 
 Always allowed, always idempotent. Resets the STT context, releases the lock.
