@@ -52,7 +52,7 @@ def threading_lock():
 
 def app(**flags):
     methods = ["_local_busy_reasons", "begin_remote_turn", "end_remote_turn", "partial_transcription", "ask_chatbot",
-               "_remote_turn_active", "_every_second_extras", "_end_conversation_session"]
+               "_remote_turn_active", "_every_second_extras", "_end_conversation_session", "_device_context", "_device_told"]
     holder = methods_of(MAIN_FILES, methods, {
         "BusyReason": BusyReason,
         "SystemConversationFlow": Obj(END_OF_CONVERSATION_TOOL_NAME=TOOL, END_OF_CONVERSATION_RESULT=RESULT)})()
@@ -215,6 +215,72 @@ class AskTests(unittest.IsolatedAsyncioTestCase):
         response.function_call_history = None
         result = await self.holder_with(response).ask_chatbot("hi", "zero-1")
         self.assertEqual((result["function_calls"], result["end_of_conversation"]), ([], False))
+
+
+class DeviceContextTests(unittest.IsolatedAsyncioTestCase):
+    """ The model is told which device the user speaks through, once, and again when it changes. """
+
+    def holder(self, with_turns=True, **config):
+        holder = AskTests().holder_with(Response())
+        holder._remote_turns = Obj(has_turn=lambda: False) if with_turns else None
+        for key, value in config.items():
+            holder._xconfig.set(key.replace("__", "."), value) if hasattr(holder._xconfig, "set") else None
+        return holder
+
+    def asked(self, holder):
+        return [call[1] for call in holder.calls if isinstance(call, tuple) and call[0] == "ask"]
+
+    async def test_the_first_question_of_a_client_tells_the_device_and_the_next_does_not(self):
+        holder = self.holder()
+        await holder.ask_chatbot("hi", "zero-1")
+        await holder.ask_chatbot("and the battery?", "zero-1")
+        first, second = self.asked(holder)
+        self.assertTrue(first.startswith("[Context:"))
+        self.assertIn('"zero-1"', first)
+        self.assertTrue(first.endswith("\nhi"))
+        self.assertEqual(second, "and the battery?")
+
+    async def test_another_client_is_told_again(self):
+        holder = self.holder()
+        await holder.ask_chatbot("hi", "zero-1")
+        await holder.ask_chatbot("hi", "zero-2")
+        self.assertIn('"zero-2"', self.asked(holder)[1])
+
+    def test_main_is_told_when_it_speaks_after_a_client(self):
+        holder = self.holder()
+        holder._told_device = "zero-1"
+        context = holder._device_context(None)
+        self.assertIn("main device", context)
+        holder._device_told(None, context)
+        self.assertEqual(holder._device_context(None), "")
+
+    def test_without_the_turns_of_clients_nothing_is_added(self):
+        holder = self.holder(with_turns=False)
+        self.assertEqual((holder._device_context(None), holder._device_context("zero-1")), ("", ""))
+
+    def test_it_can_be_switched_off(self):
+        holder = self.holder()
+        holder._xconfig = Obj(get=lambda key, default=None: False if key == "remote.device_context" else default)
+        self.assertEqual(holder._device_context("zero-1"), "")
+
+    async def test_a_question_that_failed_does_not_count_as_told(self):
+        holder = self.holder()
+        good = holder._chatbot.ask_async
+
+        async def failing(question):
+            raise RuntimeError("quota")
+        holder._chatbot.ask_async = failing
+        with self.assertRaises(RuntimeError):
+            await holder.ask_chatbot("hi", "zero-1")
+        holder._chatbot.ask_async = good
+        await holder.ask_chatbot("hi again", "zero-1")
+        self.assertTrue(self.asked(holder)[-1].startswith("[Context:"))
+
+    def test_a_new_session_tells_the_device_again(self):
+        source = read_file(os.path.join(REPO, "pitxu/main.py"))
+        part = source[source.index("def _end_conversation_session"):]
+        self.assertLess(part.index("self._chatbot.reset_session()"), part.index("self._told_device = None"))
+        self.assertLess(part.index("self._told_device = None"), part.index("def on_remember_conversation_requested"))
 
 
 class TickTests(unittest.TestCase):

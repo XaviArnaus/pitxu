@@ -145,6 +145,9 @@ remote:
   #   A tool listed here is not "blocked": do not list it in both. Empty by default. Restart to apply.
   device_tools:
     []
+  # [Bool] Tell the chatbot which device the user is speaking through (a line at the start of the question, only when the
+  #   device changes). Only used when the turns of the clients are available. Restart to apply. Defaults to true
+  device_context: true
   # [Number] Seconds to wait for a Client to run one tool. After that the chatbot is told there was no answer.
   tool_timeout_seconds: 8
   # [Integer] Characters of a tool result from a Client that the chatbot gets (the rest is cut with a note).

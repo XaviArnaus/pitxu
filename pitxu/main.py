@@ -57,6 +57,8 @@ class Main(BaseMain):
     # The turns of the clients (only in the public mode with the streaming speech-to-text). See docs/client_turns.md.
     _remote_turns: RemoteTurnController = None
     _remote_turn_client: str = None
+    # The device that the model was last told it is speaking through ("" is Main). None: it was not told yet.
+    _told_device: str = None
     _device_monitor: DeviceMonitor = None
 
     _support: Support = None
@@ -245,6 +247,8 @@ class Main(BaseMain):
         # The new session is independent of the summarization.
         self._chatbot.reset_session()
         self._history_summarized_upto = 0
+        # The new session knows nothing about the device: the next question tells it.
+        self._told_device = None
         self._log_debug("Chatbot session reset after end of conversation request.")
         asyncio.run_coroutine_threadsafe(self._warmup_chatbot(), asyncio.get_event_loop())
 
@@ -803,7 +807,9 @@ class Main(BaseMain):
         # Only this answer can end the conversation: whatever was left from before does not count.
         self._end_of_conversation_requested = False
         LatencyTimeline.mark("llm_sent")
-        chat_response: ChatbotResponse = await self._chatbot.ask_async(question)
+        device_context = self._device_context(None)
+        chat_response: ChatbotResponse = await self._chatbot.ask_async(device_context + question)
+        self._device_told(None, device_context)
         LatencyTimeline.mark("llm_answer")
         self._tokens_counter += chat_response.metadata.total_token_count if chat_response.metadata and chat_response.metadata.total_token_count is not None else 0
         self._interaction.unset_chatbot_busy()
@@ -1686,7 +1692,9 @@ class Main(BaseMain):
         """
         self._interaction.set_chatbot_busy()
         try:
-            chat_response: ChatbotResponse = await self._chatbot.ask_async(question)
+            device_context = self._device_context(client_id)
+            chat_response: ChatbotResponse = await self._chatbot.ask_async(device_context + question)
+            self._device_told(client_id, device_context)
         finally:
             self._interaction.unset_chatbot_busy()
         self._tokens_counter += chat_response.metadata.total_token_count if chat_response.metadata and chat_response.metadata.total_token_count is not None else 0
@@ -1705,6 +1713,30 @@ class Main(BaseMain):
             "function_calls": history.to_dict() if history is not None else [],
             "end_of_conversation": bool(end_of_conversation),
         }
+
+    # ------------- Which device the user speaks through -------------
+
+    def _device_context(self, client_id: str | None) -> str:
+        """
+        A line for the start of the question that tells the model which device the user is speaking through (`client_id`; None
+        is Main itself), so it understands the context of the conversation (what "here" or "the battery" means). It is only
+        added when the device is not the one that the model was told about last, so a conversation costs it once. Without the
+        turns of clients (nobody else can speak) or with `remote.device_context: false` it is empty and nothing changes.
+        It is plain text in the question: no provider is involved.
+        """
+        if self._remote_turns is None or not self._xconfig.get("remote.device_context", True):
+            return ""
+        if getattr(self, "_told_device", None) == (client_id or ""):
+            return ""
+        if client_id is None:
+            return "[Context: the user is now speaking directly to the main device, the one that runs the assistant.]\n"
+        return (f"[Context: the user is now speaking through the separate device \"{client_id}\", not the main one. "
+                f"What the tools read or change on it is that device, when they are available there.]\n")
+
+    def _device_told(self, client_id: str | None, context: str) -> None:
+        """ The model got the context: it is not repeated until the device changes. (A failed question leaves it to be told again.) """
+        if context:
+            self._told_device = client_id or ""
 
     # ------------- Memory consolidation -------------
 
