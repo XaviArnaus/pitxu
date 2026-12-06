@@ -25,6 +25,8 @@ class Reactions(PyXavi):
 
     # Link to the close nicely function, so we can trigger it from a reaction if needed.
     close_nicely_callback: callable = None
+    # Set when a reaction closed the application (power actions, language change): nothing can be shown or said any more.
+    _closed_by_a_reaction: bool = False
 
     # Support to trigger a particular callback when the user intends to end the conversation.
     end_of_conversation_callback: callable = None
@@ -139,6 +141,10 @@ class Reactions(PyXavi):
                     align="left" if several_lines else "center",
                     valign="top" if several_lines else "center"
                 )
+
+        # A reaction closed the application (restart, language change...): there is nothing left to animate.
+        if self._closed_by_a_reaction:
+            return chat_response
 
         # And how the answer feels, as an animation while it is spoken, for any kind of answer.
         # If someone already asked for an animation for this answer (the callback of a tool, an error handler), that one wins.
@@ -394,6 +400,7 @@ class Reactions(PyXavi):
 
         try:
             self._say_power_notice("shutdown")
+            self._closed_by_a_reaction = True
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Calling system shutdown now...")
@@ -406,6 +413,7 @@ class Reactions(PyXavi):
 
         try:
             self._say_power_notice("reboot")
+            self._closed_by_a_reaction = True
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Calling system reboot now...")
@@ -418,6 +426,7 @@ class Reactions(PyXavi):
 
         try:
             self._say_power_notice("restart")
+            self._closed_by_a_reaction = True
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Restarting the application now...")
@@ -464,6 +473,7 @@ class Reactions(PyXavi):
                 # Now we close the app and ask the service to start it again, with the language of the state.
                 # A sys.exit() here does not end the process when this runs outside the main thread (it only ends that
                 #   thread), so it is the same as the restart: systemd stops the process (SIGTERM) and starts it again.
+                self._closed_by_a_reaction = True
                 self.close_nicely_callback(avoid_final_exit=True)
                 self._xlog.info("🌐 Restarting the application to apply the new language")
                 call("sudo nohup systemctl restart pitxu", shell=True)

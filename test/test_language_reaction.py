@@ -76,6 +76,29 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(holder.events[2], ("close", True))
         self.assertIn("systemctl restart pitxu", holder.events[3][1])
 
+    def test_it_marks_that_the_reaction_closed_the_application(self):
+        # react_on_answer then leaves the animation alone, and Main does not wait for the closed displays or speak.
+        holder = make()
+        self.assertFalse(getattr(holder, "_closed_by_a_reaction", False))
+        holder.handle_language_change_request(Pair("change_system_language", "de"))
+        self.assertTrue(holder._closed_by_a_reaction)
+
+    def test_a_refused_change_does_not_mark_it(self):
+        holder = make()
+        holder.handle_language_change_request(Pair("change_system_language", False))
+        self.assertFalse(getattr(holder, "_closed_by_a_reaction", False))
+
+    def test_main_does_not_wait_nor_speak_after_a_reaction_closed_it(self):
+        main = read_file(os.path.join(REPO, "pitxu/main.py"))
+        # Before the waits of the answer, and in the caller before delivering it.
+        self.assertLess(main.index("The application was closed by a reaction"), main.index("Finally, this is the answer string"))
+        self.assertIn("answer = await self.chatbot_request_for_answer(question)\n                if not self._is_pitxu_active:", main)
+        reactions = read_file(os.path.join(REPO, SOURCE))
+        for handler in ("handle_shutdown_request", "handle_reboot_request", "handle_restart_request", "handle_language_change_request"):
+            body = reactions[reactions.index(f"def {handler}"):]
+            body = body[:body.index("\n    def ", 10)]
+            self.assertLess(body.index("_closed_by_a_reaction = True"), body.index("close_nicely_callback"), handler)
+
     def test_it_never_raises_a_system_exit(self):
         # Outside the main thread a SystemExit only ends that thread: the process would stay up, closed and deaf.
         holder = make()

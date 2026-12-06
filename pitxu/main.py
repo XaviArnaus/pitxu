@@ -665,6 +665,9 @@ class Main(BaseMain):
                 # -------------------------------
 
                 answer = await self.chatbot_request_for_answer(question)
+                if not self._is_pitxu_active:
+                    # Closed by a reaction (language change, restart...): the process is about to be stopped from outside.
+                    return
 
             # Anything else is ignored.
             else:
@@ -833,7 +836,13 @@ class Main(BaseMain):
             self._reactions.react_on_answer(chat_response=chat_response)
         except Exception as e:
             self._xlog.error("🛑 Error reacting to function call: " + str(e))
-        
+
+        # A reaction (language change, restart, reboot, shutdown...) closed the application: the displays, the speaker and their
+        #   queues are gone, so waiting for them or speaking would block until systemd kills the process.
+        if not self._is_pitxu_active:
+            self._xlog.info("🏁 The application was closed by a reaction: there is no answer to deliver.")
+            return ""
+
         # Finally, this is the answer string that moves on.
         answer = chat_response.text
 
