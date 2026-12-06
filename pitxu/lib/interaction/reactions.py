@@ -258,16 +258,23 @@ class Reactions(PyXavi):
                 # We got an error.
                 self.handle_error(function_call_pair)
             
+            elif function_call_pair.function_name in self.POWER_TOOLS and not self._power_request_confirmed(function_call_pair):
+
+                # The tool did not say "done" (a device that did not answer, a tool that is not available there): the
+                #   machine is not touched because of an error text.
+                self._xlog.warning(f"🟠 [{function_call_pair.function_name}] did not return True: not doing it.")
+                result = False
+
             elif function_call_pair.function_name == "shutdown_local_machine":
 
                 # We got a shutdown request.
                 self.handle_shutdown_request()
-            
+
             elif function_call_pair.function_name == "reboot_local_machine":
 
                 # We got a reboot request.
                 self.handle_reboot_request()
-            
+
             elif function_call_pair.function_name == "restart_system":
 
                 # We got a restart request.
@@ -305,6 +312,17 @@ class Reactions(PyXavi):
         except Exception as e:
             self._xlog.error("🛑 Error reacting to function call: " + str(e))
             self._xlog.debug(full_stack())
+            return False
+
+    # The tools whose reaction acts on the machine. Their body only answers True: the action is here.
+    POWER_TOOLS = ("shutdown_local_machine", "reboot_local_machine", "restart_system")
+
+    @staticmethod
+    def _power_request_confirmed(function_call_pair: FunctionCallPair) -> bool:
+        """ The tool answered True. Anything else (an error text from a device that did not run it) is not a request. """
+        try:
+            return function_call_pair.function_response.response.get("result") is True
+        except Exception:
             return False
 
     def handle_error(self, function_call_pair: FunctionCallPair):
