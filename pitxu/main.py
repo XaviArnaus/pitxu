@@ -7,6 +7,7 @@ from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.core.remote_turns import RemoteTurnController
 from pitxu.lib.tooling.remote_tools import RemoteToolBroker
+from pitxu.lib.tooling.language_request import LanguageChangeRequest
 from pitxu.lib.core.turn_lock import BusyReason, TurnLock
 from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.text import Text
@@ -808,6 +809,8 @@ class Main(BaseMain):
         self._interaction.wait_for_background_display_queue_to_empty()
         self._interaction.set_chatbot_busy()
         # Only this answer can end the conversation: whatever was left from before does not count.
+        # A language that an earlier question left pending does not belong to this answer.
+        LanguageChangeRequest.clear()
         self._end_of_conversation_requested = False
         LatencyTimeline.mark("llm_sent")
         device_context = self._device_context(None)
@@ -1706,6 +1709,8 @@ class Main(BaseMain):
         go to the client). The conversation and the memory are the same as ever.
         """
         self._interaction.set_chatbot_busy()
+        # A language that an earlier question left pending does not belong to this answer.
+        LanguageChangeRequest.clear()
         try:
             device_context = self._device_context(client_id)
             chat_response: ChatbotResponse = await self._chatbot.ask_async(device_context + question)
@@ -1723,7 +1728,7 @@ class Main(BaseMain):
             self.on_remember_conversation_requested()
 
         answer_text = chat_response.text
-        new_language = self._language_change_requested(history)
+        new_language = self._language_change_requested()
         if new_language is not None:
             self._schedule_language_restart(new_language)
             # The chatbot answers in the new language, but the voice (Main's) still is the old one until the restart: the fixed
@@ -1759,15 +1764,12 @@ class Main(BaseMain):
     _language_restart: dict | None = None
     _language_restart_started: bool = False
 
-    def _language_change_requested(self, history) -> str | None:
-        """ The new language, if the last tool call of the answer changed it (and it is another one), else None. """
-        try:
-            last = history.get_last() if history is not None else None
-            if last is None or last.function_name != Reactions.LANGUAGE_TOOL or not last.has_response():
-                return None
-            result = last.function_response.response.get("result")
-        except Exception:
-            return None
+    def _language_change_requested(self) -> str | None:
+        """
+        The new language that the tool accepted during this answer (and it is another one), else None. It is not read from the
+        history of calls: it only keeps the last call, and the chatbot often calls another tool (memory) after this one.
+        """
+        result = LanguageChangeRequest.take()
         if isinstance(result, str) and result in (self._supported_languages or []) and result != self._xparams.get("language"):
             return result
         return None

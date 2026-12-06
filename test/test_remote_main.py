@@ -50,13 +50,16 @@ def threading_lock():
     return threading.Lock()
 
 
+from pitxu.lib.tooling.language_request import LanguageChangeRequest  # noqa: E402
+
+
 def app(**flags):
     methods = ["_local_busy_reasons", "begin_remote_turn", "end_remote_turn", "partial_transcription", "ask_chatbot",
                "_remote_turn_active", "_every_second_extras", "_end_conversation_session", "_device_context", "_device_label", "_device_told",
                "_language_change_requested", "_schedule_language_restart", "_check_language_restart"]
     import time
     holder = methods_of(MAIN_FILES, methods, {
-        "time": time, "Reactions": Obj(LANGUAGE_TOOL="change_system_language"),
+        "time": time, "LanguageChangeRequest": LanguageChangeRequest,
         "BusyReason": BusyReason,
         "SystemConversationFlow": Obj(END_OF_CONVERSATION_TOOL_NAME=TOOL, END_OF_CONVERSATION_RESULT=RESULT)})()
     holder.calls = []

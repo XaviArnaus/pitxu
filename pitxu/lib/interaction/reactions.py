@@ -10,6 +10,7 @@ from pitxu.lib.canvas_v2.canvas import Canvas
 from pitxu.lib.utils.text import Text
 from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.utils.emoji_stats import EmojiStats
+from pitxu.lib.tooling.language_request import LanguageChangeRequest
 
 from functools import partial
 from subprocess import call
@@ -101,6 +102,14 @@ class Reactions(PyXavi):
 
         # A new answer: whatever animation was requested for the previous one does not count.
         self.interaction.reset_animation_requested()
+
+        # The tool accepted a new language during this answer: the chatbot may have called other tools after it, so the history
+        #   (that keeps the last call only) cannot tell. The application restarts with it, and there is nothing else to react to.
+        requested_language = LanguageChangeRequest.take()
+        if requested_language is not None and requested_language in self._xconfig.get("app.supported_languages", []) \
+                and requested_language != self._xparams.get("language"):
+            if self._apply_language_change(requested_language):
+                return chat_response
 
         # The whole logic for the code block needs to be reviewed.
         # The code can come in 2 ways:
@@ -466,29 +475,39 @@ class Reactions(PyXavi):
 
         else:
             # We have here the new desired language code.
-            try:
-                # The very first thing is to set the language in the app's state.
-                self.state.set("language", result)
-                self._xlog.debug(f"🌐 System language saved into app's state to [{result}].")
-
-                # If we close the app now, the microphone is still muted, and gets conserved.
-                self._unmute_microphone_if_needed()
-
-                # Now we close the app and ask the service to start it again, with the language of the state.
-                # A sys.exit() here does not end the process when this runs outside the main thread (it only ends that
-                #   thread), so it is the same as the restart: systemd stops the process (SIGTERM) and starts it again.
-                self._say_power_notice("language")
-                self._closed_by_a_reaction = True
-                self.close_nicely_callback(avoid_final_exit=True)
-                self._xlog.info("🌐 Restarting the application to apply the new language")
-                call("sudo nohup systemctl restart pitxu", shell=True)
+            if self._apply_language_change(result):
                 return
-            except Exception as e:
-                self._xlog.error(f"🛑 Failed to change system language to '{result}': {e}")
 
         # If we reached this point, means that the language change failed for any reason.
         self._unmute_microphone_if_needed()
-    
+
+    def _apply_language_change(self, language: str) -> bool:
+        """
+        Saves the language, tells the user and restarts the application with it. True if the restart was asked for.
+        It is called for the language that the tool left as a request (`LanguageChangeRequest`), whatever the other tools of the
+        answer were, and for a language change that is the last call of the answer.
+        """
+        try:
+            # The very first thing is to set the language in the app's state.
+            self.state.set("language", language)
+            self._xlog.debug(f"🌐 System language saved into app's state to [{language}].")
+
+            # If we close the app now, the microphone is still muted, and gets conserved.
+            self._unmute_microphone_if_needed()
+
+            # Now we close the app and ask the service to start it again, with the language of the state.
+            # A sys.exit() here does not end the process when this runs outside the main thread (it only ends that
+            #   thread), so it is the same as the restart: systemd stops the process (SIGTERM) and starts it again.
+            self._say_power_notice("language")
+            self._closed_by_a_reaction = True
+            self.close_nicely_callback(avoid_final_exit=True)
+            self._xlog.info("🌐 Restarting the application to apply the new language")
+            call("sudo nohup systemctl restart pitxu", shell=True)
+            return True
+        except Exception as e:
+            self._xlog.error(f"🛑 Failed to change system language to '{language}': {e}")
+            return False
+
     def handle_end_of_conversation_request(self, function_call_pair: FunctionCallPair):
         self._xlog.debug("🏁 Handling end of conversation request...")
 

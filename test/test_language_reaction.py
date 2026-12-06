@@ -29,7 +29,7 @@ class Log:
 
 def make():
     events = []
-    holder = methods_of(SOURCE, ["handle_language_change_request"], {
+    holder = methods_of(SOURCE, ["handle_language_change_request", "_apply_language_change"], {
         "FunctionCallPair": Pair, "call": lambda command, shell=False: events.append(("call", command))})()
     holder._xlog = Log()
     holder.events = events
@@ -67,6 +67,75 @@ class NameTests(unittest.TestCase):
         self.assertIn('MAIN_TOOLS_WITHOUT_CLIENT_REACTION = ("change_system_language",)', manager)
         dist = read_file(os.path.join(REPO, "config/main.yaml.dist"))
         self.assertNotRegex(dist[dist.index("  blocked_tools:"):].split("\n\n")[0], r"(?m)^\s*-\s*change_system_language\s*$")
+
+
+class PendingRequestTests(unittest.TestCase):
+    """ The chatbot called another tool (a memory entry) after the language one: the last call is not the language change. """
+
+    def react(self, requested, current="en", apply_result=True):
+        from pitxu.lib.objects.chatbot_response import ChatbotResponse
+        from pitxu.lib.tooling.language_request import LanguageChangeRequest
+        LanguageChangeRequest.clear()
+        if requested is not None:
+            LanguageChangeRequest.set(requested)
+        from pitxu.lib.utils.text import Text
+        holder = methods_of(SOURCE, ["react_on_answer"], {
+            "ChatbotResponse": ChatbotResponse, "LanguageChangeRequest": LanguageChangeRequest, "Text": Text,
+            "full_stack": lambda: ""})()
+        holder.applied, holder.reacted = [], []
+        holder._xlog = Log()
+        holder._xconfig = types.SimpleNamespace(get=lambda key, default=None: ["ca", "es", "en", "de"] if key == "app.supported_languages" else default)
+        holder._xparams = types.SimpleNamespace(get=lambda key, default=None: current if key == "language" else default)
+        holder._closed_by_a_reaction = False
+        holder.interaction = types.SimpleNamespace(
+            reset_animation_requested=lambda: None, get_animation_requested=lambda: None,
+            show_arbitrary_text_on_foreground_while_speaking=lambda **kwargs: holder.reacted.append("text"))
+        holder._apply_language_change = lambda language: (holder.applied.append(language), apply_result)[1]
+        holder.show_emotion = lambda label: holder.reacted.append("emotion")
+        response = ChatbotResponse.from_dict({"text": "Done.", "emotion": "smile", "function_call_history": []})
+        holder.returned = holder.react_on_answer(response)
+        holder.response = response
+        return holder
+
+    def test_the_language_that_the_tool_accepted_is_applied_and_nothing_else_is_reacted_to(self):
+        holder = self.react("ca")
+        self.assertEqual(holder.applied, ["ca"])
+        self.assertEqual(holder.reacted, [])
+        self.assertIs(holder.returned, holder.response)
+
+    def test_without_a_request_the_answer_is_reacted_to_as_usual(self):
+        holder = self.react(None)
+        self.assertEqual(holder.applied, [])
+        self.assertEqual(holder.reacted, ["text", "emotion"])
+
+    def test_the_language_it_already_has_or_an_unsupported_one_is_not_applied(self):
+        for requested in ("en", "xx"):
+            holder = self.react(requested)
+            self.assertEqual(holder.applied, [], requested)
+            self.assertEqual(holder.reacted, ["text", "emotion"], requested)
+
+    def test_if_it_could_not_be_applied_the_answer_goes_on_as_usual(self):
+        holder = self.react("ca", apply_result=False)
+        self.assertEqual(holder.applied, ["ca"])
+        self.assertEqual(holder.reacted, ["text", "emotion"])
+
+
+class RequestHolderTests(unittest.TestCase):
+
+    def test_the_tool_leaves_the_request_only_when_it_accepted_the_language(self):
+        from pitxu.lib.tooling.language_request import LanguageChangeRequest
+        holder = methods_of("pitxu/lib/command/system/language.py", ["change_system_language", "_map_language_spoken_to_code"],
+                            {"LanguageChangeRequest": LanguageChangeRequest})()
+        holder._xlog = Log()
+        values = {"language.languages_per_language": {"en": {"ca": ["catalan"], "xx": ["klingon"]}},
+                  "language.language_codes_per_language": {}, "app.supported_languages": ["ca", "es", "en", "de"]}
+        holder._xconfig = types.SimpleNamespace(get=lambda key, default=None: values.get(key, default))
+        LanguageChangeRequest.clear()
+        self.assertEqual(holder.change_system_language("Catalan"), "ca")
+        self.assertEqual(LanguageChangeRequest.take(), "ca")
+        self.assertFalse(holder.change_system_language("Klingon"))     # mapped, but not supported
+        self.assertFalse(holder.change_system_language("Elvish"))      # not even mapped
+        self.assertIsNone(LanguageChangeRequest.take())
 
 
 class NoticeTests(unittest.TestCase):
@@ -110,7 +179,7 @@ class ChangeTests(unittest.TestCase):
         self.assertLess(main.index("The application was closed by a reaction"), main.index("Finally, this is the answer string"))
         self.assertIn("answer = await self.chatbot_request_for_answer(question)\n                if not self._is_pitxu_active:", main)
         reactions = read_file(os.path.join(REPO, SOURCE))
-        for handler in ("handle_shutdown_request", "handle_reboot_request", "handle_restart_request", "handle_language_change_request"):
+        for handler in ("handle_shutdown_request", "handle_reboot_request", "handle_restart_request", "_apply_language_change"):
             body = reactions[reactions.index(f"def {handler}"):]
             body = body[:body.index("\n    def ", 10)]
             self.assertLess(body.index("_closed_by_a_reaction = True"), body.index("close_nicely_callback"), handler)

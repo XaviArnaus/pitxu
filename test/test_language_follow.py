@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
 from test_remote_turns import Case, Host  # noqa: E402
+from pitxu.lib.tooling.language_request import LanguageChangeRequest  # noqa: E402
 
 MAIN = "pitxu/main.py"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -80,8 +81,9 @@ def make_main(supported=("ca", "es", "en", "de"), language="en"):
 
     main = methods_of(MAIN, ["_language_change_requested", "_schedule_language_restart", "_check_language_restart",
                              "current_language", "_restart_for_language"], {
-        "Reactions": types.SimpleNamespace(LANGUAGE_TOOL="change_system_language"),
+        "LanguageChangeRequest": LanguageChangeRequest,
         "time": types.SimpleNamespace(monotonic=clock), "threading": types.SimpleNamespace(Thread=FakeThread)})()
+    LanguageChangeRequest.clear()
     main.LANGUAGE_RESTART_MIN_SECONDS, main.LANGUAGE_RESTART_QUIET_SECONDS, main.LANGUAGE_RESTART_MAX_SECONDS = 3.0, 3.0, 30.0
     main._language_restart, main._language_restart_started = None, False
     main._supported_languages = list(supported)
@@ -97,22 +99,39 @@ def make_main(supported=("ca", "es", "en", "de"), language="en"):
 
 
 class RequestTests(unittest.TestCase):
+    """ The tool leaves the request: the history of calls only keeps the last one (often a memory entry comes after it). """
 
     def test_a_supported_new_language_is_a_request(self):
         main = make_main()
-        self.assertEqual(main._language_change_requested(History(Pair("change_system_language", "de"))), "de")
+        LanguageChangeRequest.set("de")
+        self.assertEqual(main._language_change_requested(), "de")
+
+    def test_a_request_is_taken_once(self):
+        main = make_main()
+        LanguageChangeRequest.set("de")
+        main._language_change_requested()
+        self.assertIsNone(main._language_change_requested())
 
     def test_anything_else_is_not(self):
         main = make_main()
-        for pair in (Pair("change_system_language", "en"),            # the one it already has
-                     Pair("change_system_language", "xx"),            # not supported
-                     Pair("change_system_language", False),
-                     Pair("change_system_language", "Error: boom"),
-                     Pair("change_system_language", "de", has_response=False),
-                     Pair("get_weather", "de"), None):
-            self.assertIsNone(main._language_change_requested(History(pair)), repr(getattr(pair, "function_name", pair)))
-        self.assertIsNone(main._language_change_requested(None))
-        self.assertIsNone(main._language_change_requested(object()))
+        for code in ("en",             # the one it already has
+                     "xx",             # not supported
+                     None, ""):
+            LanguageChangeRequest.clear()
+            if code is not None:
+                LanguageChangeRequest.set(code)
+            self.assertIsNone(main._language_change_requested(), repr(code))
+
+    def test_a_request_of_an_earlier_question_is_dropped(self):
+        LanguageChangeRequest.set("de")
+        LanguageChangeRequest.clear()
+        self.assertIsNone(make_main()._language_change_requested())
+
+    def test_an_old_request_is_not_of_this_answer(self):
+        main = make_main()
+        LanguageChangeRequest.set("de")
+        LanguageChangeRequest._at -= LanguageChangeRequest.MAX_AGE_SECONDS + 1
+        self.assertIsNone(main._language_change_requested())
 
 
 class AnswerTextTests(unittest.TestCase):
@@ -120,7 +139,7 @@ class AnswerTextTests(unittest.TestCase):
 
     def test_source_replaces_the_text_only_for_a_language_change(self):
         source = read_file(os.path.join(REPO, MAIN))
-        body = source[source.index("new_language = self._language_change_requested(history)"):]
+        body = source[source.index("new_language = self._language_change_requested()"):]
         body = body[:body.index('"language": self._xparams.get("language")')]
         self.assertIn("language.power_notice.language.", body)
         self.assertIn("answer_text = notice", body)
