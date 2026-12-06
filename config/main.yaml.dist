@@ -162,6 +162,7 @@ remote:
     - set_local_system_microphone_volume_level
     - get_local_system_microphone_mute_status
     - set_local_system_microphone_mute_status
+    - get_local_network_ip
   # [Bool] Tell the chatbot which device the user is speaking through (a line at the start of the question, only when the
   #   device changes). Only used when the turns of the clients are available. Restart to apply. Defaults to true
   device_context: true

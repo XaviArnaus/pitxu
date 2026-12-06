@@ -55,6 +55,7 @@ client:
     - set_local_system_microphone_volume_level
     - get_local_system_microphone_mute_status
     - set_local_system_microphone_mute_status
+    - get_local_network_ip
   # The volumes and mutes are this device's own soundcard: they need `text-to-speech.alsa_*` right in the speech.yaml of this device
   # (control names from `amixer scontrols`, mono or not). What it cannot read is answered and shown as unknown.
   # Careful with the microphone mute: if the ALSA mute is on, the voice cannot undo it. Remove the mute tool from this list if unwanted.
