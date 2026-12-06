@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
 from pitxu.lib.core.turn_lock import BusyReason, Turn
+from pitxu.lib.tooling.remote_tools import RemoteToolBroker
 
 TOOL, RESULT = "user_intends_to_end_conversation", "ok"
 
@@ -282,8 +283,9 @@ class InitializeTests(unittest.TestCase):
     def holder(self, mode="public", engine="faster_whisper_streaming", enabled=True, timestamps=False, **config):
         TurnLock = __import__("pitxu.lib.core.turn_lock", fromlist=["TurnLock"]).TurnLock
         Controller = __import__("pitxu.lib.core.remote_turns", fromlist=["RemoteTurnController"]).RemoteTurnController
-        holder = methods_of(MAIN_FILES, ["_initialize_remote_turns"], {
-            "TurnLock": TurnLock, "RemoteTurnController": Controller, "Xtime": Obj(now_as_milliseconds=lambda: 123)})()
+        holder = methods_of(MAIN_FILES, ["_initialize_remote_turns", "_get_tool_broker"], {
+            "TurnLock": TurnLock, "RemoteTurnController": Controller, "Xtime": Obj(now_as_milliseconds=lambda: 123),
+            "RemoteToolBroker": RemoteToolBroker})()
         holder._xlog = Log()
         holder._xconfig = cfg(tempfile.mkdtemp(), **{"app.execution_mode": mode, "speech-to-text.engine": engine,
                                                      "server.enabled": enabled, **config})
@@ -303,6 +305,15 @@ class InitializeTests(unittest.TestCase):
         self.assertIsNotNone(holder._remote_turns)
         started = holder._remote_turns.start("zero-1")
         self.assertEqual(started["audio"], {"format": "pcm_s16le", "sample_rate": 16000, "channels": 1, "chunk_bytes": 4000})
+
+    def test_the_controller_and_the_tools_share_one_broker_with_the_config(self):
+        holder = self.holder(**{"remote.tool_timeout_seconds": 3, "remote.tool_result_max_chars": 50})
+        holder._initialize_remote_turns()
+        broker = holder._get_tool_broker()
+        self.assertIs(holder._get_tool_broker(), broker)
+        self.assertIs(holder._remote_turns._broker, broker)
+        self.assertEqual((broker._timeout, broker._max_result_chars), (3.0, 50))
+        self.assertEqual(holder._remote_turns.start("zero-1", tools=["get_battery_level"])["tools"], ["get_battery_level"])
 
     def test_the_lease_and_the_chunk_size_come_from_the_config(self):
         holder = self.holder(**{"remote.turn_lease_seconds": 7, "remote.chunk_bytes": 3200})

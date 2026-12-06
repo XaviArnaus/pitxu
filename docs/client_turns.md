@@ -162,8 +162,8 @@ declared; everything is started by the Client (the Zero has no open port), so th
 Rules: the turn stays alive while it waits (every `answer` and `tool_result` renews the lease). An `answer` asked again
 while a call is pending gets the same call (same `call_id`); a `tool_result` sent again gets the same reply (the answer,
 if the turn is over). A result that comes when Main no longer waits for it (the call timed out) is dropped and the Client
-just goes on with the reply. Main waits 8 s for each call (to become `remote.tool_timeout_seconds` in step 3); no answer, a cancelled or
-expired turn, or a result too big (2000 characters, `remote.tool_result_max_chars` in step 3) reach the chatbot as an error text, never
+just goes on with the reply. Main waits `remote.tool_timeout_seconds` (8) for each call; no answer, a cancelled or
+expired turn, or a result too big (`remote.tool_result_max_chars`, 2000) reach the chatbot as an error text, never
 as an exception, so the chatbot is never left hanging. The time of the tools counts in the total `answer_timeout`. A Client
 that declared nothing is never asked: the tool answers "not available from this device". The Client must only run the
 names it offers.
@@ -302,6 +302,11 @@ session the tools run in Main, and the Client only receives `function_calls`. Tw
   empty list blocks nothing. The callbacks of the screen are not affected: in a remote turn they do not run anyway. The
   Client reacts on its own subset of `function_calls` (animations, end of conversation). The rest is for a later step,
   once the Client has its own tools (GPS, temperature...).
+- **Device tools run on the device with the turn** (`remote.device_tools`, empty by default): `ChatbotSessionManager._place_tool`
+  wraps them with `route_tool` (same name, signature and description for the model). In a turn of Main they run on Main as
+  always; in a turn of a Client they are sent to the Client through the broker (see "Tools that run on the device"), or, if
+  the Client does not offer them, the chatbot is told they are not available. A name goes in `device_tools` or in
+  `blocked_tools`, not in both (`device_tools` wins). The Gemini SDK is not involved: the wrapper is a plain function.
 
 ## 6. Security: tokens per client
 

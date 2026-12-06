@@ -6,6 +6,7 @@ from definitions import SHARED_WAKE_UP_BUTTON_PRESSED, SHARED_FIRST_AUDIO_TIMEST
 from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.core.remote_turns import RemoteTurnController
+from pitxu.lib.tooling.remote_tools import RemoteToolBroker
 from pitxu.lib.core.turn_lock import BusyReason, TurnLock
 from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.text import Text
@@ -1189,6 +1190,8 @@ class Main(BaseMain):
         self._chatbot_session_manager = self._chatbot.get_session_manager()
         # The tools that act on this device (volume, power, screen...) do not run while a Client has the turn.
         self._chatbot_session_manager.set_remote_turn_guard(self._remote_turn_active)
+        # The tools listed in `remote.device_tools` run on the device that has the turn (none by default).
+        self._chatbot_session_manager.set_tool_broker(self._get_tool_broker())
         await self._chatbot_session_manager.start_session()
     
     async def _close_chatbot_session_manager(self) -> bool:
@@ -1616,8 +1619,18 @@ class Main(BaseMain):
             transcription_timeout=transcription_timeout + 5,
             answer_timeout=float(self._xconfig.get("remote.answer_timeout_seconds", 60)),
             discard_seconds=transcription_timeout + 5,
-            logger=self._xlog)
+            logger=self._xlog,
+            broker=self._get_tool_broker())
         self._xlog.info("📡 The turns of the clients are available.")
+
+    def _get_tool_broker(self) -> RemoteToolBroker:
+        """ The one broker between the chatbot tools and the devices that run them. Created the first time it is needed. """
+        if getattr(self, "_tool_broker", None) is None:
+            self._tool_broker = RemoteToolBroker(
+                timeout_seconds=float(self._xconfig.get("remote.tool_timeout_seconds", 8)),
+                max_result_chars=int(self._xconfig.get("remote.tool_result_max_chars", 2000)),
+                logger=self._xlog)
+        return self._tool_broker
 
     def _remote_turn_active(self) -> bool:
         return self._remote_turns is not None and self._remote_turns.has_turn()

@@ -140,6 +140,15 @@ remote:
   #  - turn_off_screen
   #  - turn_on_screen
   #  - change_system_language
+  # [List] Tools that run on the device that has the turn instead of on Main: when a Client has the turn the chatbot asks the
+  #   Client to run them (only if it offers them, see `client.tools`); when Main has the turn they run here as always.
+  #   A tool listed here is not "blocked": do not list it in both. Empty by default. Restart to apply.
+  device_tools:
+    []
+  # [Number] Seconds to wait for a Client to run one tool. After that the chatbot is told there was no answer.
+  tool_timeout_seconds: 8
+  # [Integer] Characters of a tool result from a Client that the chatbot gets (the rest is cut with a note).
+  tool_result_max_chars: 2000
 
 # The doorbell: the processes ring each other when something changes in the shared memory,
 #   so the monitors and the waits sleep until then instead of asking again every few milliseconds.

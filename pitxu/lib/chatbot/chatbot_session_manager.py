@@ -6,6 +6,7 @@ from pyxavi import Config, Dictionary
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.abstract.command import Command
 from pitxu.lib.utils.device_monitor import DeviceMonitor
+from pitxu.lib.tooling.remote_tools import route_tool
 from pitxu.lib.command import SystemDate, SystemTime, SystemNetwork, SystemPowerManagement, SystemVolume, SystemLanguage, \
                                 SystemJsonMetrics, SystemConversationFlow,\
                                 WorldPosition, WorldWeather, WorldWikipedia, WorldWget, WorldGithub,\
@@ -43,6 +44,8 @@ class ChatbotSessionManager(PyXavi):
 
     # Tells if a Client has the turn right now. Main sets it. Without it nothing is ever blocked.
     _remote_turn_active: callable = None
+    # The broker that asks the devices to run the tools of `remote.device_tools`. Without it they are guarded like the blocked ones.
+    _tool_broker = None
 
     def __init__(self, config: Config, params: Dictionary):
         super(ChatbotSessionManager, self).init_pyxavi(config=config, params=params)
@@ -50,6 +53,26 @@ class ChatbotSessionManager(PyXavi):
     def set_remote_turn_guard(self, is_remote_turn_active: callable):
         """ Main gives the function that tells if a Client has the turn. It is asked every time a blocked tool is called. """
         self._remote_turn_active = is_remote_turn_active
+
+    def set_tool_broker(self, broker):
+        """ Main gives the broker that asks the devices to run tools (see `remote.device_tools`). """
+        self._tool_broker = broker
+
+    def _device_tool_names(self) -> set:
+        """ The tools that run on the device that has the turn, not on Main. None by default. """
+        return set(self._xconfig.get("remote.device_tools", None) or ())
+
+    def _place_tool(self, tool: callable, blocked_names: set, device_names: set) -> callable:
+        """
+        Where the tool runs. Device tools go through the broker: Main's own turns run them here, a Client's turn runs them on
+        the Client (or the chatbot is told they are not available there). Blocked tools do not run while a Client has the turn.
+        The rest runs on Main always. The tool keeps its name, signature and description: the model sees no difference.
+        """
+        if tool.__name__ in device_names and self._tool_broker is not None:
+            return route_tool(tool, self._tool_broker, not_available=self.BLOCKED_TOOL_ANSWER)
+        if tool.__name__ in blocked_names or tool.__name__ in device_names:
+            return self._guard_tool(tool)
+        return tool
 
     def _blocked_remote_tool_names(self) -> set:
         names = self._xconfig.get("remote.blocked_tools", None)
@@ -153,10 +176,11 @@ class ChatbotSessionManager(PyXavi):
         self.tools = []
         logging_tools_summary = []
         blocked_names = self._blocked_remote_tool_names()
+        device_names = self._device_tool_names()
         for client_name, client in self.clients.items():
             if isinstance(client, Command):
                 tools_from_client = [
-                    self._guard_tool(tool) if tool.__name__ in blocked_names else tool
+                    self._place_tool(tool, blocked_names, device_names)
                     for tool in client.get_tool_definition()]
                 logging_tools_summary.append((client_name, len(tools_from_client)))
                 self.tools.extend(tools_from_client)

@@ -10,6 +10,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
+from pitxu.lib.tooling.remote_tools import RemoteToolBroker, route_tool
+from pitxu.lib.tooling.tool_context import TurnContext, turn_context
+
 SOURCE = "pitxu/lib/chatbot/chatbot_session_manager.py"
 NAMES = ["set_remote_turn_guard", "_blocked_remote_tool_names", "_guard_tool"]
 
@@ -149,7 +152,7 @@ class WiringTests(unittest.TestCase):
     def test_the_tools_are_guarded_when_they_are_registered(self):
         source = read_file(os.path.join(REPO, SOURCE))
         part = source[source.index("async def initialize_tooling"):]
-        self.assertIn("self._guard_tool(tool) if tool.__name__ in blocked_names else tool", part)
+        self.assertIn("self._place_tool(tool, blocked_names, device_names)", part)
 
     def test_the_callbacks_keep_their_function_names(self):
         # get_function_names() reads the definition of the command, not the guarded tools: the callbacks still map.
@@ -160,6 +163,70 @@ class WiringTests(unittest.TestCase):
         main = read_file(os.path.join(REPO, "pitxu/main.py"))
         part = main[main.index("async def _initialize_chatbot_session_manager"):]
         self.assertLess(part.index("set_remote_turn_guard(self._remote_turn_active)"), part.index("start_session()"))
+
+    def test_main_gives_the_same_broker_to_the_session_and_to_the_turns(self):
+        main = read_file(os.path.join(REPO, "pitxu/main.py"))
+        part = main[main.index("async def _initialize_chatbot_session_manager"):]
+        self.assertLess(part.index("set_tool_broker(self._get_tool_broker())"), part.index("start_session()"))
+        self.assertIn("broker=self._get_tool_broker()", main)
+
+
+class PlacementTests(unittest.TestCase):
+    """ `remote.device_tools`: the tools that run on the device that has the turn. """
+
+    def make(self, broker=True, **config):
+        namespace = {"functools": functools, "inspect": inspect, "route_tool": route_tool}
+        manager = methods_of(SOURCE, NAMES + ["set_tool_broker", "_device_tool_names", "_place_tool"], namespace)()
+        manager._xlog, manager._xconfig = Log(), Config(**config)
+        manager._remote_turn_active = None
+        manager._tool_broker = RemoteToolBroker(timeout_seconds=1) if broker else None
+        manager.BLOCKED_TOOL_ANSWER = "Error: this action is not available from this device."
+        manager.DEFAULT_REMOTE_BLOCKED_TOOLS = ()
+        return manager
+
+    def test_no_device_tools_by_default(self):
+        self.assertEqual(self.make()._device_tool_names(), set())
+        self.assertEqual(self.make(**{"remote.device_tools": None})._device_tool_names(), set())
+        self.assertEqual(self.make(**{"remote.device_tools": ["a"]})._device_tool_names(), {"a"})
+
+    def test_a_tool_that_is_not_listed_is_left_as_it_is(self):
+        manager, device = self.make(), Device()
+        self.assertEqual(manager._place_tool(device.set_volume, set(), set()), device.set_volume)
+
+    def test_a_blocked_tool_is_guarded(self):
+        manager, device = self.make(), Device()
+        manager.set_remote_turn_guard(lambda: True)
+        placed = manager._place_tool(device.set_volume, {"set_volume"}, set())
+        self.assertEqual(placed(1), manager.BLOCKED_TOOL_ANSWER)
+
+    def test_a_device_tool_runs_here_in_a_local_turn(self):
+        manager, device = self.make(), Device()
+        placed = manager._place_tool(device.set_volume, set(), {"set_volume"})
+        self.assertTrue(inspect.iscoroutinefunction(placed))
+        self.assertEqual(asyncio.run(placed(40)), 40)
+        self.assertEqual(device.calls, [40])
+
+    def test_a_device_tool_is_not_run_here_while_a_client_without_it_has_the_turn(self):
+        manager, device = self.make(), Device()
+        placed = manager._place_tool(device.set_volume, set(), {"set_volume"})
+        with turn_context(TurnContext(client_id="zero-1", turn_id="t1")):
+            self.assertEqual(asyncio.run(placed(40)), manager.BLOCKED_TOOL_ANSWER)
+        self.assertEqual(device.calls, [])
+
+    def test_the_model_sees_the_same_tool_when_routed(self):
+        manager, device = self.make(), Device()
+        placed = manager._place_tool(device.set_volume, set(), {"set_volume"})
+        self.assertEqual(placed.__name__, "set_volume")
+        self.assertEqual(placed.__doc__, device.set_volume.__doc__)
+        self.assertEqual(str(inspect.signature(placed)), str(inspect.signature(device.set_volume)))
+
+    def test_without_a_broker_a_device_tool_is_guarded_and_never_touches_main_for_a_client(self):
+        manager, device = self.make(broker=False), Device()
+        manager.set_remote_turn_guard(lambda: True)
+        placed = manager._place_tool(device.set_volume, set(), {"set_volume"})
+        self.assertEqual(placed(1), manager.BLOCKED_TOOL_ANSWER)
+        manager.set_remote_turn_guard(lambda: False)
+        self.assertEqual(placed(2), 2)
 
 
 if __name__ == "__main__":
