@@ -8,6 +8,7 @@ from pitxu.lib.core.doorbell import Doorbell, DoorbellListener
 
 import threading
 import time
+import traceback
 
 class SharedMemoryMonitor(PyXavi):
     """
@@ -40,6 +41,9 @@ class SharedMemoryMonitor(PyXavi):
     # When it polls (no doorbell), how often. Slower in idle mode, as nothing is going to be painted.
     POLLING_SECONDS: float = 0.2
     POLLING_IDLE_SECONDS: float = 1.0
+    # After a pass that failed: first wait, and the most it waits, between passes that fail one after another.
+    FAILURE_BACKOFF_SECONDS: float = 0.2
+    FAILURE_MAX_BACKOFF_SECONDS: float = 5.0
 
     is_active: bool = True
 
@@ -267,8 +271,14 @@ class SharedMemoryMonitor(PyXavi):
             # elif existing_name == name and flag == shared_memory_flag and expected_activation_value == activation_value:
             #     callback()
             if existing_name == name and flag == shared_memory_flag and expected_activation_value == activation_value:
-                callback()
-    
+                # A callback that fails is its own problem: the others still run, and the monitor goes on.
+                try:
+                    callback()
+                except Exception as e:
+                    self._xlog.error(f"🛑 The callback [{name}] for the shared memory flag {self.get_shared_memory_flag_name_for(flag)} "
+                                     f"at value {activation_value} failed: {type(e).__name__}: {e}")
+                    self._xlog.error(traceback.format_exc())
+
     def get_shared_memory_manager(self) -> SharedMemoryManager:
         return self.shared_memory
     
@@ -424,14 +434,28 @@ class SharedMemoryMonitor(PyXavi):
         It will check the flags in the _shared_memory_list_to_control list and call the corresponding callbacks when the flags change.
         """
 
+        failures = 0
         while self.is_active:
-            self._check_shared_memory_flags()
+            try:
+                self._check_shared_memory_flags()
 
-            # The values are monitored in the same pass as the flags.
-            self._check_shared_memory_values()
-            self._stats["passes"] += 1
+                # The values are monitored in the same pass as the flags.
+                self._check_shared_memory_values()
+                self._stats["passes"] += 1
 
-            self._wait_for_next_pass()
+                self._wait_for_next_pass()
+                failures = 0
+            except Exception as e:
+                # While it is being closed the shared memory goes away under its feet: that is the end, not a failure.
+                if not self.is_active:
+                    return
+                # A dead monitor means flags that no longer do anything (no effects on the screen, no status line), and nobody
+                #   to tell. So the pass is logged, and tried again after a wait that grows while it keeps failing.
+                failures += 1
+                if failures <= 3 or failures % 50 == 0:
+                    self._xlog.error(f"🛑 A pass of {self.__class__.__name__} failed ({type(e).__name__}: {e}). Failures in a row: {failures}.")
+                    self._xlog.error(traceback.format_exc())
+                time.sleep(min(self.FAILURE_MAX_BACKOFF_SECONDS, self.FAILURE_BACKOFF_SECONDS * failures))
 
     def _wait_for_next_pass(self):
         """

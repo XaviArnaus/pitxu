@@ -258,42 +258,56 @@ class CaptureHandler(PyXavi):
                 continue  # Skip if we receive a None chunk, which can be used as a signal to stop the worker
             
             if not self.should_skip_audio_input() and self.queue is not None and self.is_active:
-                # self._xlog.debug(f"Input audio callback: Received audio block of {len(chunk)} bytes, putting it in the queue for processing")
+                # A block that fails is lost, not the worker: without it Main would be deaf, silently.
+                try:
+                    self._process_raw_chunk(chunk)
+                    self._chunk_failures = 0
+                except Exception as e:
+                    failures = getattr(self, "_chunk_failures", 0) + 1
+                    self._chunk_failures = failures
+                    # The first ones with their stack, then now and then: a permanent fault comes at every block.
+                    if failures <= 3 or failures % 200 == 0:
+                        self._xlog.error(f"🛑 The audio block could not be processed, skipped ({type(e).__name__}: {e}). Failures in a row: {failures}.")
+                        self._xlog.error(full_stack())
 
-                # Whatever comes as input, resample it to the working samplerate.
-                if self.microphone_samplerate != self.target_samplerate:
-                    # chunk = Conversors.resample_audio_interpolation(chunk, 
-                    #                                     in_rate=self.microphone_samplerate, 
-                    #                                     out_rate=self.target_samplerate)
-                    chunk = Conversors.resample_audio_scikit(self.resampler,
-                                                chunk,
-                                                in_rate=self.microphone_samplerate,
-                                                out_rate=self.target_samplerate)
-                    
-                    # Sometimes the resampled audio can be empty due to some issue in the resampling process, so we check for that before feeding the VAD.
-                    if len(chunk) == 0 or chunk is None:
-                        self._xlog.warning("🗣️ Resampled audio is None or empty, skipping this block")
-                        continue
+    def _process_raw_chunk(self, chunk):
+        """ One block of the input stream: resampled, through the VAD (or straight to the queue), and the silence for the RMS. """
+        # self._xlog.debug(f"Input audio callback: Received audio block of {len(chunk)} bytes, putting it in the queue for processing")
 
-                vad_returned_events = []
-                if self._xconfig.get("speech-to-text.vad.enabled", False):
-                    # Feed the VAD, it will decide if has a speech,
-                    # and put the chunk into the queue via callbacks.
-                    vad_returned_events = self.vad.feed(chunk)
-                else:
-                    if self.add_timestamps_to_chunks:
-                        queue_data = (Xtime.now_as_milliseconds(), bytes(chunk))
-                    else:
-                        queue_data = bytes(chunk)
-                    self.queue.put(queue_data)
-                
-                # Now, depending on what the VAD returned, we can identify if that was a speech or not.
-                if self._is_silence_dynamic_rms_active() and not self._vad_event_is_speech_chunk(vad_returned_events):
-                    # VAD did not detect that this chunk is part of a speech,
-                    # we put it in the silence input queue for the Preprocessor to analyze its RMS.
-                    # self._xlog.debug("🗣️ VAD did not detect speech in this chunk, putting it in the silence input queue for dynamic RMS calculation")
-                    self.silence_input_queue.put(bytes(chunk))
-    
+        # Whatever comes as input, resample it to the working samplerate.
+        if self.microphone_samplerate != self.target_samplerate:
+            # chunk = Conversors.resample_audio_interpolation(chunk,
+            #                                     in_rate=self.microphone_samplerate,
+            #                                     out_rate=self.target_samplerate)
+            chunk = Conversors.resample_audio_scikit(self.resampler,
+                                        chunk,
+                                        in_rate=self.microphone_samplerate,
+                                        out_rate=self.target_samplerate)
+
+            # Sometimes the resampled audio can be empty due to some issue in the resampling process, so we check for that before feeding the VAD.
+            if chunk is None or len(chunk) == 0:
+                self._xlog.warning("🗣️ Resampled audio is None or empty, skipping this block")
+                return
+
+        vad_returned_events = []
+        if self._xconfig.get("speech-to-text.vad.enabled", False):
+            # Feed the VAD, it will decide if has a speech,
+            # and put the chunk into the queue via callbacks.
+            vad_returned_events = self.vad.feed(chunk)
+        else:
+            if self.add_timestamps_to_chunks:
+                queue_data = (Xtime.now_as_milliseconds(), bytes(chunk))
+            else:
+                queue_data = bytes(chunk)
+            self.queue.put(queue_data)
+
+        # Now, depending on what the VAD returned, we can identify if that was a speech or not.
+        if self._is_silence_dynamic_rms_active() and not self._vad_event_is_speech_chunk(vad_returned_events):
+            # VAD did not detect that this chunk is part of a speech,
+            # we put it in the silence input queue for the Preprocessor to analyze its RMS.
+            # self._xlog.debug("🗣️ VAD did not detect speech in this chunk, putting it in the silence input queue for dynamic RMS calculation")
+            self.silence_input_queue.put(bytes(chunk))
+
     def _vad_event_is_speech_chunk(self, events: list[VADEvent]) -> bool:
         if len(events) == 0 or events is None:
             return False
