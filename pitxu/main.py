@@ -1722,12 +1722,18 @@ class Main(BaseMain):
         elif history is not None and history.get_last().function_name == "remember_this_conversation":
             self.on_remember_conversation_requested()
 
+        answer_text = chat_response.text
         new_language = self._language_change_requested(history)
         if new_language is not None:
             self._schedule_language_restart(new_language)
+            # The chatbot answers in the new language, but the voice (Main's) still is the old one until the restart: the fixed
+            #   notice, in the current language, is what is said (as in a turn of Main itself).
+            notice = self._xconfig.get(f"language.power_notice.language.{self._xparams.get('language')}", None)
+            if notice:
+                answer_text = notice
 
         return {
-            "text": chat_response.text,
+            "text": answer_text,
             "emotion": chat_response.emotion,
             "function_calls": history.to_dict() if history is not None else [],
             "end_of_conversation": bool(end_of_conversation),

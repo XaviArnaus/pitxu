@@ -11,6 +11,7 @@ from support import *  # noqa: F401,F403
 from test_remote_turns import Case, Host  # noqa: E402
 
 MAIN = "pitxu/main.py"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class Log:
@@ -112,6 +113,19 @@ class RequestTests(unittest.TestCase):
             self.assertIsNone(main._language_change_requested(History(pair)), repr(getattr(pair, "function_name", pair)))
         self.assertIsNone(main._language_change_requested(None))
         self.assertIsNone(main._language_change_requested(object()))
+
+
+class AnswerTextTests(unittest.TestCase):
+    """ What the Client speaks for a language change is the fixed notice, in the voice that Main still has. """
+
+    def test_source_replaces_the_text_only_for_a_language_change(self):
+        source = read_file(os.path.join(REPO, MAIN))
+        body = source[source.index("new_language = self._language_change_requested(history)"):]
+        body = body[:body.index('"language": self._xparams.get("language")')]
+        self.assertIn("language.power_notice.language.", body)
+        self.assertIn("answer_text = notice", body)
+        self.assertLess(body.index("_schedule_language_restart"), body.index("answer_text = notice"))
+        self.assertIn('"text": answer_text', body)
 
 
 class RestartTests(unittest.TestCase):
