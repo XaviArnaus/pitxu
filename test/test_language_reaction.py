@@ -1,0 +1,108 @@
+"""The language change: the reaction answers to the real name of the tool and restarts the service (never a sys.exit)."""
+import os
+import re
+import sys
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from support import *  # noqa: F401,F403
+
+SOURCE = "pitxu/lib/interaction/reactions.py"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class Pair:
+    def __init__(self, name, result, language="german"):
+        self.function_name = name
+        self.function_call = types.SimpleNamespace(arguments={"new_language": language})
+        self.function_response = types.SimpleNamespace(response={"result": result})
+
+    def has_response(self): return True
+
+
+class Log:
+    def __init__(self): self.lines = []
+    def debug(self, m): self.lines.append(m)
+    info = warning = error = debug
+
+
+def make():
+    events = []
+    holder = methods_of(SOURCE, ["handle_language_change_request"], {
+        "FunctionCallPair": Pair, "call": lambda command, shell=False: events.append(("call", command))})()
+    holder._xlog = Log()
+    holder.events = events
+    holder.LANGUAGE_TOOL = "change_system_language"
+    supported = ["ca", "es", "en", "de"]
+    holder._xconfig = types.SimpleNamespace(get=lambda key, default=None: supported if key == "app.supported_languages"
+                                            else "Not supported: %s" if key.startswith("language.language_not_supported.") else default)
+    holder._xparams = types.SimpleNamespace(get=lambda key, default=None: "en")
+    holder.state = types.SimpleNamespace(set=lambda key, value: events.append(("state", key, value)))
+    holder._unmute_microphone_if_needed = lambda: events.append(("unmute",))
+    holder.close_nicely_callback = lambda avoid_final_exit: events.append(("close", avoid_final_exit))
+    holder.interaction = types.SimpleNamespace(
+        set_idle_mode_off=lambda: events.append(("idle_off",)),
+        wait_for_foreground_display_queue_to_empty=lambda: None,
+        wait_for_busy_foreground_display_to_idle=lambda: None,
+        show_arbitrary_text_on_foreground_while_speaking=lambda icon, text, font_size: events.append(("shown", text)))
+    holder._get_canvas = lambda: types.SimpleNamespace(FONT_SIZE_BIG=40)
+    return holder
+
+
+class NameTests(unittest.TestCase):
+
+    def test_the_reaction_uses_the_name_of_the_tool(self):
+        reactions = read_file(os.path.join(REPO, SOURCE))
+        tool = re.search(r"def (change\w*language)\(", read_file(os.path.join(REPO, "pitxu/lib/command/system/language.py"))).group(1)
+        self.assertIn(f'LANGUAGE_TOOL = "{tool}"', reactions)
+        self.assertIn("function_name == self.LANGUAGE_TOOL", reactions)
+
+    def test_the_tool_is_blocked_for_the_clients_in_the_dist(self):
+        # It would restart the Client and not Main: it only runs on Main's own turns.
+        dist = read_file(os.path.join(REPO, "config/main.yaml.dist"))
+        block = dist[dist.index("  blocked_tools:"):].split("\n\n")[0]
+        self.assertRegex(block, r"(?m)^\s{4}-\s*change_system_language\s*$")
+
+
+class ChangeTests(unittest.TestCase):
+
+    def test_a_supported_language_is_saved_then_the_service_restarts(self):
+        holder = make()
+        holder.handle_language_change_request(Pair("change_system_language", "de"))
+        kinds = [e[0] for e in holder.events]
+        self.assertEqual(kinds, ["state", "unmute", "close", "call"])
+        self.assertEqual(holder.events[0], ("state", "language", "de"))
+        self.assertEqual(holder.events[2], ("close", True))
+        self.assertIn("systemctl restart pitxu", holder.events[3][1])
+
+    def test_it_never_raises_a_system_exit(self):
+        # Outside the main thread a SystemExit only ends that thread: the process would stay up, closed and deaf.
+        holder = make()
+        holder.handle_language_change_request(Pair("change_system_language", "ca"))
+
+    def test_a_language_that_could_not_be_mapped_changes_nothing(self):
+        holder = make()
+        holder.handle_language_change_request(Pair("change_system_language", False))
+        self.assertEqual([e[0] for e in holder.events], ["unmute"])
+
+    def test_an_error_text_is_shown_and_nothing_restarts(self):
+        holder = make()
+        holder.handle_language_change_request(Pair("change_system_language", "Error: boom"))
+        kinds = [e[0] for e in holder.events]
+        self.assertIn("shown", kinds)
+        self.assertNotIn("call", kinds)
+        self.assertNotIn("close", kinds)
+        self.assertNotIn("state", kinds)
+
+    def test_a_failure_while_closing_does_not_restart(self):
+        holder = make()
+        def broken(avoid_final_exit): raise RuntimeError("closing failed")
+        holder.close_nicely_callback = broken
+        holder.handle_language_change_request(Pair("change_system_language", "es"))
+        self.assertNotIn("call", [e[0] for e in holder.events])
+        self.assertEqual(holder.events[-1], ("unmute",))
+
+
+if __name__ == "__main__":
+    unittest.main()

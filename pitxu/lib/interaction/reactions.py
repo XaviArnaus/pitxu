@@ -280,7 +280,7 @@ class Reactions(PyXavi):
                 # We got a restart request.
                 self.handle_restart_request()
             
-            elif function_call_pair.function_name == "change_language":
+            elif function_call_pair.function_name == self.LANGUAGE_TOOL:
 
                 # We got a language change request.
                 self.handle_language_change_request(function_call_pair)
@@ -316,6 +316,8 @@ class Reactions(PyXavi):
 
     # The tools whose reaction acts on the machine. Their body only answers True: the action is here.
     POWER_TOOLS = ("shutdown_local_machine", "reboot_local_machine", "restart_system")
+    # The name of the tool in SystemLanguage. It has to be the same one: this reaction never ran with another name.
+    LANGUAGE_TOOL = "change_system_language"
 
     @staticmethod
     def _power_request_confirmed(function_call_pair: FunctionCallPair) -> bool:
@@ -459,12 +461,13 @@ class Reactions(PyXavi):
                 # If we close the app now, the microphone is still muted, and gets conserved.
                 self._unmute_microphone_if_needed()
 
-                # Now we close the app and give an exit code that indicates to the launcher that it just needs to restart the app.
+                # Now we close the app and ask the service to start it again, with the language of the state.
+                # A sys.exit() here does not end the process when this runs outside the main thread (it only ends that
+                #   thread), so it is the same as the restart: systemd stops the process (SIGTERM) and starts it again.
                 self.close_nicely_callback(avoid_final_exit=True)
-                self._xlog.info("🌐 Exiting with code 42 to indicate language change")
-                # Feels like does not really exit, as logs show that afterwards it tries to unmute the microphone.
-                # Trying now to change from exit(42) to sys.exit(42)
-                sys.exit(42)
+                self._xlog.info("🌐 Restarting the application to apply the new language")
+                call("sudo nohup systemctl restart pitxu", shell=True)
+                return
             except Exception as e:
                 self._xlog.error(f"🛑 Failed to change system language to '{result}': {e}")
 
