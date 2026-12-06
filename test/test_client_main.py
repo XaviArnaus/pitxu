@@ -32,6 +32,7 @@ class Response:
 
 class Blocked:
     DEFAULT_REMOTE_BLOCKED_TOOLS = ("set_local_system_speaker_volume_level", "turn_off_screen")
+    MAIN_TOOLS_WITHOUT_CLIENT_REACTION = ("change_system_language",)
 
 
 class Config:

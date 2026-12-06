@@ -80,6 +80,10 @@ class Reactions(PyXavi):
 
         self._log_debug("Done Initializing Reactions")
 
+    def set_language(self, language: str) -> None:
+        """ The language of the application changed: the texts that the reactions take from the config follow. """
+        self._xparams.set("language", language)
+
     def react_on_answer(self, chat_response: ChatbotResponse) -> ChatbotResponse:
         """
         Reacts to the received answer beyond simply answering, like expressions, emotions, or actions.
@@ -378,7 +382,7 @@ class Reactions(PyXavi):
     
     def _say_power_notice(self, kind: str) -> None:
         """
-        Tells the user what is about to happen (`shutdown`, `reboot` or `restart`) before everything is closed: after that
+        Tells the user what is about to happen (`shutdown`, `reboot`, `restart` or `language`) before everything is closed: after that
         there is no screen and no voice, and the device would just go silent. It never prevents the action.
         The sentences are `language.power_notice.<kind>.<language>`; without one nothing is said.
         """
@@ -473,6 +477,7 @@ class Reactions(PyXavi):
                 # Now we close the app and ask the service to start it again, with the language of the state.
                 # A sys.exit() here does not end the process when this runs outside the main thread (it only ends that
                 #   thread), so it is the same as the restart: systemd stops the process (SIGTERM) and starts it again.
+                self._say_power_notice("language")
                 self._closed_by_a_reaction = True
                 self.close_nicely_callback(avoid_final_exit=True)
                 self._xlog.info("🌐 Restarting the application to apply the new language")

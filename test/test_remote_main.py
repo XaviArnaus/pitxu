@@ -52,11 +52,17 @@ def threading_lock():
 
 def app(**flags):
     methods = ["_local_busy_reasons", "begin_remote_turn", "end_remote_turn", "partial_transcription", "ask_chatbot",
-               "_remote_turn_active", "_every_second_extras", "_end_conversation_session", "_device_context", "_device_label", "_device_told"]
+               "_remote_turn_active", "_every_second_extras", "_end_conversation_session", "_device_context", "_device_label", "_device_told",
+               "_language_change_requested", "_schedule_language_restart", "_check_language_restart"]
+    import time
     holder = methods_of(MAIN_FILES, methods, {
+        "time": time, "Reactions": Obj(LANGUAGE_TOOL="change_system_language"),
         "BusyReason": BusyReason,
         "SystemConversationFlow": Obj(END_OF_CONVERSATION_TOOL_NAME=TOOL, END_OF_CONVERSATION_RESULT=RESULT)})()
     holder.calls = []
+    holder._supported_languages = ["ca", "es", "en", "de"]
+    holder._language_restart, holder._language_restart_started = None, False
+    holder._xparams = Obj(get=lambda key, default=None: "en" if key == "language" else default)
     holder._xlog, holder._log_debug = Log(), lambda message: None
     holder._xconfig = cfg(tempfile.mkdtemp(), **{"memory.summarize_at_end_conversation": False})
     holder._interaction = Interaction(holder.calls, **flags)
@@ -186,7 +192,8 @@ class AskTests(unittest.IsolatedAsyncioTestCase):
     async def test_it_asks_the_shared_chatbot_and_has_no_local_effects(self):
         holder = self.holder_with(Response(calls=[{"function_call": {"name": "show_time"}}]))
         result = await holder.ask_chatbot("what time is it", "zero-1")
-        self.assertEqual(result, {"text": "It is ten.", "emotion": "calm", "end_of_conversation": False,
+        # The language of Main goes in every answer: the Client follows it.
+        self.assertEqual(result, {"text": "It is ten.", "emotion": "calm", "end_of_conversation": False, "language": "en",
                                   "function_calls": [{"function_call": {"name": "show_time"}}]})
         self.assertEqual(holder.calls, ["chatbot busy", ("ask", "what time is it"), "chatbot free"])
         self.assertEqual(holder._tokens_counter, 7)

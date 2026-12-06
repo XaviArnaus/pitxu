@@ -257,6 +257,27 @@ class MainClient(BaseMain):
         self._interaction.clear_foreground_display()
         self._interaction.show_error(text=self._turn_message(kind, reply))
 
+    def turn_language(self, language: str):
+        """
+        Main reports its language in every reply. This device has no models: following it is changing what it says by itself
+        (greeting, goodbye, exit and trigger words, the notices of the power actions...), which is spoken with Main's voice.
+        """
+        current = self._xparams.get("language")
+        if language == current:
+            return
+        if language not in (self._supported_languages or []):
+            self._xlog.warning(f"🟠 Main reports the language [{language}], which this device does not support: ignored.")
+            return
+        self._xlog.info(f"🌐 Main speaks [{language}] now (this device had [{current}]): following it.")
+        self._xparams.set("language", language)
+        # What keeps its own copy of the parameters.
+        for part in (self._interaction, self._reactions):
+            if part is not None:
+                part.set_language(language)
+        # So a restart of this device starts with it.
+        self._state.set("language", language)
+        self._load_language_statics()
+
     def turn_connection_back(self):
         # It works again while the button is still held: the user sees it for a moment, then the microphone opens.
         self._interaction.clear_foreground_display()
@@ -553,6 +574,7 @@ class MainClient(BaseMain):
         The calls of the tools that did not run on this device: the ones that Main blocks for a Client, and the device tools
         that this device does not offer (Main answered "not available": reacting to them would do what was not done).
         The device tools that it does offer ran here, so their reactions (shutdown, reboot...) are kept.
+        The tools that change Main as a whole (the language) ran on Main, which applies them itself: never reacted to here.
         """
         blocked = self._xconfig.get("remote.blocked_tools", None)
         if blocked is None:
@@ -560,7 +582,7 @@ class MainClient(BaseMain):
         device = set(self._xconfig.get("remote.device_tools", None) or ())
         host = getattr(self, "_tool_host", None)
         offered = set(host.offered()) if host is not None else set()
-        blocked = (set(blocked or ()) - device) | (device - offered)
+        blocked = (set(blocked or ()) - device) | (device - offered) | set(ChatbotSessionManager.MAIN_TOOLS_WITHOUT_CLIENT_REACTION)
         return [pair for pair in function_calls
                 if ((pair.get("function_call") or pair.get("function_response") or {}).get("name")) not in blocked]
 

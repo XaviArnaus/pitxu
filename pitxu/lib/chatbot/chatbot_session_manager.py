@@ -39,8 +39,11 @@ class ChatbotSessionManager(PyXavi):
         "turn_off_screen",
         "turn_on_screen",
         "is_screen_on",
-        "change_system_language",
     )
+    # The tools that change Main as a whole (not the device that has the turn). They run on Main also while a Client has the
+    #   turn, and Main applies what they decide itself (the language change restarts Main). The Client must not react to
+    #   them: it would do to itself what Main did to Main.
+    MAIN_TOOLS_WITHOUT_CLIENT_REACTION = ("change_system_language",)
     BLOCKED_TOOL_ANSWER = "Error: this action is not available from this device."
 
     # Tells if a Client has the turn right now. Main sets it. Without it nothing is ever blocked.

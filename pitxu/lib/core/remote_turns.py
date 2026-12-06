@@ -128,6 +128,15 @@ class RemoteTurnController:
         # What each client wants to be called, as it said in its last turn (see `clean_display_name`).
         self._names: dict[str, str] = {}
 
+    def _language(self) -> str | None:
+        """ The language of Main, if the host says it (`current_language()`). Never raises: a turn does not depend on it. """
+        try:
+            language = getattr(self._host, "current_language", None)
+            language = language() if callable(language) else None
+            return language if isinstance(language, str) and language else None
+        except Exception:
+            return None
+
     def name_of(self, client_id: str) -> str | None:
         """ The name that the client gave to its device in its last turn, None if it gave none. """
         with self._mutex:
@@ -165,6 +174,10 @@ class RemoteTurnController:
 
             self._states[turn.turn_id] = _TurnState(turn=turn)
             reply = {**grant.to_dict(), "audio": dict(self._audio_format), "lease_seconds": self._lock.lease_seconds}
+            language = self._language()
+            if language:
+                # The clients follow the language of Main (their fixed sentences are spoken with Main's voice).
+                reply["language"] = language
             if self._broker is not None:
                 self._broker.open(turn.turn_id, client_id, tools)
                 reply["tools"] = sorted(name for name in normalize_tools(tools))

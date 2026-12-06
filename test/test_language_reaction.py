@@ -34,6 +34,7 @@ def make():
     holder._xlog = Log()
     holder.events = events
     holder.LANGUAGE_TOOL = "change_system_language"
+    holder._say_power_notice = lambda kind: events.append(("notice", kind))
     supported = ["ca", "es", "en", "de"]
     holder._xconfig = types.SimpleNamespace(get=lambda key, default=None: supported if key == "app.supported_languages"
                                             else "Not supported: %s" if key.startswith("language.language_not_supported.") else default)
@@ -58,11 +59,24 @@ class NameTests(unittest.TestCase):
         self.assertIn(f'LANGUAGE_TOOL = "{tool}"', reactions)
         self.assertIn("function_name == self.LANGUAGE_TOOL", reactions)
 
-    def test_the_tool_is_blocked_for_the_clients_in_the_dist(self):
-        # It would restart the Client and not Main: it only runs on Main's own turns.
+    def test_the_tool_runs_on_main_for_the_clients_and_they_do_not_react_to_it(self):
+        # Blocked it would not run at all; reacted to by the Client it would restart the Client and not Main.
+        manager = read_file(os.path.join(REPO, "pitxu/lib/chatbot/chatbot_session_manager.py"))
+        blocked = manager[manager.index("DEFAULT_REMOTE_BLOCKED_TOOLS = ("):]
+        self.assertNotIn("change_system_language", blocked[:blocked.index(")")])
+        self.assertIn('MAIN_TOOLS_WITHOUT_CLIENT_REACTION = ("change_system_language",)', manager)
         dist = read_file(os.path.join(REPO, "config/main.yaml.dist"))
-        block = dist[dist.index("  blocked_tools:"):].split("\n\n")[0]
-        self.assertRegex(block, r"(?m)^\s{4}-\s*change_system_language\s*$")
+        self.assertNotRegex(dist[dist.index("  blocked_tools:"):].split("\n\n")[0], r"(?m)^\s*-\s*change_system_language\s*$")
+
+
+class NoticeTests(unittest.TestCase):
+
+    def test_the_notice_exists_in_every_supported_language_in_the_dist(self):
+        dist = read_file(os.path.join(REPO, "config/language.yaml.dist"))
+        block = dist[dist.index("    language:\n      ca:"):]
+        block = block[:block.index("  general_error:")]
+        for code in ("ca", "es", "en", "de"):
+            self.assertRegex(block, rf'(?m)^      {code}: ".+"$')
 
 
 class ChangeTests(unittest.TestCase):
@@ -71,10 +85,12 @@ class ChangeTests(unittest.TestCase):
         holder = make()
         holder.handle_language_change_request(Pair("change_system_language", "de"))
         kinds = [e[0] for e in holder.events]
-        self.assertEqual(kinds, ["state", "unmute", "close", "call"])
+        # The user hears what is about to happen before everything is closed.
+        self.assertEqual(kinds, ["state", "unmute", "notice", "close", "call"])
         self.assertEqual(holder.events[0], ("state", "language", "de"))
-        self.assertEqual(holder.events[2], ("close", True))
-        self.assertIn("systemctl restart pitxu", holder.events[3][1])
+        self.assertEqual(holder.events[2], ("notice", "language"))
+        self.assertEqual(holder.events[3], ("close", True))
+        self.assertIn("systemctl restart pitxu", holder.events[4][1])
 
     def test_it_marks_that_the_reaction_closed_the_application(self):
         # react_on_answer then leaves the animation alone, and Main does not wait for the closed displays or speak.

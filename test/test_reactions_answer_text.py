@@ -27,6 +27,8 @@ class Interaction:
 
 
 class Reactions(Base):
+    _closed_by_a_reaction = False
+
     def __init__(self, config, handled=False):
         self._xconfig, self._xlog, self.interaction, self.handled, self.emotions = Config(config), logging.getLogger("t"), Interaction(), handled, []
 

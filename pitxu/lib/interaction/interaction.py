@@ -430,6 +430,7 @@ class Interaction(PyXavi):
         from numpy import ndarray
 
         self._xlog.debug(f"*️⃣ Generating speech audio bytes for message: {message}")
+        self._last_speech_synthesis_at = time.monotonic()
 
         # Speech is a direct process command.
         self._log_debug(f"*️⃣ Sending SAY_OUTPUT_QUEUE command to Speaker with output queue")
@@ -467,12 +468,26 @@ class Interaction(PyXavi):
                     break
 
         self._log_debug(f"*️⃣ Audio bytes generation completed, returning the bytes")
+        self._last_speech_synthesis_at = time.monotonic()
 
         return {
             "audio_bytes": b"".join(audio_bytes),
             "sample_rate": sample_rate
         }
-    
+
+    # When the audio of a client was last asked for (time.monotonic()), None if never. Main waits for the clients to be done with
+    #   its voice before it restarts to change the language.
+    _last_speech_synthesis_at: float | None = None
+
+    def seconds_since_last_speech_synthesis(self) -> float | None:
+        """ Seconds since the audio for a client was last generated (or its generation began). None if it never was. """
+        at = self._last_speech_synthesis_at
+        return None if at is None else time.monotonic() - at
+
+    def set_language(self, language: str) -> None:
+        """ The language of the application changed: what this class takes from it (texts to replace for the voice) follows. """
+        self._xparams.set("language", language)
+
     def show_thinking(self):
         """
         Triggers a "thinking" interaction on the animations display.

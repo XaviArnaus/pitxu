@@ -129,8 +129,9 @@ remote:
   #   Restart to apply.
   #   Be careful: keep `[]` for no blocking. It only works for Main and only while a Client has the turn
   #   The screen tools are blocked: the backlight of Main's display is not the one of a small device (the SPI LCD of the
-  #   Zero has no such tool yet), so they neither run on Main nor on the Client. The language change is blocked because
-  #   it would restart the Client and not Main. The rest is commented because the Client runs them (see `device_tools`).
+  #   Zero has no such tool yet), so they neither run on Main nor on the Client. The rest is commented because the Client
+  #   runs them (see `device_tools`). The language change is not here on purpose: it runs on Main also for a Client's turn,
+  #   Main restarts itself when the Client has heard the answer, and the Client follows the language that Main reports.
   blocked_tools:
   #  - set_local_system_speaker_volume_level
   #  - set_local_system_speaker_mute_status
@@ -142,7 +143,6 @@ remote:
     - turn_off_screen
     - turn_on_screen
     - is_screen_on
-    - change_system_language
 
   # [List] Tools that run on the device that has the turn instead of on Main: when a Client has the turn the chatbot asks the
   #   Client to run them (only if it offers them, see `client.tools`); when Main has the turn they run here as always.

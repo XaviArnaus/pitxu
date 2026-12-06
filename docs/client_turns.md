@@ -331,6 +331,23 @@ the text that the model reads: plain printable characters, no quotes nor bracket
 `name` that is not a text is a 400. A changed name is told to the model again at its next question. The id is untouched:
 tokens, logs and the registry still use it.
 
+### The language
+
+The language belongs to Main (its speech-to-text, its voice, its chatbot). The clients have no models: they follow it.
+
+- `POST /turn/start` and the final `answer` carry `"language"`: the language of Main (omitted if the host does not say it). The
+  Client compares it with its own (`ClientTurn._report_language` → `turn_language` of the application): if it differs and is
+  supported, it takes it: its parameters, the ones of its Interaction and Reactions, its state (so a restart keeps it) and the
+  sentences it says by itself (greeting, goodbye, exit and trigger words, power notices). They are spoken with Main's voice, so
+  they have to be in Main's language.
+- `change_system_language` runs on Main also in the turn of a Client (it is not a device tool and not blocked). The Client
+  never reacts to it (`ChatbotSessionManager.MAIN_TOOLS_WITHOUT_CLIENT_REACTION`): the reaction would restart the Client.
+- Main applies it itself: when the last tool call of the answer is a supported new language, Main saves it and restarts, but
+  not at once: the Client still needs the audio of the answer from `/synthesize`. It waits at least 3 s after the answer, while a
+  turn is active, the speaker is busy or audio was generated in the last 3 s, and never more than 30 s
+  (`Main.LANGUAGE_RESTART_*`). While Main restarts, the Client sees the usual connection errors; the next turn tells the language.
+- A turn of Main itself is as it was: the reaction says a notice (`language.power_notice.language`), closes and restarts.
+
 ## 6. Security: tokens per client
 
 Every Client has its own token. Main keeps the list of allowed clients, and checks the token of every `/turn/*` and

@@ -224,7 +224,8 @@ class ReactionsFilterTests(unittest.TestCase):
         class Config:
             def get(self, key, default=None):
                 return {"remote.blocked_tools": blocked, "remote.device_tools": device}.get(key, default)
-        manager = types.SimpleNamespace(DEFAULT_REMOTE_BLOCKED_TOOLS=("shutdown_local_machine", "set_volume"))
+        manager = types.SimpleNamespace(DEFAULT_REMOTE_BLOCKED_TOOLS=("shutdown_local_machine", "set_volume"),
+                                        MAIN_TOOLS_WITHOUT_CLIENT_REACTION=("change_system_language",))
         holder = methods_of("pitxu/main_client.py", ["_without_blocked_tools"], {"ChatbotSessionManager": manager})()
         holder._xconfig = Config()
         holder._tool_host = types.SimpleNamespace(offered=lambda: list(offered))
@@ -252,6 +253,12 @@ class ReactionsFilterTests(unittest.TestCase):
         holder = self.holder(None, ["shutdown_local_machine"], ["shutdown_local_machine"])
         self.assertEqual(self.names(holder._without_blocked_tools(self.calls("shutdown_local_machine", "set_volume"))),
                          ["shutdown_local_machine"])
+
+    def test_the_language_change_is_never_reacted_to_here_main_applies_it(self):
+        # Even with an empty blocked list (nothing blocked) and offering nothing.
+        for holder in (self.holder(None, None, []), self.holder([], None, [])):
+            self.assertEqual(self.names(holder._without_blocked_tools(self.calls("change_system_language", "get_weather"))),
+                             ["get_weather"])
 
     def test_a_device_tool_that_this_device_does_not_offer_is_dropped(self):
         holder = self.holder([], ["shutdown_local_machine"], [])

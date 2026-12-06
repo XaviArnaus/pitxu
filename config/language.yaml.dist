@@ -80,6 +80,12 @@ language:
       es: "Reinicio la aplicación. Vuelvo enseguida."
       en: "Restarting the application. Back in a moment."
       de: "Ich starte die Anwendung neu. Gleich bin ich wieder da."
+    # Said (in the language that is still the current one) before the application restarts to apply a new language.
+    language:
+      ca: "Canvio l'idioma. Torno de seguida."
+      es: "Cambio el idioma. Vuelvo enseguida."
+      en: "Changing the language. Back in a moment."
+      de: "Ich wechsle die Sprache. Gleich bin ich wieder da."
   general_error:
     ca: "Ho sento, ha hagut un error inesperat."
     es: "Lo siento, ha habido un error inesperado."

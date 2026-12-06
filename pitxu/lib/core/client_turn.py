@@ -26,6 +26,7 @@ The `ui` has these methods:
     turn_connection_lost(kind, reply)    the turn could not be asked (the link is down) and the button is held: tell it now,
                                          the turn is asked again every second (no end of the turn: turn_failed comes at the release)
     turn_connection_back()               the link is back while the button is held: show it for a moment, the turn goes on
+    turn_language(language)              (optional) the language that Main reports in its replies: follow it
     turn_started()                       granted: start listening (unmute the microphone, "speak now")
     turn_partial(text)                   what Main understands so far
     turn_audio_ended()                   the button was released: show at once that it was noticed (called from the
@@ -353,6 +354,7 @@ class ClientTurn:
 
         # 1. The turn
         reply = self._start()
+        self._report_language(reply)
         turn_id = reply["turn_id"]
         audio = reply.get("audio") or {}
         with self._lock:
@@ -413,6 +415,7 @@ class ClientTurn:
         reply = self._run_tool_calls(turn_id, reply)
         if reply.get("status") != "ok":
             self._fail(reply, turn_id)
+        self._report_language(reply)
 
         # 5. To the user
         with self._lock:
@@ -421,6 +424,13 @@ class ClientTurn:
             self._state = TurnState.SPEAKING
         ended = bool(self._ui.turn_answered(question, reply))
         return ended, "finished"
+
+    def _report_language(self, reply: dict) -> None:
+        """ Main tells its language in the replies. The application follows it (`turn_language`, optional in the UI). """
+        language = reply.get("language")
+        hook = getattr(self._ui, "turn_language", None)
+        if isinstance(language, str) and language and callable(hook):
+            self._safely(hook, language)
 
     def _run_tool_calls(self, turn_id: str, reply: dict) -> dict:
         """

@@ -1573,6 +1573,12 @@ class Main(BaseMain):
         if self._remote_turns is not None:
             self._remote_turns.tick()
 
+        # A client asked for another language: Main restarts when the client is done with its voice.
+        try:
+            self._check_language_restart()
+        except Exception as e:
+            self._xlog.error(f"🛑 Error checking the language restart: {e}")
+
         # Reminders that were due while Pitxu was busy are announced as soon as it is not.
         self._check_waiting_reminders()
 
@@ -1716,12 +1722,80 @@ class Main(BaseMain):
         elif history is not None and history.get_last().function_name == "remember_this_conversation":
             self.on_remember_conversation_requested()
 
+        new_language = self._language_change_requested(history)
+        if new_language is not None:
+            self._schedule_language_restart(new_language)
+
         return {
             "text": chat_response.text,
             "emotion": chat_response.emotion,
             "function_calls": history.to_dict() if history is not None else [],
             "end_of_conversation": bool(end_of_conversation),
+            "language": self._xparams.get("language"),
         }
+
+    def current_language(self) -> str:
+        """ The language of Main. The clients are told it, and follow it (see docs/client_turns.md). """
+        return self._xparams.get("language")
+
+    # ------------- A language change asked through a Client -------------
+    #
+    # A Client's turn has no reactions on Main: the tool ran here and only returned the new code. Main applies it by itself, the same
+    # way a local turn does (state and restart), but not at once: the Client still has to fetch the audio of the answer from here.
+
+    # Not before this many seconds after the answer, so the Client has time to ask for the audio.
+    LANGUAGE_RESTART_MIN_SECONDS = 3.0
+    # And not while the audio of a client was generated this recently (the next sentence may be on its way).
+    LANGUAGE_RESTART_QUIET_SECONDS = 3.0
+    # Whatever happens, no later than this.
+    LANGUAGE_RESTART_MAX_SECONDS = 30.0
+
+    _language_restart: dict | None = None
+    _language_restart_started: bool = False
+
+    def _language_change_requested(self, history) -> str | None:
+        """ The new language, if the last tool call of the answer changed it (and it is another one), else None. """
+        try:
+            last = history.get_last() if history is not None else None
+            if last is None or last.function_name != Reactions.LANGUAGE_TOOL or not last.has_response():
+                return None
+            result = last.function_response.response.get("result")
+        except Exception:
+            return None
+        if isinstance(result, str) and result in (self._supported_languages or []) and result != self._xparams.get("language"):
+            return result
+        return None
+
+    def _schedule_language_restart(self, language: str) -> None:
+        self._xlog.info(f"🌐 A client asked for the language [{language}]: Main restarts once the client has heard the answer.")
+        self._language_restart = {"language": language, "since": time.monotonic()}
+
+    def _check_language_restart(self) -> None:
+        """ Every second: restarts Main for the language that a client asked for, when the client is done with Main's voice. """
+        pending = self._language_restart
+        if pending is None or self._language_restart_started or not self._is_pitxu_active:
+            return
+        waited = time.monotonic() - pending["since"]
+        if waited < self.LANGUAGE_RESTART_MIN_SECONDS:
+            return
+        if waited < self.LANGUAGE_RESTART_MAX_SECONDS:
+            quiet = self._interaction.seconds_since_last_speech_synthesis()
+            if self._remote_turn_active() or self._interaction.is_speaker_busy() \
+                    or (quiet is not None and quiet < self.LANGUAGE_RESTART_QUIET_SECONDS):
+                return
+        self._language_restart_started = True
+        # In its own thread: closing stops the scheduler that runs this tick, and a job cannot wait for itself.
+        threading.Thread(target=self._restart_for_language, args=(pending["language"],), name="LanguageRestart", daemon=True).start()
+
+    def _restart_for_language(self, language: str) -> None:
+        try:
+            self._xlog.info(f"🌐 Restarting the application to apply the language [{language}].")
+            self._state.set("language", language)
+            self.close_nicely(avoid_final_exit=True)
+            from subprocess import call
+            call("sudo nohup systemctl restart pitxu", shell=True)
+        except Exception as e:
+            self._xlog.error(f"🛑 Could not restart for the new language: {e}")
 
     # ------------- Which device the user speaks through -------------
 
