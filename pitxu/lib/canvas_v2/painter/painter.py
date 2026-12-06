@@ -1,5 +1,6 @@
 import logging
 import time
+import traceback
 
 from pyxavi import Config, Dictionary
 from pitxu.lib.abstract.pyxavi import PyXavi
@@ -235,12 +236,68 @@ class Painter(PyXavi):
     # ------------------------------>
     #         Painter Loop
     # ------------------------------>
+    # After an error in the loop: first wait, and the most it waits, between failures that follow each other.
+    RECOVERY_BACKOFF_SECONDS: float = 0.2
+    RECOVERY_MAX_BACKOFF_SECONDS: float = 5.0
+    # Failures in a row after which what waits in the intermediate queue is dropped too (it may be what makes the loop fail).
+    RECOVERY_DROP_PENDING_AFTER: int = 3
+    # A loop that ran this long without failing is not part of a streak of failures.
+    RECOVERY_HEALTHY_SECONDS: float = 30.0
+
     def _paint_worker(self, event):
+        """
+        The thread of the Painter: it runs the loop, and if the loop fails it recovers and runs it again.
+        A dead Painter is a screen frozen for good, and the user has no way to fix it on the device. So any error in the loop
+        is logged, the paints are dropped (the next one that comes draws normally) and the loop starts again.
+        """
+        failures = 0
+        while self.is_active:
+            started = time.monotonic()
+            try:
+                self._paint_loop(event)
+                return
+            except Exception as e:
+                if time.monotonic() - started > self.RECOVERY_HEALTHY_SECONDS:
+                    failures = 0
+                failures += 1
+                self._xlog.error(f"🛑 The Painter loop failed ({type(e).__name__}: {e}), recovering. Failures in a row: {failures}.")
+                self._xlog.error(traceback.format_exc())
+                try:
+                    self._recover_from_loop_error(drop_pending=failures >= self.RECOVERY_DROP_PENDING_AFTER)
+                except Exception as recovery_error:
+                    self._xlog.error(f"🛑 The Painter could not clean after the failure: {recovery_error}")
+                time.sleep(min(self.RECOVERY_MAX_BACKOFF_SECONDS, self.RECOVERY_BACKOFF_SECONDS * failures))
+
+    def _recover_from_loop_error(self, drop_pending: bool = False):
+        """
+        Leaves the Painter ready to draw the next paint: nothing current in any area, a clean screen, and the next composition
+        complete. The paints that wait in the intermediate queue are kept (they are the new ones), unless `drop_pending`.
+        """
+        for queue_name, area in self.areas.items():
+            for paint in list(area.paints):
+                try:
+                    self._remove_interaction(paint, queue_name)
+                except Exception as e:
+                    self._xlog.warning(f"🟠 Could not remove [{paint.name}] from [{queue_name}] while recovering: {e}")
+        if drop_pending:
+            self._xlog.warning(f"🟠 Dropping {len(self.intermediate_interactions_queue)} pending paints, the failures do not stop.")
+            self.intermediate_interactions_queue.clear()
+        self._screen_valid = False
+        try:
+            self._full_clear()
+            self.flush_drawing()
+        except Exception as e:
+            # The device may be the problem: it is not needed to recover the loop.
+            self._xlog.warning(f"🟠 Could not blank the screen while recovering: {e}")
+        # Anything that waits has to be processed, and an empty loop pauses itself.
+        self.resume_paint()
+
+    def _paint_loop(self, event):
         """
         The Painter loop.
         Gets triggered when anything needs to be painted, loops until the work is done, and then finishes.
         """
-        self._log_debug(f"Painter _paint_worker(): 🟢 About to start the Painter's main thread loop.")
+        self._log_debug(f"Painter _paint_loop(): 🟢 About to start the Painter's main thread loop.")
 
         try:
 

@@ -244,6 +244,21 @@ class SharedMemoryManager(PyXavi):
         '''
         if self._shared_memory_values is None:
             self.initialize_existing_shared_memory_values()
+
+    def reattach_shared_memory_values(self):
+        '''
+        Drops this instance's mapping of the shared memory values and maps them again. For a reader that found the list
+        unreadable (a torn read, a stale mapping). It only closes the local mapping: nothing is unlinked, the other processes
+        keep working with the same list.
+        '''
+        previous = self._shared_memory_values
+        self._shared_memory_values = None
+        if previous is not None:
+            try:
+                previous.shm.close()
+            except Exception:
+                pass
+        self.initialize_existing_shared_memory_values()
     
     # --- END INIT SHARED MEM VALUES ---
 

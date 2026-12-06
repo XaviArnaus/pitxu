@@ -816,13 +816,32 @@ class Visualizer(PyXavi):
         """
         shared_memory = self.painter.get_painter_shared_memory().get_shared_memory_manager()
         attached = {"done": False}
+        failing = {"now": False}
         last = {"frame": None, "time": time.monotonic()}
 
+        def read_level() -> float:
+            """ The level, 0.0 (mouth closed) if it cannot be read: a failing read must not take the painter down. """
+            try:
+                if not attached["done"]:
+                    shared_memory.attach_shared_memory_values_if_needed()
+                    attached["done"] = True
+                level = shared_memory.read_shared_memory_value(SHARED_SPEAKER_LEVEL) or 0.0
+                failing["now"] = False
+                return level
+            except Exception as e:
+                # Said once per streak of failures: the painter asks at every frame.
+                if not failing["now"]:
+                    self._xlog.warning(f"🟠 The speaker level could not be read ({type(e).__name__}: {e}), the mouth stays closed. Attaching again.")
+                failing["now"] = True
+                try:
+                    shared_memory.reattach_shared_memory_values()
+                except Exception as reattach_error:
+                    self._xlog.warning(f"🟠 Could not attach the speaker level again: {reattach_error}")
+                    attached["done"] = False
+                return 0.0
+
         def provider() -> int:
-            if not attached["done"]:
-                shared_memory.attach_shared_memory_values_if_needed()
-                attached["done"] = True
-            level = shared_memory.read_shared_memory_value(SHARED_SPEAKER_LEVEL) or 0.0
+            level = read_level()
             frame = max(0, min(4, round(level * 4)))
             # Tuning aid: only logs when the frame changes, with the time since the previous change.
             if frame != last["frame"]:
