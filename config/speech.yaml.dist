@@ -289,7 +289,7 @@ text-to-speech:
     # Catalan
     ca: 
       male: ca_ES-upc_pau-x_low
-      female: ca_ES-upc_ona-x_medium
+      female: ca_ES-upc_ona-medium
     # Spanish
     es: 
       male: es_ES-davefx-medium
