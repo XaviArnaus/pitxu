@@ -31,8 +31,11 @@ client:
   input_samplerate: 16000
   # [List] Tools of this device that Main's chatbot may ask it to run (names, as in `remote.device_tools` of Main). Only these
   # run here, whatever Main asks. Empty: the chatbot uses Main's tools only. Restart to apply.
+  # Shutdown, reboot and restart: "shut down" said to this device acts on it, not on Main.
   tools:
-    []
+    - shutdown_local_machine
+    - reboot_local_machine
+    - restart_system
   # [Number] The most seconds that one of these tools may take here (keep it under `remote.tool_timeout_seconds` of Main). Defaults to 6
   tool_timeout_seconds: 6
   # [Integer] Seconds to wait for a normal call to the server (start a turn, send audio, cancel).

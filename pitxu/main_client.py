@@ -342,6 +342,11 @@ class MainClient(BaseMain):
         except Exception as e:
             self._xlog.error("🛑 Error reacting to function call: " + str(e))
 
+        if not self._is_pitxu_active:
+            # A reaction closed the application (shutdown, reboot, restart): the screen and the voice are gone, nothing is said.
+            self._xlog.info("The application is closing because of what the answer asked: the answer is not said.")
+            return True
+
         # This waiting happens BEFORE the answering phase: the reaction may have queued something on the display.
         self._interaction.wait_for_foreground_display_queue_to_empty()
 
@@ -380,6 +385,10 @@ class MainClient(BaseMain):
         self._interaction.wait_for_busy_foreground_display_to_idle()
 
     def turn_over(self, outcome: str, conversation_ended: bool):
+        if not self._is_pitxu_active:
+            # The answer asked to shut down, reboot or restart: everything is closed already, nothing is left to show or listen to.
+            self._log_debug(f"The application is closing: nothing to do at the end of the turn ({outcome}).")
+            return
         self._stop_listening()
         # Normally the thinking animation took its place long ago: this is for a turn that was cancelled while listening.
         self._interaction.end_listening()

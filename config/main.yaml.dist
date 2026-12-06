@@ -140,11 +140,15 @@ remote:
   #  - turn_off_screen
   #  - turn_on_screen
   #  - change_system_language
+
   # [List] Tools that run on the device that has the turn instead of on Main: when a Client has the turn the chatbot asks the
   #   Client to run them (only if it offers them, see `client.tools`); when Main has the turn they run here as always.
-  #   A tool listed here is not "blocked": do not list it in both. Empty by default. Restart to apply.
+  #   A tool listed here is not "blocked": do not list it in both. Restart to apply. Shutdown, reboot and restart act on the
+  #   device that has the turn: a Client that does not offer them is told "not available" and nothing happens.
   device_tools:
-    []
+    - shutdown_local_machine
+    - reboot_local_machine
+    - restart_system
   # [Bool] Tell the chatbot which device the user is speaking through (a line at the start of the question, only when the
   #   device changes). Only used when the turns of the clients are available. Restart to apply. Defaults to true
   device_context: true

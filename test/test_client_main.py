@@ -97,6 +97,7 @@ def make(config=None, exit_words=(), **flags):
     holder._last_interaction_datetime = None
     holder._holding = False
     holder._networking_shown = False
+    holder._is_pitxu_active = not flags.get("closing", False)
     holder._hold_seconds_frozen = 0
     holder._last_interaction_paused_seconds = 0
     holder.PARTIAL_EVERY_SECONDS, holder._last_partial_shown_at = 1.0, 0.0
@@ -289,6 +290,18 @@ class StepsTests(unittest.TestCase):
         # It is down BEFORE the voice is asked for: say waits for the flag to go busy and idle.
         self.assertLess(order.index("unset_communication_busy"), order.index("deliver"))
         self.assertFalse(holder._networking_shown)
+
+    def test_an_answer_that_closed_the_application_is_not_said_and_the_turn_ends_quietly(self):
+        # Shutdown, reboot and restart close everything in the reaction: the screen and the voice are gone.
+        holder = make(closing=True)
+        holder._reactions = types.SimpleNamespace(react_on_answer=lambda chat_response: holder.calls.append("react"))
+        holder.calls.clear()
+        self.assertTrue(holder.turn_answered("shut down", {"text": "Bye", "emotion": "calm", "function_calls": []}))
+        self.assertEqual([c for c in names(holder) if c in ("deliver", "say", "wait_for_foreground_display_queue_to_empty")], [])
+        holder.calls.clear()
+        holder.turn_over("finished", True)
+        self.assertEqual(holder.calls, [])
+        self.assertFalse(holder._holding)
 
     def test_the_goodbye_also_ends_the_network_stage_before_saying(self):
         holder = make()
