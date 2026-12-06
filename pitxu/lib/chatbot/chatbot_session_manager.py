@@ -38,6 +38,7 @@ class ChatbotSessionManager(PyXavi):
         "restart_system",
         "turn_off_screen",
         "turn_on_screen",
+        "is_screen_on",
         "change_system_language",
     )
     BLOCKED_TOOL_ANSWER = "Error: this action is not available from this device."

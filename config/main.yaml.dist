@@ -128,8 +128,10 @@ remote:
   #   the chatbot is told they are not available. An empty list blocks nothing. Without this key, these are blocked.
   #   Restart to apply.
   #   Be careful: keep `[]` for no blocking. It only works for Main and only while a Client has the turn
+  #   The screen tools are blocked: the backlight of Main's display is not the one of a small device (the SPI LCD of the
+  #   Zero has no such tool yet), so they neither run on Main nor on the Client. The rest is commented because the
+  #   Client runs them (see `device_tools`).
   blocked_tools:
-    []
   #  - set_local_system_speaker_volume_level
   #  - set_local_system_speaker_mute_status
   #  - set_local_system_microphone_volume_level
@@ -137,8 +139,9 @@ remote:
   #  - shutdown_local_machine
   #  - reboot_local_machine
   #  - restart_system
-  #  - turn_off_screen
-  #  - turn_on_screen
+    - turn_off_screen
+    - turn_on_screen
+    - is_screen_on
   #  - change_system_language
 
   # [List] Tools that run on the device that has the turn instead of on Main: when a Client has the turn the chatbot asks the
