@@ -29,6 +29,10 @@ client:
   # [Integer] The sample rate to use for the input audio.
   # This will be set in the Audio Input settings in the client. Be sure that the value matches server and client.
   input_samplerate: 16000
+  # [String] Optional. How the chatbot calls this device (in what it says and in the context it gets). It is only a name: the id
+  # in the `.env` is still the key of the token. Spell it the way it should sound ("Peck-eh"). Up to 40 characters, no quotes nor
+  # brackets. Without it the id is used. Restart to apply.
+  # name: "Pequeño"
   # [List] Tools of this device that Main's chatbot may ask it to run (names, as in `remote.device_tools` of Main). Only these
   # run here, whatever Main asks. Empty: the chatbot uses Main's tools only. Restart to apply.
   # Shutdown, reboot and restart: "shut down" said to this device acts on it, not on Main.

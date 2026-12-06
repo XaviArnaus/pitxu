@@ -325,6 +325,12 @@ the main device. It is added only when the device is not the one that the model 
 it once), again after the end of a conversation (new session), and not when the question failed. `remote.device_context:
 false` switches it off; without the turns of clients nothing is added.
 
+The device is called by its id unless the Client sets a name: `client.name` (microservice.yaml, optional) goes in `POST
+/turn/start` as `"name"`. Main keeps the last one of each client (`RemoteTurnController.name_of`) and cleans it (it ends up in
+the text that the model reads: plain printable characters, no quotes nor brackets, single spaces, 40 characters at most). A
+`name` that is not a text is a 400. A changed name is told to the model again at its next question. The id is untouched:
+tokens, logs and the registry still use it.
+
 ## 6. Security: tokens per client
 
 Every Client has its own token. Main keeps the list of allowed clients, and checks the token of every `/turn/*` and

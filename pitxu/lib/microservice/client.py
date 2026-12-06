@@ -103,6 +103,10 @@ class Client(PyXavi, MicroserviceBase):
         data = {"kind": "voice"}
         if tools:
             data["tools"] = list(tools)
+        # How this device wants to be called by the chatbot (`client.name`), apart from its id (the key of its token).
+        name = self._xconfig.get("client.name", None)
+        if isinstance(name, str) and name.strip():
+            data["name"] = name.strip()
         return self._turn_request("POST", "turn/start", data)
 
     def send_audio(self, turn_id: str, seq: int, data: bytes) -> dict:

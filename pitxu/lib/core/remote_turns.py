@@ -63,6 +63,22 @@ class _Remembered:
     answer: dict | None = None
 
 
+def clean_display_name(raw) -> str | None:
+    """
+    The name that a client wants the chatbot to use for its device (it can differ from its id, that is the key of its
+    token). It ends up in the text that the model reads, so it is a short line of plain characters: no control characters,
+    no quotes nor brackets (they would break the line it goes in), single spaces, 40 characters at most. None if nothing
+    is left, or it is not a text.
+    """
+    if not isinstance(raw, str):
+        return None
+    # Any kind of white space (a line break, a tab) is a space: two words never get glued together by cleaning.
+    text = "".join(" " if c.isspace() else c for c in raw)
+    text = "".join(c for c in text if c.isprintable() and c not in '"[]\\')
+    text = " ".join(text.split())[:40].strip()
+    return text or None
+
+
 class RemoteTurnController:
 
     # The audio that the clients have to send: what the speech-to-text expects in its queue.
@@ -109,17 +125,30 @@ class RemoteTurnController:
         self._states: dict[str, _TurnState] = {}
         self._remembered: dict[str, _Remembered] = {}
         self._discard_until: float = 0.0
+        # What each client wants to be called, as it said in its last turn (see `clean_display_name`).
+        self._names: dict[str, str] = {}
+
+    def name_of(self, client_id: str) -> str | None:
+        """ The name that the client gave to its device in its last turn, None if it gave none. """
+        with self._mutex:
+            return self._names.get(client_id)
 
     # ------------- The calls of the endpoints -------------
 
-    def start(self, client_id: str, tools=None) -> dict:
+    def start(self, client_id: str, tools=None, name=None) -> dict:
         """
         Gives the turn to the client, or tells why not.
 
         `tools` are the names of the tools that the client can run on its device (see RemoteToolBroker). The reply tells which
         of them Main will ask for: none if Main does not route tools. A client that declares nothing is never asked.
+        `name` is how the client wants its device to be called by the chatbot (optional, see `clean_display_name`).
         """
         with self._mutex:
+            cleaned_name = clean_display_name(name)
+            if cleaned_name is None:
+                self._names.pop(client_id, None)
+            else:
+                self._names[client_id] = cleaned_name
             grant = self._lock.try_acquire(client_id)
             if not grant.granted:
                 return grant.to_dict()

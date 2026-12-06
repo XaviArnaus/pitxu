@@ -129,6 +129,15 @@ class RequestTests(Case):
         _, post, _ = self.call(lambda c: c.start_turn(tools=[]), Response({"status": "ok"}))
         self.assertEqual(post.call_args[1]["json"], {"kind": "voice"})
 
+    def test_the_start_tells_the_name_of_the_device_if_it_has_one(self):
+        client = make_client({"client.name": "  Peck-eh "})
+        _, post, _ = self.call(lambda c: c.start_turn(), Response({"status": "ok"}), client=client)
+        self.assertEqual(post.call_args[1]["json"], {"kind": "voice", "name": "Peck-eh"})
+        for value in (None, "", "   ", 5):
+            client = make_client({"client.name": value})
+            _, post, _ = self.call(lambda c: c.start_turn(), Response({"status": "ok"}), client=client)
+            self.assertEqual(post.call_args[1]["json"], {"kind": "voice"}, repr(value))
+
     def test_the_tool_result_waits_like_the_answer_and_goes_in_a_post(self):
         result, post, _ = self.call(lambda c: c.tool_result("t_1", "c1", True, 80), Response({"status": "ok", "text": "Hi"}))
         self.assertEqual(result["text"], "Hi")

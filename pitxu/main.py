@@ -1726,17 +1726,27 @@ class Main(BaseMain):
         """
         if self._remote_turns is None or not self._xconfig.get("remote.device_context", True):
             return ""
-        if getattr(self, "_told_device", None) == (client_id or ""):
+        label = self._device_label(client_id)
+        if getattr(self, "_told_device", None) == label:
             return ""
         if client_id is None:
             return "[Context: the user is now speaking directly to the main device, the one that runs the assistant.]\n"
-        return (f"[Context: the user is now speaking through the separate device \"{client_id}\", not the main one. "
+        return (f"[Context: the user is now speaking through the separate device \"{label}\", not the main one. "
                 f"What the tools read or change on it is that device, when they are available there.]\n")
 
+    def _device_label(self, client_id: str | None) -> str:
+        """ How the model calls the device: the name that the client gave to it (`client.name`), or its id. "" is Main. """
+        if client_id is None:
+            return ""
+        return self._remote_turns.name_of(client_id) or client_id
+
     def _device_told(self, client_id: str | None, context: str) -> None:
-        """ The model got the context: it is not repeated until the device changes. (A failed question leaves it to be told again.) """
+        """
+        The model got the context: it is not repeated until the device, or its name, changes.
+        (A failed question leaves it to be told again.)
+        """
         if context:
-            self._told_device = client_id or ""
+            self._told_device = self._device_label(client_id)
 
     # ------------- Memory consolidation -------------
 

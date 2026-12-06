@@ -52,7 +52,7 @@ def threading_lock():
 
 def app(**flags):
     methods = ["_local_busy_reasons", "begin_remote_turn", "end_remote_turn", "partial_transcription", "ask_chatbot",
-               "_remote_turn_active", "_every_second_extras", "_end_conversation_session", "_device_context", "_device_told"]
+               "_remote_turn_active", "_every_second_extras", "_end_conversation_session", "_device_context", "_device_label", "_device_told"]
     holder = methods_of(MAIN_FILES, methods, {
         "BusyReason": BusyReason,
         "SystemConversationFlow": Obj(END_OF_CONVERSATION_TOOL_NAME=TOOL, END_OF_CONVERSATION_RESULT=RESULT)})()
@@ -222,7 +222,8 @@ class DeviceContextTests(unittest.IsolatedAsyncioTestCase):
 
     def holder(self, with_turns=True, **config):
         holder = AskTests().holder_with(Response())
-        holder._remote_turns = Obj(has_turn=lambda: False) if with_turns else None
+        holder.names = {}
+        holder._remote_turns = Obj(has_turn=lambda: False, name_of=lambda client_id: holder.names.get(client_id)) if with_turns else None
         for key, value in config.items():
             holder._xconfig.set(key.replace("__", "."), value) if hasattr(holder._xconfig, "set") else None
         return holder
@@ -239,6 +240,24 @@ class DeviceContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"zero-1"', first)
         self.assertTrue(first.endswith("\nhi"))
         self.assertEqual(second, "and the battery?")
+
+    async def test_the_name_of_the_client_is_used_instead_of_its_id(self):
+        holder = self.holder()
+        holder.names["zero-1"] = "Peck-eh"
+        await holder.ask_chatbot("hi", "zero-1")
+        first = self.asked(holder)[0]
+        self.assertIn('"Peck-eh"', first)
+        self.assertNotIn("zero-1", first)
+
+    async def test_a_name_that_changes_is_told_again(self):
+        holder = self.holder()
+        await holder.ask_chatbot("hi", "zero-1")
+        holder.names["zero-1"] = "Peck-eh"
+        await holder.ask_chatbot("hi again", "zero-1")
+        await holder.ask_chatbot("and again", "zero-1")
+        _, second, third = self.asked(holder)
+        self.assertIn('"Peck-eh"', second)
+        self.assertEqual(third, "and again")
 
     async def test_another_client_is_told_again(self):
         holder = self.holder()

@@ -259,6 +259,28 @@ class FlowTests(Case):
         self.assertEqual(self.controller.snapshot()["owner"], "NONE")
 
 
+class DisplayNameEndpointTests(Case):
+
+    def test_the_name_of_the_device_reaches_the_controller(self):
+        status, _ = self.endpoints.start(headers(self.token_a), {"kind": "voice", "name": "Peck-eh"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.controller.name_of("zero-a"), "Peck-eh")
+
+    def test_without_a_name_there_is_none(self):
+        self.endpoints.start(headers(self.token_a), {"kind": "voice"})
+        self.assertIsNone(self.controller.name_of("zero-a"))
+
+    def test_a_name_that_is_not_a_text_is_a_400_and_no_turn_starts(self):
+        for name in (5, ["a"], {"a": 1}, True):
+            status, body = self.endpoints.start(headers(self.token_a), {"kind": "voice", "name": name})
+            self.assertEqual((status, body["error"]), (400, "bad_request"), str(name))
+        self.assertEqual(self.controller.snapshot()["owner"], "NONE")
+
+    def test_the_name_is_cleaned(self):
+        self.endpoints.start(headers(self.token_a), {"kind": "voice", "name": ' "Peck"\n[eh] '})
+        self.assertEqual(self.controller.name_of("zero-a"), "Peck eh")
+
+
 class ToolEndpointsTests(Case):
     """ The tools that the client runs for the chatbot: `tools` in the start, `tool_call` in the answer, POST tool_result. """
 

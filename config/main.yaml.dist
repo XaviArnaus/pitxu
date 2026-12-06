@@ -254,6 +254,10 @@ timings:
 ups:
   # Whether to enable UPS support
   mock: True
+  # [Bool] False: this device has no battery data (the UPS of the Zero has no data line). The battery is unknown, at once and
+  #   without logs: nothing is mocked and the I2C bus is not read. It goes together with `power_cable_detection: disabled` and
+  #   `mock: false` (the consumption and the amps are not mocked then). Defaults to true. Restart to apply.
+  battery_data: True
   # I2C address of the UPS
   i2c_address: 0x36
   # [String] How to know whether the power cable is connected. 

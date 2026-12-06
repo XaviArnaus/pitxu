@@ -93,7 +93,15 @@ class TurnEndpoints:
         tools = body.get("tools") if isinstance(body, dict) else None
         if tools is not None and not isinstance(tools, list):
             return 400, {"status": "error", "error": "bad_request", "detail": "tools (a list of tool names) is the list of what the device can run"}
-        return self.respond(self._controller.start(client_id, tools=tools) if tools else self._controller.start(client_id))
+        name = body.get("name") if isinstance(body, dict) else None
+        if name is not None and not isinstance(name, str):
+            return 400, {"status": "error", "error": "bad_request", "detail": "name (a text) is how the device wants to be called"}
+        kwargs = {}
+        if tools:
+            kwargs["tools"] = tools
+        if name is not None:
+            kwargs["name"] = name
+        return self.respond(self._controller.start(client_id, **kwargs))
 
     def audio(self, headers, turn_id: str, body: dict | None) -> tuple[int, dict]:
         client_id = self.authenticate(headers)

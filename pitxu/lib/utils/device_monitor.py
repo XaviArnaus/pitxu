@@ -72,6 +72,9 @@ class DeviceMonitor(PyXavi):
 
         # UPS
         self._ups_is_mocked: bool = bool(self._xconfig.get("ups.mock", True))
+        # False: this device has no battery data at all (the UPS of the Zero has no data line). The battery is unknown, at once
+        #   and quietly: nothing is mocked and nothing is read from the I2C bus.
+        self._battery_data: bool = bool(self._xconfig.get("ups.battery_data", True))
         self._ups_i2c_address: int = int(self._xconfig.get("ups.i2c_address", PowerReader.GAUGE_ADDRESS))
         # How to detect the power cable: "gpio" reads the UPS pin, "disabled" always reports unknown.
         self._power_cable_detection: str = str(self._xconfig.get("ups.power_cable_detection", "gpio")).lower()
@@ -138,7 +141,8 @@ class DeviceMonitor(PyXavi):
             self.get_mic_volume()
             self.get_speaker_volume()
             self.get_speaker_muted()
-            if self.get_battery_level() is None:
+            if self.get_battery_level() is None and self._battery_data:
+                # (Without battery data there is nothing to try again.)
                 # Try again soon instead of waiting for the whole period.
                 self._last_levels_sampled_at = time.monotonic() - (
                     self.LEVELS_EVERY_SECONDS - self.LEVELS_RETRY_AFTER_FAILURE_SECONDS)
@@ -221,6 +225,8 @@ class DeviceMonitor(PyXavi):
         """
         (cell voltage in V, capacity in %), or None if unknown.
         """
+        if not self._battery_data:
+            return None
         if self._ups_is_mocked:
             return self.MOCKED_BATTERY_VOLTAGE, float(self.MOCKED_BATTERY_LEVEL)
         for attempt in range(1, self.BATTERY_READ_ATTEMPTS + 1):
