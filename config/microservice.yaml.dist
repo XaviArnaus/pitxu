@@ -132,6 +132,13 @@ client:
   # [Float] When Main is reachable again while the button is still held, how long the user sees it (`animations.connected`)
   # before the microphone opens. Defaults to 1
   connected_seconds: 1.0
+  # [Float] After a language change Main restarts: the Client shows `animations.restarting` and asks `/status` every
+  # `restart_poll_seconds` (one call at a time, each with `restart_probe_timeout_seconds`) until Main is a new process and ready,
+  # for at most `restart_wait_seconds`. Then it greets in the new language. A press of the button gives up the wait.
+  # Default 120, 2 and 3
+  restart_wait_seconds: 120
+  restart_poll_seconds: 2.0
+  restart_probe_timeout_seconds: 3.0
   # [Float] Seconds that the button pin must read "released", without the release event arriving, before the audio is ended
   # as if the event had been lost. The event normally arrives within tens of milliseconds, so keep it above that.
   release_grace_seconds: 1.0

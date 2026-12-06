@@ -51,6 +51,7 @@ class Main(BaseMain):
     _stt_state_machine: SttStateMachine = None
 
     _current_start_timestamp: str = None
+    _server_params = None
 
     _chatbot_client_callbacks: dict[str, callable] = None
 
@@ -187,6 +188,8 @@ class Main(BaseMain):
             # At this point, all initialisations are done.
             # Because we work this callbacks, this is the last point before the signal.pause() stops and waits
             self._interaction.show_init_phases(12, text="✅ Ready")
+            if self._server_params is not None:
+                self._server_params.set("ready", True)
             self._xlog.info("✅ All initialisations done, entering idle state, waiting for interactions...")
 
             # HERE WAS THE MAIN LOOP.
@@ -1359,6 +1362,9 @@ class Main(BaseMain):
             params.set("app_version", self._xparams.get("app_version"))
             params.set("current_start_timestamp", self._current_start_timestamp)
             params.set("language", self._xparams.get("language"))
+            # False until the whole initialisation is done: a Client that waits for a restart polls /status for it.
+            params.set("ready", False)
+            self._server_params = params
             # Needed for the Server (includes chatbot, STT and TTS, and whatever for local_status).
             params.set("samplerate", self._audio_parameters.get("server_samplerate")) # Also needed in Vosk.
             params.set("output_interaction", self._interaction)
@@ -1729,7 +1735,10 @@ class Main(BaseMain):
 
         answer_text = chat_response.text
         new_language = self._language_change_requested()
+        restart_info = {}
         if new_language is not None:
+            # The Client waits for Main to come back: it knows the process is a new one when running_since changes.
+            restart_info = {"restarting": True, "running_since": self._current_start_timestamp}
             self._schedule_language_restart(new_language)
             # The chatbot answers in the new language, but the voice (Main's) still is the old one until the restart: the fixed
             #   notice, in the current language, is what is said (as in a turn of Main itself).
@@ -1743,6 +1752,7 @@ class Main(BaseMain):
             "function_calls": history.to_dict() if history is not None else [],
             "end_of_conversation": bool(end_of_conversation),
             "language": self._xparams.get("language"),
+            **restart_info,
         }
 
     def current_language(self) -> str:

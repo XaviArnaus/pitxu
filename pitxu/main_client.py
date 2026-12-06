@@ -10,7 +10,10 @@ from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.objects import ChatbotResponse
 from pitxu.lib.microservice.client import Client
 
+from pitxu.lib.microservice.microservice_base import MicroserviceBase
+
 import sounddevice
+import threading
 import time
 from datetime import datetime, timedelta
 import asyncio
@@ -55,6 +58,13 @@ class MainClient(BaseMain):
     DEFAULT_MAX_EMPTY_TURNS: int = 3
 
     TRIGGER_BUTTON: str = "WAKE_UP"
+
+    # Main restarts after a language change (see "Waiting for Main to restart"): the `running_since` it had when it said so
+    #   (the answer sets it, the end of the turn takes it), whether the wait is going on, and the cancel by the button.
+    _restart_pending: bool = False
+    _restart_previous_start = None
+    _waiting_for_main: bool = False
+    _restart_cancelled: threading.Event = threading.Event()
 
     # The screen stays on, after an answer, for the hold time. Then it goes idle.
     _holding: bool = False
@@ -168,27 +178,8 @@ class MainClient(BaseMain):
                 # Welcome greeting
                 sw_greeting = self._stopwatch.start(name="greeting")
                 self._interaction.show_init_phases(10, text="👋 Greeting")
-                # No idle mode here: it only dims the screen, and the screen has to be on for the greeting and for the hold time
-                #   that follows it. The idle mode comes when that time is over (see _every_second_extras).
-                # The greeting does not come from the chatbot, so there is no emotion: the default animation goes with it.
-                self._reactions.show_animation(Reactions.DEFAULT_ANIMATION)
-                # Gathering it shows the network effect alone: the thinking animation would take the place of the startup one.
-                self._interaction.say(self._greeting_sentence, networking_animation=False)
+                self._greet_and_hold()
                 self._xlog.debug("⏱️  Greeting: " + str(self._stopwatch.stop(sw_greeting)))
-
-                # It just started, there was a greeting after all: the hold time starts now.
-                self._last_interaction_datetime = datetime.now()
-                self._holding = True
-
-                # No clearing of the displays here: the effects of the greeting clean themselves when their flags go down, and
-                #   the init phases are not shown by the Client. The queues are awaited, so the listening starts on a quiet display.
-                self._interaction.wait_for_all_queues_to_empty()
-                # The bar of the hold time comes now, not at the next tick: no empty moment after the greeting.
-                #   By voice the hold time is a listening window, as in Main after the greeting.
-                if self._voice:
-                    self._open_listening_window("greeting", reset_mark=False)
-                else:
-                    self._show_hold_bar_now()
                 self._xlog.debug("⏱️  Initialisations: " + str(self._stopwatch.stop(sw_init)))
 
                 # At this point, all initialisations are done.
@@ -209,6 +200,115 @@ class MainClient(BaseMain):
 
     # ------------- End of the main method run() -------------
 
+    def _greet_and_hold(self):
+        """
+        The greeting, in the language of this moment, and the hold time that follows it (a listening window by voice).
+        It is what the Client does at startup and when Main is back from a restart (a language change).
+        """
+        # No idle mode here: it only dims the screen, and the screen has to be on for the greeting and for the hold time
+        #   that follows it. The idle mode comes when that time is over (see _every_second_extras).
+        # The greeting does not come from the chatbot, so there is no emotion: the default animation goes with it.
+        self._reactions.show_animation(Reactions.DEFAULT_ANIMATION)
+        # Gathering it shows the network effect alone: the thinking animation would take the place of the startup one.
+        self._interaction.say(self._greeting_sentence, networking_animation=False)
+
+        # There was a greeting after all: the hold time starts now.
+        self._last_interaction_datetime = datetime.now()
+        self._holding = True
+
+        # No clearing of the displays here: the effects of the greeting clean themselves when their flags go down, and
+        #   the init phases are not shown by the Client. The queues are awaited, so the listening starts on a quiet display.
+        self._interaction.wait_for_all_queues_to_empty()
+        # The bar of the hold time comes now, not at the next tick: no empty moment after the greeting.
+        #   By voice the hold time is a listening window, as in Main after the greeting.
+        if self._voice:
+            self._open_listening_window("greeting", reset_mark=False)
+        else:
+            self._show_hold_bar_now()
+
+    # ------------- Waiting for Main to restart (a language change) -------------
+    #
+    # The answer of a language change says `restarting`: Main restarts itself once the notice is said. Nobody is there to
+    #   listen meanwhile, so the Client shows the restarting animation and asks Main how it is doing (`/status`, one call at
+    #   a time) until it is a new process (`running_since` changed) and ready. Then it greets in the new language.
+
+    DEFAULT_RESTART_WAIT_SECONDS: float = 120.0
+    DEFAULT_RESTART_POLL_SECONDS: float = 2.0
+    DEFAULT_RESTART_ANIMATION: str = "gear"
+
+    def _begin_restart_wait(self, previous_start):
+        """ Starts the wait (its own thread: the turn is over and the buttons must keep working). """
+        self._waiting_for_main = True
+        self._restart_cancelled.clear()
+        # Main going away is expected: the failures of these calls are not a bad connection.
+        MicroserviceBase.pause_connection_health(True)
+        self._holding = False
+        self._wake_up("main restarting", reset_mark=True)
+        animation = self._xconfig.get("animations.restarting", self.DEFAULT_RESTART_ANIMATION)
+        if animation:
+            self._interaction.show_animation_for_seconds(animation, None)
+        self._xlog.info("⏳ Main is restarting (language change): waiting for it to be back.")
+        threading.Thread(target=self._wait_for_main, args=(previous_start,), name="MainRestartWait", daemon=True).start()
+
+    def _wait_for_main(self, previous_start):
+        """
+        Polls `/status`: back is a new process (another `running_since`) that is ready. A Main that does not tell the previous
+        one is back as soon as it was seen away and answers ready.
+        """
+        outcome = "timeout"
+        try:
+            limit = float(self._xconfig.get("client.restart_wait_seconds", self.DEFAULT_RESTART_WAIT_SECONDS))
+            every = float(self._xconfig.get("client.restart_poll_seconds", self.DEFAULT_RESTART_POLL_SECONDS))
+            deadline = time.monotonic() + limit
+            seen_away = False
+            status = None
+            while self._is_pitxu_active:
+                status = self._client.probe_status()
+                app = (status or {}).get("app") or {}
+                if not status or status.get("status") != "ok" or not app.get("ready", True):
+                    seen_away = True
+                elif (app.get("running_since") != previous_start) if previous_start else seen_away:
+                    outcome = "back"
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                if self._restart_cancelled.wait(every):
+                    outcome = "cancelled"
+                    break
+            else:
+                outcome = "closing"
+        except Exception as e:
+            self._xlog.error("🛑 Error while waiting for Main to restart: " + str(e))
+            outcome = "error"
+        finally:
+            MicroserviceBase.pause_connection_health(False)
+            self._waiting_for_main = False
+
+        if outcome == "closing":
+            return
+        try:
+            self._after_restart_wait(outcome, status)
+        except Exception as e:
+            self._xlog.error("🛑 Error after waiting for Main to restart: " + str(e))
+            self._xlog.debug(full_stack())
+
+    def _after_restart_wait(self, outcome: str, status: dict | None):
+        self._interaction.clear_animations_display()
+        if outcome == "back":
+            language = (((status or {}).get("parameters")) or {}).get("language")
+            if language:
+                self.turn_language(language)
+            self._xlog.info("✅ Main is back: greeting.")
+            self._greet_and_hold()
+            return
+        if outcome == "cancelled":
+            self._xlog.info("Button pressed while waiting for Main: not waiting any more.")
+            self._interaction.set_idle_mode_on()
+            self._end_listening_phase("restart wait cancelled by the button", mute=False, clear_bar=True)
+            return
+        self._xlog.warning(f"🟠 Main did not come back ({outcome}).")
+        self._interaction.show_error(text=self._turn_message("unreachable"))
+
     # ------------- The trigger button and the microphone -------------
 
     @staticmethod
@@ -218,6 +318,10 @@ class MainClient(BaseMain):
         while a turn is in course is the same (cancel, skip the speech), but when idle it is about the listening:
         it wakes the Client up, or skips it if it was listening.
         """
+        if cls._waiting_for_main:
+            # Main is restarting: the press gives up the wait.
+            cls._restart_cancelled.set()
+            return
         if cls._voice and not cls._turn.is_active():
             if cls._listener.is_listening:
                 cls._skip_listening()
@@ -229,6 +333,8 @@ class MainClient(BaseMain):
     @staticmethod
     def _on_trigger_button_released(button, cls: "MainClient" = None, button_name: str = None):
         """ The release of the trigger button: the user finished speaking. """
+        if cls._waiting_for_main:
+            return
         cls._turn.on_button_released()
 
     def _microphone_callback(self, indata, frames, time_info, status):
@@ -351,6 +457,9 @@ class MainClient(BaseMain):
         """ Reacts to what Main answered (animation, tools) and says it. True if the conversation is over. """
         self._end_network_stage()
         self._interaction.unset_chatbot_busy()
+        # Main restarts after this answer (a language change): the end of the turn waits for it instead of listening.
+        self._restart_pending = bool(answer.get("restarting"))
+        self._restart_previous_start = answer.get("running_since") if self._restart_pending else None
         chat_response = ChatbotResponse.from_dict({
             "text": answer.get("text", ""),
             "emotion": answer.get("emotion"),
@@ -421,6 +530,11 @@ class MainClient(BaseMain):
         if outcome == "exit":
             self._xlog.info("Exit intention detected in the transcription, closing MainClient nicely.")
             self.close_nicely()
+            return
+        if self._restart_pending:
+            # Main is restarting: there is nobody to listen to. The animation holds until it is back, then it is the greeting.
+            self._restart_pending = False
+            self._begin_restart_wait(self._restart_previous_start)
             return
         if conversation_ended:
             # Nothing is expected after the ending sentence: the screen goes idle right away.
@@ -616,9 +730,10 @@ class MainClient(BaseMain):
 
     def _remote_turn_active(self) -> bool:
         """ A turn of the Client is in course: the idle recovery of the minute task must not open the microphone. """
-        return self._turn is not None and self._turn.is_active()
+        return self._waiting_for_main or (self._turn is not None and self._turn.is_active())
 
     def _before_closing_resources(self):
+        self._restart_cancelled.set()
         # A turn in course is given back to Main, so it is not left waiting for this device.
         if self._listener is not None:
             self._safe_step("client listener", self._listener.stop)

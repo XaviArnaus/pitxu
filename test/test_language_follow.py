@@ -64,6 +64,27 @@ class ProtocolTests(Case):
         self.assertNotIn("language", reply)
 
 
+# ---------------------------------------------------------------- what the Client waits for
+
+class RestartSignalsTests(unittest.TestCase):
+    """ Source-level: the signals that the Client polls for while Main restarts. """
+
+    def setUp(self):
+        self.main = read_file(os.path.join(REPO, MAIN))
+        self.server = read_file(os.path.join(REPO, "pitxu/lib/microservice/server.py"))
+
+    def test_the_answer_says_restarting_with_the_start_of_this_process(self):
+        self.assertIn('restart_info = {"restarting": True, "running_since": self._current_start_timestamp}', self.main)
+        self.assertIn("**restart_info,", self.main)
+
+    def test_status_tells_when_main_is_ready(self):
+        self.assertIn('"ready": bool(params.get("ready", True)),', self.server)
+
+    def test_main_is_not_ready_until_its_initialisation_is_done(self):
+        self.assertIn('params.set("ready", False)', self.main)
+        self.assertLess(self.main.index('show_init_phases(12, text="✅ Ready")'), self.main.index('self._server_params.set("ready", True)'))
+
+
 # ---------------------------------------------------------------- Main restarts after the answer
 
 class Clock:

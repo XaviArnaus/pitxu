@@ -214,6 +214,8 @@ class Server(PyXavi, MicroserviceBase):
                 "execution_mode": config.get("app.execution_mode", "?"),
                 "chatbot_name": config.get("chatbot.name", "?"),
                 "running_since": params.get("current_start_timestamp", "?"),
+                # False while Main is still initialising (a restarting Main answers /status before it is fully ready).
+                "ready": bool(params.get("ready", True)),
                 "uptime": Xtime.get_human_format_from_seconds(
                     Xtime.get_seconds_since(
                         params.get("current_start_timestamp", Xtime.current_time_str()))) \

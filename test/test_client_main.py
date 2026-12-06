@@ -98,6 +98,9 @@ def make(config=None, exit_words=(), **flags):
     holder._last_interaction_datetime = None
     holder._holding = False
     holder._networking_shown = False
+    holder._restart_pending, holder._restart_previous_start, holder._waiting_for_main = False, None, False
+    holder._restart_cancelled = types.SimpleNamespace(set=lambda: calls.append("restart cancelled"))
+    holder._begin_restart_wait = lambda previous: calls.append(("restart wait", previous))
     holder._is_pitxu_active = not flags.get("closing", False)
     holder._hold_seconds_frozen = 0
     holder._last_interaction_paused_seconds = 0
@@ -801,6 +804,42 @@ class ListenerSetupTests(unittest.TestCase):
         self.assertIn('self._safe_step("client listener", self._listener.stop)', source)
 
 
+class RestartPendingTests(unittest.TestCase):
+    """ The answer of a language change: the end of the turn waits for Main instead of listening. """
+
+    def answer(self, holder, **extra):
+        return holder.turn_answered("q", {"text": "Notice", "emotion": None, "function_calls": [], **extra})
+
+    def test_an_answer_that_says_restarting_makes_the_end_of_the_turn_wait_for_main(self):
+        for voice in (False, True):
+            holder = make(voice=voice)
+            self.answer(holder, restarting=True, running_since="A")
+            holder.turn_over("finished", False)
+            self.assertIn(("restart wait", "A"), holder.calls, voice)
+            self.assertNotIn("listen", holder._listener.calls if voice else [], voice)
+            self.assertFalse(holder._holding, voice)
+
+    def test_it_waits_once(self):
+        holder = make()
+        self.answer(holder, restarting=True, running_since="A")
+        holder.turn_over("finished", False)
+        holder.turn_over("finished", False)
+        self.assertEqual([c for c in holder.calls if c[0] == "restart wait"], [("restart wait", "A")])
+
+    def test_a_normal_answer_ends_as_always(self):
+        holder = make(voice=True)
+        self.answer(holder)
+        holder.turn_over("finished", False)
+        self.assertFalse([c for c in holder.calls if c[0] == "restart wait"])
+        self.assertIn("listen", holder._listener.calls)
+
+    def test_the_notice_is_said_before_the_wait(self):
+        holder = make()
+        self.answer(holder, restarting=True, running_since="A")
+        self.assertEqual(holder.calls[-1][0], "deliver")
+        self.assertNotIn("restart wait", [c[0] for c in holder.calls])
+
+
 class StartupTests(unittest.TestCase):
     """ The startup of the Client: a friendly animation until the greeting, no clearing after it, no thinking emoji in it. """
 
@@ -817,7 +856,9 @@ class StartupTests(unittest.TestCase):
         self.assertIn("self._interaction.say(self._greeting_sentence, networking_animation=False)", self.source)
 
     def test_the_displays_are_not_cleared_after_the_greeting_but_the_queues_are_awaited(self):
-        run = self.source[self.source.index("async def run("):self.source.index("# Wait until a signal asks to close.")]
+        # The greeting is its own method (the restart of Main after a language change greets too); run() calls it.
+        self.assertIn("self._greet_and_hold()", self.source[self.source.index("async def run("):self.source.index("# Wait until a signal asks to close.")])
+        run = self.source[self.source.index("def _greet_and_hold("):self.source.index("# ------------- Waiting for Main to restart")]
         self.assertNotIn("clear_combined_display", run)
         self.assertLess(run.index("self._interaction.say(self._greeting_sentence"), run.index("wait_for_all_queues_to_empty"))
         self.assertLess(run.index("wait_for_all_queues_to_empty"), run.index('self._open_listening_window("greeting"'))

@@ -172,7 +172,20 @@ class Client(PyXavi, MicroserviceBase):
         read = float(self._xconfig.get("client.status_timeout_seconds", self.DEFAULT_STATUS_TIMEOUT_SECONDS))
         connect = min(float(self._xconfig.get("client.connect_timeout_seconds", self.DEFAULT_CONNECT_TIMEOUT_SECONDS)), read)
         return self._do_get_request(endpoint=self.ENDPOINT_STATUS, timeout=(connect, read))
-    
+
+    def probe_status(self) -> dict | None:
+        """
+        `/status`, once, for a wait (Main is restarting): None if nothing answers or what answers is not a status. It never raises,
+        and a short timeout makes every try quick. The transport failures are not hidden from the health count: the caller
+        pauses it (`MicroserviceBase.pause_connection_health`) when they are expected.
+        """
+        read = float(self._xconfig.get("client.restart_probe_timeout_seconds", 3.0))
+        try:
+            reply = self._do_get_request(endpoint=self.ENDPOINT_STATUS, timeout=(min(read, 2.0), read))
+        except Exception:
+            return None
+        return reply if isinstance(reply, dict) else None
+
     def _prepare_dump_audio_files(self):
         self.audio_files_location = self._xconfig.get("storage.path", self.DEFAULT_STORAGE_PATH) + \
                                     self._xconfig.get("storage.audio.path", self.DEFAULT_AUDIO_PATH) + \

@@ -345,7 +345,14 @@ The language belongs to Main (its speech-to-text, its voice, its chatbot). The c
 - Main applies it itself: when the last tool call of the answer is a supported new language, Main saves it and restarts, but
   not at once: the Client still needs the audio of the answer from `/synthesize`. It waits at least 3 s after the answer, while a
   turn is active, the speaker is busy or audio was generated in the last 3 s, and never more than 30 s
-  (`Main.LANGUAGE_RESTART_*`). While Main restarts, the Client sees the usual connection errors; the next turn tells the language.
+  (`Main.LANGUAGE_RESTART_*`).
+- The answer of such a turn adds `"restarting": true` and `"running_since"` (the start timestamp of this Main process), and its
+  text is the fixed notice (Main's voice is still the old language). The Client says it and, at the end of the turn, does **not**
+  open the listening window: it shows `animations.restarting` (default `gear`) and polls `GET /status` (every
+  `client.restart_poll_seconds`, one call at a time) until `app.running_since` differs from the one of the answer and
+  `app.ready` is true (Main sets it when its initialisation is done). Failures meanwhile are expected and not counted by the
+  connection health. Then it takes `parameters.language`, removes the animation, says the greeting in the new language and opens
+  the listening window. Gives up after `client.restart_wait_seconds` (the connection error) or when the button is pressed (idle).
 - A turn of Main itself is as it was: the reaction says a notice (`language.power_notice.language`), closes and restarts.
 
 ## 6. Security: tokens per client

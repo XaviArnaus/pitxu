@@ -282,6 +282,7 @@ class ClientClosingTests(unittest.TestCase):
         holder._scheduler = types.SimpleNamespace(shutdown=step("scheduler"))
         holder._turn = types.SimpleNamespace(close=step("client turn"))
         holder._listener = None           # push to talk: there is no listener to stop
+        holder._restart_cancelled = types.SimpleNamespace(set=step("restart wait cancelled"))
         for name, value in only.items():
             setattr(holder, name, value)
         holder._xlog, holder._log_debug = types.SimpleNamespace(info=lambda m: None, warning=lambda m: None, error=lambda m: None,
@@ -301,8 +302,9 @@ class ClientClosingTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.holder(calls).close_nicely()
         self.assertEqual(calls, ["scheduler",
-                                 # A turn in course is given back to Main before anything it needs is closed.
-                                 "client turn",
+                                 # A wait for Main to restart is given up, and a turn in course is given back to Main
+                                 #   before anything it needs is closed.
+                                 "restart wait cancelled", "client turn",
                                  "chatbot busy", "microphone unmute", "vad flag", "buttons", "persist state", "emoji stats",
                                  "idle mode off",
                                  # The displays are cleared and their processes done with it before the processes finish.

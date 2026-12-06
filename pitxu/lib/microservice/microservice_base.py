@@ -25,8 +25,15 @@ class MicroserviceBase:
     def set_connection_health(cls, health) -> None:
         MicroserviceBase._connection_health = health
 
+    # While Main is restarting on purpose (a language change) the failures are expected: they are not counted.
+    _health_paused: bool = False
+
+    @classmethod
+    def pause_connection_health(cls, paused: bool) -> None:
+        MicroserviceBase._health_paused = bool(paused)
+
     def _health_failure(self):
-        if self._connection_health is not None:
+        if self._connection_health is not None and not MicroserviceBase._health_paused:
             self._connection_health.record_failure()
 
     def _health_success(self):

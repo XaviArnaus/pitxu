@@ -85,8 +85,13 @@ animations:
   # [String] The animation shown with an announcement that Pitxu starts by itself (a reminder), from before it is said until
   # it leaves the screen. Any animation of the `map` or the `composites`. Empty for none.
   reminder: reminder
+  # [String] The animation a Client shows while Main restarts after a language change, until Main is back (then it greets in the
+  # new language). Any animation of the `map` or the `composites`. Default `gear`; empty for none.
+  restarting: gear
   # Mapping between animation name and file
   map:
+    gear: "gear.gif"
+    hourglass: "hourglass.gif"
     sleeping: "sleeping.gif"
     thinking: "thinking.gif"
     bell: "bell.gif"
