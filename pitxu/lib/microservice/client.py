@@ -95,9 +95,15 @@ class Client(PyXavi, MicroserviceBase):
         return self._request_json(method=method, endpoint=endpoint, data=data, headers=self._auth_headers(),
                                   timeout=(connect, read))
 
-    def start_turn(self) -> dict:
-        """ Asks Main for the turn. `ok` with `turn_id` and `audio`, or `busy` with `reason` and `retry_after_seconds`. """
-        return self._turn_request("POST", "turn/start", {"kind": "voice"})
+    def start_turn(self, tools=None) -> dict:
+        """
+        Asks Main for the turn. `ok` with `turn_id` and `audio`, or `busy` with `reason` and `retry_after_seconds`.
+        `tools`: the names of the tools that this device can run for the chatbot (none: nothing is sent).
+        """
+        data = {"kind": "voice"}
+        if tools:
+            data["tools"] = list(tools)
+        return self._turn_request("POST", "turn/start", data)
 
     def send_audio(self, turn_id: str, seq: int, data: bytes) -> dict:
         """ One chunk of audio (raw PCM bytes), numbered from 0. `ok` with the `partial` transcription. """
@@ -114,6 +120,16 @@ class Client(PyXavi, MicroserviceBase):
         """ The answer of the chatbot: `ok` with `text`, `emotion`, `function_calls` and `end_of_conversation`. """
         timeout = self._wait_timeout("client.answer_wait_seconds", self.DEFAULT_ANSWER_WAIT_SECONDS)
         return self._retrying(lambda: self._turn_request("GET", f"turn/{turn_id}/answer", timeout=timeout))
+
+    def tool_result(self, turn_id: str, call_id: str, ok: bool, result=None, error: str = None) -> dict:
+        """ What this device got from the tool that the answer asked for. The reply is the same as the one of `answer`. """
+        payload = {"call_id": call_id, "ok": bool(ok)}
+        if ok:
+            payload["result"] = result
+        elif error:
+            payload["error"] = str(error)
+        timeout = self._wait_timeout("client.answer_wait_seconds", self.DEFAULT_ANSWER_WAIT_SECONDS)
+        return self._retrying(lambda: self._turn_request("POST", f"turn/{turn_id}/tool_result", payload, timeout=timeout))
 
     def cancel(self, turn_id: str) -> dict:
         """ Gives the turn back. Safe to call at any time and twice. """

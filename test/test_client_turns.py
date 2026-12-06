@@ -123,6 +123,24 @@ class RequestTests(Case):
         self.assertEqual(kwargs["timeout"], (3, 60 + 15))
         self.assertEqual(kwargs["headers"], {"Authorization": f"Bearer {TOKEN}"})
 
+    def test_the_start_tells_the_tools_of_the_device_only_if_it_has_any(self):
+        _, post, _ = self.call(lambda c: c.start_turn(tools=["get_battery_level"]), Response({"status": "ok"}))
+        self.assertEqual(post.call_args[1]["json"], {"kind": "voice", "tools": ["get_battery_level"]})
+        _, post, _ = self.call(lambda c: c.start_turn(tools=[]), Response({"status": "ok"}))
+        self.assertEqual(post.call_args[1]["json"], {"kind": "voice"})
+
+    def test_the_tool_result_waits_like_the_answer_and_goes_in_a_post(self):
+        result, post, _ = self.call(lambda c: c.tool_result("t_1", "c1", True, 80), Response({"status": "ok", "text": "Hi"}))
+        self.assertEqual(result["text"], "Hi")
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "http://main.local:5000/turn/t_1/tool_result")
+        self.assertEqual(kwargs["json"], {"call_id": "c1", "ok": True, "result": 80})
+        self.assertEqual(kwargs["timeout"], (3, 60 + 15))
+
+    def test_a_failed_tool_sends_the_error_and_no_result(self):
+        _, post, _ = self.call(lambda c: c.tool_result("t_1", "c1", False, None, "failed"), Response({"status": "ok"}))
+        self.assertEqual(post.call_args[1]["json"], {"call_id": "c1", "ok": False, "error": "failed"})
+
     def test_cancel_is_quick(self):
         _, post, _ = self.call(lambda c: c.cancel("t_1"), Response({"status": "ok", "cancelled": True}))
         args, kwargs = post.call_args

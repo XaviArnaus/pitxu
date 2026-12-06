@@ -2,6 +2,7 @@ from pyxavi import Dictionary, full_stack
 
 from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.core.client_turn import ClientTurn
+from pitxu.lib.tooling.client_tool_host import ClientToolHost
 from pitxu.lib.core.client_listener import ClientListener
 from pitxu.lib.utils.emoji_stats import EmojiStats
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
@@ -39,6 +40,7 @@ class MainClient(BaseMain):
     _execution_mode: str = "client"
 
     _chatbot_client_callbacks: dict[str, callable] = None
+    _tool_host: ClientToolHost = None
 
     _reactions: Reactions = None
 
@@ -538,11 +540,18 @@ class MainClient(BaseMain):
         return self._xconfig.get(f"language.client_turn.{key}.{language}", self._xconfig.get(f"language.client_turn.{key}.en", "Something went wrong."))
 
     def _without_blocked_tools(self, function_calls: list) -> list:
-        """ The calls of the tools that Main does not run for a Client. """
+        """
+        The calls of the tools that did not run on this device: the ones that Main blocks for a Client, and the device tools
+        that this device does not offer (Main answered "not available": reacting to them would do what was not done).
+        The device tools that it does offer ran here, so their reactions (shutdown, reboot...) are kept.
+        """
         blocked = self._xconfig.get("remote.blocked_tools", None)
         if blocked is None:
             blocked = ChatbotSessionManager.DEFAULT_REMOTE_BLOCKED_TOOLS
-        blocked = set(blocked or ())
+        device = set(self._xconfig.get("remote.device_tools", None) or ())
+        host = getattr(self, "_tool_host", None)
+        offered = set(host.offered()) if host is not None else set()
+        blocked = (set(blocked or ()) - device) | (device - offered)
         return [pair for pair in function_calls
                 if ((pair.get("function_call") or pair.get("function_response") or {}).get("name")) not in blocked]
 
@@ -616,7 +625,8 @@ class MainClient(BaseMain):
             start_retry_seconds=float(self._xconfig.get("client.start_retry_seconds", ClientTurn.DEFAULT_START_RETRY_SECONDS)),
             connected_seconds=float(self._xconfig.get("client.connected_seconds", ClientTurn.DEFAULT_CONNECTED_SECONDS)),
             batch_seconds=float(self._xconfig.get("client.audio_batch_seconds", ClientTurn.DEFAULT_BATCH_SECONDS)),
-            speech_retry_seconds=float(self._xconfig.get("client.speech_retry_seconds", ClientTurn.DEFAULT_SPEECH_RETRY_SECONDS)))
+            speech_retry_seconds=float(self._xconfig.get("client.speech_retry_seconds", ClientTurn.DEFAULT_SPEECH_RETRY_SECONDS)),
+            tool_host=self._tool_host)
         self._initialize_listener()
 
     def _initialize_listener(self):
@@ -673,6 +683,19 @@ class MainClient(BaseMain):
         }))
         await chatbot_session_manager.initialize()
         self._chatbot_client_callbacks = chatbot_session_manager.get_client_callbacks_by_function_name()
+        # The tools of this device that Main's chatbot may ask for (`client.tools`, none by default). The commands are the ones
+        #   created above, with this device's own monitors: what they read or change is this device.
+        self._tool_host = ClientToolHost(
+            tools=chatbot_session_manager.get_tools_by_name(),
+            allowed=self._xconfig.get("client.tools", None) or (),
+            timeout_seconds=float(self._xconfig.get("client.tool_timeout_seconds", ClientToolHost.DEFAULT_TIMEOUT_SECONDS)),
+            max_result_chars=int(self._xconfig.get("remote.tool_result_max_chars", ClientToolHost.DEFAULT_MAX_RESULT_CHARS)),
+            logger=self._xlog)
+        # The turn is created before the chatbot is initialized: it is given the host now.
+        if self._turn is not None:
+            self._turn.set_tool_host(self._tool_host)
+        if self._tool_host.offered():
+            self._xlog.info(f"🔧 This device runs these tools for the chatbot: {self._tool_host.offered()}")
 
     def _initialize_trigger_button(self):
         """

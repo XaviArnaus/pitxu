@@ -168,6 +168,15 @@ as an exception, so the chatbot is never left hanging. The time of the tools cou
 that declared nothing is never asked: the tool answers "not available from this device". The Client must only run the
 names it offers.
 
+On the Client (`ClientToolHost`, `client.tools` in `microservice.yaml`, empty by default): it offers the names of its allowlist
+that exist among its tools (the same Command classes as Main, with the Client's own monitors, so what they read or change is
+the Client). It refuses any other name (`not_offered`), arguments that do not fit the signature (`bad_arguments`), a tool that
+takes longer than `client.tool_timeout_seconds` (`timeout`, keep it under Main's wait) or a result that is not JSON or too big;
+a tool that raises is `failed`. Nothing here raises: the result is always sent. `ClientTurn` loops on `tool_call` (at most 12
+per turn) until the answer, and a cancel of the user stops the loop. A call that comes twice is run once. The reactions of the
+answer on the Client skip the calls of tools that did not run on it: the blocked ones, and the device tools that it does not
+offer; the device tools that it offers (shutdown, reboot...) react on it.
+
 ### `POST /turn/{turn_id}/cancel`
 
 Always allowed, always idempotent. Resets the STT context, releases the lock.

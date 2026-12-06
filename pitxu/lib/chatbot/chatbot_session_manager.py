@@ -164,6 +164,15 @@ class ChatbotSessionManager(PyXavi):
     
     def get_clients(self) -> dict[str, Command]:
         return self.clients
+
+    def get_tools_by_name(self) -> dict[str, callable]:
+        """ Every tool of the commands, by name. A device that runs tools for Main's chatbot looks them up here. """
+        tools = {}
+        for client in self.clients.values():
+            if isinstance(client, Command):
+                for tool in client.get_tool_definition():
+                    tools[tool.__name__] = tool
+        return tools
     
     async def initialize_tooling(self):
 

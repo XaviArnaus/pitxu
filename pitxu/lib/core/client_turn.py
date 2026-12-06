@@ -96,13 +96,16 @@ class ClientTurn:
     # By voice, when the speech ended and the turn is still not granted (the link is down): how long it is still asked, as a
     #   last try to get the conversation through. The audio waits meanwhile. With the button it is asked while it is held.
     DEFAULT_SPEECH_RETRY_SECONDS = 5.0
+    # The most tools that Main may ask this device for in one answer (a chatbot that loops must not keep the turn forever).
+    MAX_TOOL_CALLS = 12
 
     def __init__(self, client, ui, sample_rate: int = 16000, queue_seconds: float = DEFAULT_QUEUE_SECONDS,
                  tail_seconds: float = DEFAULT_TAIL_SECONDS, logger=None, clock: callable = None, spawn: callable = None,
                  is_held: callable = None, max_seconds: float = DEFAULT_MAX_SECONDS,
                  release_grace_seconds: float = DEFAULT_RELEASE_GRACE_SECONDS,
                  start_retry_seconds: float = DEFAULT_START_RETRY_SECONDS, connected_seconds: float = DEFAULT_CONNECTED_SECONDS,
-                 batch_seconds: float = DEFAULT_BATCH_SECONDS, speech_retry_seconds: float = DEFAULT_SPEECH_RETRY_SECONDS):
+                 batch_seconds: float = DEFAULT_BATCH_SECONDS, speech_retry_seconds: float = DEFAULT_SPEECH_RETRY_SECONDS,
+                 tool_host=None):
         """
         Args:
             client: The microservice `Client` (its turn calls).
@@ -123,7 +126,9 @@ class ClientTurn:
                 one by one. With nothing waiting nothing changes. 0 or less: always one chunk at a time.
             speech_retry_seconds (float): By voice, how long the turn is still asked after the speech ended without the turn
                 being granted (a last try). 0: it fails at the end of the speech, as with the button.
+            tool_host: The `ClientToolHost` that runs the tools of this device that Main's chatbot asks for (None: it offers none).
         """
+        self._tool_host = tool_host
         self._speech_retry_seconds = max(0.0, float(speech_retry_seconds))
         self._last_try_until: float | None = None
         self._max_batch_bytes =min(int(self._bytes_of(batch_seconds, sample_rate)), self.MAX_BATCH_BYTES)
@@ -157,6 +162,10 @@ class ClientTurn:
         self._holding_button = False
         # The turn was started by the listener (speech), not by the button.
         self._voice = False
+
+    def set_tool_host(self, tool_host) -> None:
+        """ The host of the tools of this device, when it exists after the turn was created. Applies from the next turn. """
+        self._tool_host = tool_host
 
     # ------------- What the callbacks tell -------------
 
@@ -401,6 +410,7 @@ class ClientTurn:
         reply = self._client.answer(turn_id)
         self._debug(f"⏱️ answer: {reply.get('status')} in {self._clock() - began:.2f}s")
         self._stop_if_cancelled()
+        reply = self._run_tool_calls(turn_id, reply)
         if reply.get("status") != "ok":
             self._fail(reply, turn_id)
 
@@ -411,6 +421,35 @@ class ClientTurn:
             self._state = TurnState.SPEAKING
         ended = bool(self._ui.turn_answered(question, reply))
         return ended, "finished"
+
+    def _run_tool_calls(self, turn_id: str, reply: dict) -> dict:
+        """
+        While the chatbot of Main needs a tool of this device, the answer is a `tool_call`: it is run here, its result goes
+        back, and the reply to that is the next event (another call or the answer). Whatever happens to the tool, the result
+        is sent (as a failure) so Main never waits for nothing. A call that came twice is answered twice with the same result.
+        """
+        done: dict = {}
+        calls = 0
+        while reply.get("status") == "tool_call":
+            calls += 1
+            if calls > self.MAX_TOOL_CALLS:
+                self._warn(f"Main asked for more than {self.MAX_TOOL_CALLS} tools in one turn: giving up.")
+                self._fail({"status": "error", "error": "too_many_tool_calls"}, turn_id)
+            call_id, name = reply.get("call_id"), reply.get("name")
+            if not isinstance(call_id, str):
+                self._fail({"status": "error", "error": "bad_tool_call"}, turn_id)
+            if call_id not in done:
+                if self._tool_host is None:
+                    done[call_id] = (False, None, "not_offered")
+                else:
+                    began = self._clock()
+                    done[call_id] = self._tool_host.run(name, reply.get("args"))
+                    self._debug(f"⏱️ tool {name}: {'ok' if done[call_id][0] else done[call_id][2]} in {self._clock() - began:.2f}s")
+            ok, result, error = done[call_id]
+            self._stop_if_cancelled()
+            reply = self._client.tool_result(turn_id, call_id, ok, result, error)
+            self._stop_if_cancelled()
+        return reply
 
     def _ignore_empty(self, turn_id: str = None):
         """
@@ -428,6 +467,11 @@ class ClientTurn:
         self._safely(self._ui.turn_empty)
         raise _Stop("empty")
 
+    def _start_call(self) -> dict:
+        """ The call to Main for the turn, with the tools that this device offers (if it offers any). """
+        offered = self._tool_host.offered() if self._tool_host is not None else []
+        return self._client.start_turn(tools=offered) if offered else self._client.start_turn()
+
     @staticmethod
     def _granted(reply: dict) -> bool:
         return reply.get("status") == "ok" and bool(reply.get("turn_id"))
@@ -439,7 +483,7 @@ class ClientTurn:
         the user sees it and goes on without pressing again. Anything that Main says is final, as always.
         """
         began = self._clock()
-        reply = self._client.start_turn()
+        reply = self._start_call()
         self._debug(f"⏱️ start_turn: {reply.get('status')} in {self._clock() - began:.2f}s")
         if self._granted(reply):
             return reply
@@ -453,7 +497,7 @@ class ClientTurn:
             self._wakeup.wait(timeout=self._start_retry_seconds)
             self._wakeup.clear()
             self._check_the_button_still_asks(reply)
-            reply = self._client.start_turn()
+            reply = self._start_call()
             if self._granted(reply):
                 self._debug("The connection is back while the button is held: the turn goes on.")
                 self._safely(self._ui.turn_connection_back)
