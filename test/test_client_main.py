@@ -295,6 +295,30 @@ class StepsTests(unittest.TestCase):
         self.assertLess(order.index("unset_communication_busy"), order.index("deliver"))
         self.assertFalse(holder._networking_shown)
 
+    def test_the_flags_stay_up_while_the_reactions_run_and_go_down_before_the_voice(self):
+        # The reactions take time: a gap without flags freezes the scanner and stops the LED before the voice is asked for.
+        holder = make()
+        holder.turn_audio_ended(); holder.turn_transcribed("what time is it")
+        seen = {}
+        def react(chat_response):
+            order = names(holder)
+            seen["network_down"] = "unset_communication_busy" in order
+            seen["chatbot_down"] = "unset_chatbot_busy" in order
+        holder._reactions = types.SimpleNamespace(react_on_answer=react)
+        holder.turn_answered("what time is it", {"text": "It is ten.", "emotion": "calm", "function_calls": []})
+        self.assertEqual(seen, {"network_down": False, "chatbot_down": False})
+        order = names(holder)
+        self.assertLess(order.index("unset_communication_busy"), order.index("deliver"))
+        self.assertLess(order.index("unset_chatbot_busy"), order.index("deliver"))
+
+    def test_the_flags_go_down_even_if_the_reaction_fails(self):
+        holder = make()
+        holder.turn_audio_ended()
+        holder._reactions = types.SimpleNamespace(react_on_answer=lambda chat_response: 1 / 0)
+        holder.turn_answered("q", {"text": "Hi", "emotion": None, "function_calls": []})
+        self.assertIn("unset_communication_busy", names(holder))
+        self.assertIn("unset_chatbot_busy", names(holder))
+
     def test_an_answer_that_closed_the_application_is_not_said_and_the_turn_ends_quietly(self):
         # Shutdown, reboot and restart close everything in the reaction: the screen and the voice are gone.
         holder = make(closing=True)
@@ -345,8 +369,9 @@ class AnswerTests(unittest.TestCase):
         deliver = [call for call in holder.calls if call[0] == "deliver"][0][1]
         self.assertEqual(deliver, {"question": "what time", "answer": "It is ten.", "exit_requested": False})
         order = names(holder)
-        self.assertLess(order.index("unset_chatbot_busy"), order.index("react"))
-        self.assertLess(order.index("react"), order.index("deliver"))
+        # The flags stay up during the reaction and go down right after it, before the voice is asked for.
+        self.assertLess(order.index("react"), order.index("unset_chatbot_busy"))
+        self.assertLess(order.index("unset_chatbot_busy"), order.index("deliver"))
         self.assertEqual(holder.calls[order.index("react")][1].emotion, "calm")
 
     def test_the_end_of_the_conversation_is_returned(self):

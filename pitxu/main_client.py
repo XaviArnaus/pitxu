@@ -461,8 +461,10 @@ class MainClient(BaseMain):
 
     def turn_answered(self, question: str, answer: dict) -> bool:
         """ Reacts to what Main answered (animation, tools) and says it. True if the conversation is over. """
-        self._end_network_stage()
-        self._interaction.unset_chatbot_busy()
+        # The network effect and the chatbot flag stay UP while the reactions run: they take time (the tools' callbacks, the
+        #   animation), and a gap without flags is a scanner that freezes and an LED that stops blinking before the voice is asked
+        #   for. What the reactions show is for the speech (flag-gated), so nothing clashes. They go down right after, BEFORE the
+        #   voice is asked for (see _end_network_stage).
         # Main restarts after this answer (a language change): the end of the turn waits for it instead of listening.
         self._restart_pending = bool(answer.get("restarting"))
         self._restart_previous_start = answer.get("running_since") if self._restart_pending else None
@@ -472,11 +474,16 @@ class MainClient(BaseMain):
             # The tools that act on the device of Main were not run there: their callbacks must not show anything here.
             "function_call_history": self._without_blocked_tools(answer.get("function_calls") or []),
         })
+        reaction_started = time.perf_counter()
         try:
             self._xlog.info(f"Reacting to a Chatbot answer: \n\t- Text: {chat_response.text}\n\t- Function Calls: {chat_response.function_call_history.get_names()}")
             self._reactions.react_on_answer(chat_response=chat_response)
         except Exception as e:
             self._xlog.error("🛑 Error reacting to function call: " + str(e))
+        finally:
+            self._end_network_stage()
+            self._interaction.unset_chatbot_busy()
+        self._log_debug(f"⏱️ reactions: {time.perf_counter() - reaction_started:.2f}s")
 
         if not self._is_pitxu_active:
             # A reaction closed the application (shutdown, reboot, restart): the screen and the voice are gone, nothing is said.
@@ -484,7 +491,9 @@ class MainClient(BaseMain):
             return True
 
         # This waiting happens BEFORE the answering phase: the reaction may have queued something on the display.
+        queue_wait_started = time.perf_counter()
         self._interaction.wait_for_foreground_display_queue_to_empty()
+        self._log_debug(f"⏱️ foreground queue wait: {time.perf_counter() - queue_wait_started:.2f}s")
 
         # The Client first needs to gather the voice from the server. Meanwhile, show the question as an overlay.
         if chat_response.text is not None and chat_response.text.strip() != "":
