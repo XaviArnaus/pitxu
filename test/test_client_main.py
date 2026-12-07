@@ -897,7 +897,7 @@ class WarmUpTests(unittest.TestCase):
 
     def _run(self, text_tool):
         ns = {"time": __import__("time"), "threading": __import__("threading"), "Text": text_tool}
-        holder = methods_of(FILE, ["_warm_up_text_tools"], ns)
+        holder = methods_of(FILE, ["_warm_up_text_tools"], ns)()
         holder._xlog = types.SimpleNamespace(warning=lambda m: holder.warnings.append(m))
         holder._log_debug = lambda m: None
         holder.warnings = []
