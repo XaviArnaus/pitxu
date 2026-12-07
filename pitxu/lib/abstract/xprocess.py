@@ -104,6 +104,10 @@ class Xprocess(PyXavi, Process, XprocessProtocol):
                     self._xlog.error(f"🛑 The action [{action}] failed in Xprocess {self._PROCESS_NAME}, it goes on with the next one: "
                                      f"{type(e).__name__}: {e}")
                     self._xlog.error(full_stack())
+                    try:
+                        self._shared_memory.report_error_event()
+                    except Exception:
+                        pass
                 finally:
                     # Removing the current action
                     self._current_action = None

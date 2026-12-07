@@ -69,6 +69,10 @@ SHARED_CASE_FAN_2_SPEED = 11
 # The one exception to the rule above: the calls to Main that failed in a row (0 = the connection is healthy).
 #   Published ONLY by the ConnectionHealth, from the process that talks to Main (Client or Main). A future LED reads it.
 SHARED_CONNECTION_FAILURES = 12
+# When (epoch seconds, 0 = never) a part of the application last failed and recovered by itself: an action of a process, the
+#   Painter loop, a pass of a monitor. Any process publishes it (`SharedMemoryManager.report_error_event()`); the status LED
+#   shows `error` when it changes.
+SHARED_LAST_ERROR_AT = 13
 
 # Painter
 LOOP_START: str = "start"

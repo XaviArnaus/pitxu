@@ -113,6 +113,8 @@ def build(calls, fail=None, execution_mode="local", **only):
         "_dictate": types.SimpleNamespace(close=step("speech to text")),
         "_support": types.SimpleNamespace(close=step("support")),
         "_shared_memory_monitor": types.SimpleNamespace(close=step("shared memory monitor")),
+        # Main has no LED (the Client does: see test_base_main).
+        "_status_led": None,
     }
     for name, resource in resources.items():
         setattr(holder, name, resource)

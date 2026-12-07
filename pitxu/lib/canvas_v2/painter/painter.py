@@ -262,11 +262,19 @@ class Painter(PyXavi):
                 failures += 1
                 self._xlog.error(f"🛑 The Painter loop failed ({type(e).__name__}: {e}), recovering. Failures in a row: {failures}.")
                 self._xlog.error(traceback.format_exc())
+                self._report_error_event()
                 try:
                     self._recover_from_loop_error(drop_pending=failures >= self.RECOVERY_DROP_PENDING_AFTER)
                 except Exception as recovery_error:
                     self._xlog.error(f"🛑 The Painter could not clean after the failure: {recovery_error}")
                 time.sleep(min(self.RECOVERY_MAX_BACKOFF_SECONDS, self.RECOVERY_BACKOFF_SECONDS * failures))
+
+    def _report_error_event(self):
+        """ The status LED shows that the loop failed (it recovers by itself, so nobody would notice). Never an error itself. """
+        try:
+            self.painter_shared_memory.shared_memory.report_error_event()
+        except Exception:
+            pass
 
     def _recover_from_loop_error(self, drop_pending: bool = False):
         """

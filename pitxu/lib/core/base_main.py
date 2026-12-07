@@ -52,6 +52,8 @@ class BaseMain(PyXavi):
     _reactions: "Reactions" = None
     # The one that watches the shared memory flags. The application that has it creates it; it is closed in the last block.
     _shared_memory_monitor = None
+    # The RGB LED that tells in one look how the application is (see StatusLed). Only the application that has one creates it.
+    _status_led = None
 
     # When (and how long paused by the speech) the user last interacted, and where the countdown bar is.
     _last_interaction_datetime: datetime = None
@@ -103,6 +105,7 @@ class BaseMain(PyXavi):
         "lists database",
         "idle mode",
         "displays clearing",
+        "status led",
         "chatbot session manager",
         "server",
         "capture handler",
@@ -211,6 +214,70 @@ class BaseMain(PyXavi):
                 f"🕹️ Button event missed (#{count}), poll covered it", color="red"))
 
         return self._buttons
+
+    # ------------- The status LED -------------
+
+    def _initialize_status_led(self):
+        """
+        Creates the LED, if `gpio.leds.enabled`, and starts it as `starting`: the application is loading. It is meant to be the
+        first thing that the application does, so the LED says something as soon as it can (systemd painted it before).
+        What it shows from the shared memory is wired when the monitor exists (`_wire_status_led`). A LED that fails is never a
+        reason not to start.
+        """
+        if not self._xconfig.get("gpio.leds.enabled", False):
+            return None
+        try:
+            from pitxu.lib.gpio.status_led import StatusLed
+
+            self._status_led = StatusLed(config=self._xconfig, params=self._xparams)
+            self._status_led.set_input("starting", True)
+        except Exception as e:
+            self._status_led = None
+            self._xlog.warning(f"🟠 The status LED could not start, the application goes on without it: {e}")
+        return self._status_led
+
+    def _led_input(self, name: str, active: bool) -> None:
+        """ An input of the LED (see StatusLed.INPUTS). Nothing if there is no LED, and never an error. """
+        if self._status_led is None:
+            return
+        try:
+            self._status_led.set_input(name, active)
+        except Exception as e:
+            self._xlog.warning(f"🟠 The status LED could not take [{name}]: {e}")
+
+    def _wire_status_led(self):
+        """
+        The inputs of the LED that live in the shared memory: the chatbot and the network working, the idle mode, and the failed
+        calls to Main (the connection health). The monitor tells the changes, so nothing polls. Called when the monitor exists.
+        """
+        if self._status_led is None or self._shared_memory_monitor is None:
+            return
+        from definitions import SHARED_CHATBOT_BUSY, SHARED_CONNECTION_FAILURES, SHARED_DSI_LCD_IDLE_MODE, SHARED_LAST_ERROR_AT, SHARED_NETWORK_BUSY
+
+        monitor = self._shared_memory_monitor
+        for flag, input_name in ((SHARED_CHATBOT_BUSY, "chatbot"), (SHARED_NETWORK_BUSY, "network"), (SHARED_DSI_LCD_IDLE_MODE, "idle")):
+            for activation in (True, False):
+                monitor.set_callback_for_shared_memory_flag(
+                    f"led {input_name} {'on' if activation else 'off'}", flag, activation,
+                    lambda name=input_name, active=activation: self._led_input(name, active))
+
+        def connection_changed():
+            failures = monitor.shared_memory.read_shared_memory_value(SHARED_CONNECTION_FAILURES)
+            self._led_input("connection", bool(failures) and failures > 0)
+
+        monitor.set_callback_for_shared_memory_value("led connection", SHARED_CONNECTION_FAILURES, connection_changed)
+
+        # Something failed and recovered by itself in any process: `error` for a while. The first time the monitor sees the value
+        #   counts as a change, so what was there before this run (it is 0 in a new memory) is not an error.
+        seen = {"at": None}
+
+        def error_reported():
+            at = monitor.shared_memory.read_shared_memory_value(SHARED_LAST_ERROR_AT)
+            first_time, seen["at"] = seen["at"] is None, at
+            if not first_time and at:
+                self._status_led.report_error()
+
+        monitor.set_callback_for_shared_memory_value("led error", SHARED_LAST_ERROR_AT, error_reported)
 
     # ------------- Language statics and exit words -------------
 
@@ -935,6 +1002,7 @@ class BaseMain(PyXavi):
         }))
 
         self._after_core_initialized()
+        self._wire_status_led()
 
         # We start with the microphone muted.
         # At this point we don't have the Input Stream yet, just making sure that we start muted.
@@ -1096,6 +1164,9 @@ class BaseMain(PyXavi):
             "displays clearing": self._interaction.clear_device,
             "processes and queues": self._finish_processes_and_queues,
         }
+        # The LED is left off (what shows next is systemd's) and its pins released.
+        if self._status_led is not None:
+            steps["status led"] = self._status_led.close
         # Nothing should react to a button while everything else is released.
         if self._buttons is not None:
             steps["buttons"] = self._buttons.close

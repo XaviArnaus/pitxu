@@ -112,13 +112,14 @@ class CoreInitTests(unittest.TestCase):
     """ The core, the reactions and the wait for the end that every application shares. """
 
     NAMES = ["_initialize_core", "_flags_to_control", "_after_core_initialized", "_initialize_reactions", "_reactions_params",
-             "_wait_until_exit"]
+             "_wait_until_exit", "_wire_status_led"]
 
     def holder(self, **namespace):
         holder = methods_of(BASE, self.NAMES, {"Dictionary": Dictionary, "asyncio": FakeAsyncioSleep, **namespace})()
         holder._xconfig, holder._xparams = None, Dictionary({"language": "en", "app_version": "1", "execution_mode": "public"})
         holder._xlog = types.SimpleNamespace(info=lambda m: None, debug=lambda m: None)
         holder._is_pitxu_active = True
+        holder._status_led = None
         return holder
 
     def stand_ins(self, calls):
@@ -253,6 +254,128 @@ class FakeAsyncio:
     def run_coroutine_threadsafe(coroutine, loop): pass
 
 
+class LedWiringTests(unittest.TestCase):
+    """ The status LED in the application: created only if the config says so, fed by the shared memory, never a reason to fail. """
+
+    NAMES = ["_initialize_status_led", "_led_input", "_wire_status_led"]
+
+    class Config:
+        def __init__(self, enabled): self.enabled = enabled
+        def get(self, key, default=None): return self.enabled if key == "gpio.leds.enabled" else default
+
+    class Log:
+        def __init__(self): self.warnings = []
+        def warning(self, m): self.warnings.append(m)
+
+    def holder(self, enabled=True, led_class=None):
+        calls = []
+
+        class Led:
+            def __init__(self, config=None, params=None): calls.append(("created",))
+            def set_input(self, name, active): calls.append(("input", name, active))
+
+        stand_in = types.SimpleNamespace(StatusLed=led_class or Led)
+        saved = sys.modules.get("pitxu.lib.gpio.status_led")
+        sys.modules["pitxu.lib.gpio.status_led"] = stand_in
+        self.addCleanup(lambda: sys.modules.__setitem__("pitxu.lib.gpio.status_led", saved) if saved else sys.modules.pop("pitxu.lib.gpio.status_led", None))
+        holder = methods_of(BASE, self.NAMES, {})()
+        holder._xconfig, holder._xparams, holder._xlog = self.Config(enabled), None, self.Log()
+        holder._status_led, holder._shared_memory_monitor = None, None
+        holder.calls = calls
+        return holder
+
+    def test_nothing_is_created_if_the_config_does_not_enable_it(self):
+        holder = self.holder(enabled=False)
+        self.assertIsNone(holder._initialize_status_led())
+        self.assertIsNone(holder._status_led)
+        holder._led_input("chatbot", True)         # no LED: nothing happens
+        self.assertEqual(holder.calls, [])
+
+    def test_it_starts_as_starting(self):
+        holder = self.holder()
+        holder._initialize_status_led()
+        self.assertEqual(holder.calls, [("created",), ("input", "starting", True)])
+
+    def test_a_led_that_fails_to_start_leaves_the_application_without_it(self):
+        class Broken:
+            def __init__(self, config=None, params=None): raise RuntimeError("no GPIO")
+        holder = self.holder(led_class=Broken)
+        self.assertIsNone(holder._initialize_status_led())
+        self.assertIsNone(holder._status_led)
+        self.assertEqual(len(holder._xlog.warnings), 1)
+
+    def test_a_led_that_fails_later_is_never_an_error_of_the_caller(self):
+        holder = self.holder()
+        holder._status_led = types.SimpleNamespace(set_input=lambda name, active: (_ for _ in ()).throw(RuntimeError("busy")))
+        holder._led_input("chatbot", True)
+        self.assertEqual(len(holder._xlog.warnings), 1)
+
+    def monitor(self, failures=0):
+        registered = {"flags": [], "values": []}
+        monitor = types.SimpleNamespace(
+            set_callback_for_shared_memory_flag=lambda name, flag, activation, callback: registered["flags"].append((name, flag, activation, callback)),
+            set_callback_for_shared_memory_value=lambda name, value, callback: registered["values"].append((name, value, callback)),
+            shared_memory=types.SimpleNamespace(read_shared_memory_value=lambda index: failures))
+        return monitor, registered
+
+    def test_it_listens_to_the_flags_in_both_directions(self):
+        from definitions import SHARED_CHATBOT_BUSY, SHARED_DSI_LCD_IDLE_MODE, SHARED_NETWORK_BUSY
+        holder = self.holder()
+        holder._initialize_status_led()
+        holder._shared_memory_monitor, registered = self.monitor()
+        holder._wire_status_led()
+        self.assertEqual([(flag, activation) for _, flag, activation, _ in registered["flags"]],
+                         [(SHARED_CHATBOT_BUSY, True), (SHARED_CHATBOT_BUSY, False), (SHARED_NETWORK_BUSY, True),
+                          (SHARED_NETWORK_BUSY, False), (SHARED_DSI_LCD_IDLE_MODE, True), (SHARED_DSI_LCD_IDLE_MODE, False)])
+        holder.calls.clear()
+        for name, flag, activation, callback in registered["flags"]:
+            callback()
+        self.assertEqual(holder.calls, [("input", "chatbot", True), ("input", "chatbot", False), ("input", "network", True),
+                                        ("input", "network", False), ("input", "idle", True), ("input", "idle", False)])
+
+    def test_the_failed_calls_are_the_connection_input(self):
+        from definitions import SHARED_CONNECTION_FAILURES
+        for failures, expected in ((0, False), (3, True), (None, False)):
+            holder = self.holder()
+            holder._initialize_status_led()
+            holder._shared_memory_monitor, registered = self.monitor(failures)
+            holder._wire_status_led()
+            self.assertEqual(registered["values"][0][1], SHARED_CONNECTION_FAILURES)
+            holder.calls.clear()
+            registered["values"][0][2]()
+            self.assertEqual(holder.calls, [("input", "connection", expected)], failures)
+
+    def test_a_new_error_event_in_any_process_is_an_error_of_the_led(self):
+        from definitions import SHARED_LAST_ERROR_AT
+        holder = self.holder()
+        holder._initialize_status_led()
+        reported = []
+        holder._status_led.report_error = lambda *args: reported.append(args)
+        stamps = [0.0, 0.0, 1000.5, 1001.0]
+        monitor, registered = self.monitor()
+        monitor.shared_memory = types.SimpleNamespace(read_shared_memory_value=lambda index: stamps.pop(0))
+        holder._shared_memory_monitor = monitor
+        holder._wire_status_led()
+        name, index, callback = [v for v in registered["values"] if v[1] == SHARED_LAST_ERROR_AT][0]
+        callback()          # the first time it is seen: what was there before (0 in a new memory), not an error
+        self.assertEqual(reported, [])
+        callback()          # it changed to 0 again: nothing
+        self.assertEqual(reported, [])
+        callback()          # a new stamp
+        self.assertEqual(len(reported), 1)
+        callback()          # another one
+        self.assertEqual(len(reported), 2)
+
+    def test_nothing_is_wired_without_a_led_or_without_a_monitor(self):
+        holder = self.holder(enabled=False)
+        holder._shared_memory_monitor, registered = self.monitor()
+        holder._wire_status_led()
+        self.assertEqual(registered, {"flags": [], "values": []})
+        holder = self.holder()
+        holder._initialize_status_led()
+        holder._wire_status_led()          # no monitor yet
+
+
 class ClientClosingTests(unittest.TestCase):
 
     def holder(self, calls, **only):
@@ -282,6 +405,7 @@ class ClientClosingTests(unittest.TestCase):
         holder._scheduler = types.SimpleNamespace(shutdown=step("scheduler"))
         holder._turn = types.SimpleNamespace(close=step("client turn"))
         holder._listener = None           # push to talk: there is no listener to stop
+        holder._status_led = types.SimpleNamespace(close=step("status led"))
         holder._restart_cancelled = types.SimpleNamespace(set=step("restart wait cancelled"))
         for name, value in only.items():
             setattr(holder, name, value)
@@ -309,6 +433,8 @@ class ClientClosingTests(unittest.TestCase):
                                  "idle mode off",
                                  # The displays are cleared and their processes done with it before the processes finish.
                                  "displays cleared", "wait queues", "wait processes",
+                                 # The LED is left off before the rest is released (systemd paints it next).
+                                 "status led",
                                  "processes and queues",
                                  "shared memory", "interaction", "doorbell"])
 

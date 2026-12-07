@@ -29,7 +29,7 @@ def make_painter(loop, areas=None, flush_fails=False):
         sleeps.append(seconds)
         clock[0] += seconds
 
-    painter = methods_of(PAINTER, ["_paint_worker", "_recover_from_loop_error"], {
+    painter = methods_of(PAINTER, ["_paint_worker", "_recover_from_loop_error", "_report_error_event"], {
         "time": types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep), "traceback": traceback})()
     painter.RECOVERY_BACKOFF_SECONDS, painter.RECOVERY_MAX_BACKOFF_SECONDS = 0.2, 5.0
     painter.RECOVERY_DROP_PENDING_AFTER, painter.RECOVERY_HEALTHY_SECONDS = 3, 30.0

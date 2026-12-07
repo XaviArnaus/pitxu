@@ -13,7 +13,7 @@ from definitions import SHARED_MEMORY_FLAGS, SHARED_EINK_BUSY, SHARED_MATRIX_BUS
     SHARED_MIC_VOLUME, SHARED_SPEAKER_VOLUME, SHARED_BATTERY_LEVEL, \
     SHARED_SPEAKER_MUTED, SHARED_POWER_CABLE_CONNECTED, \
     SHARED_CPU_TEMPERATURE, SHARED_CPU_FAN_RPM, SHARED_CASE_FAN_1_SPEED, SHARED_CASE_FAN_2_SPEED, \
-    SHARED_SPEECH_INTERRUPT_REQUESTED, SHARED_ANNOUNCEMENT_BUSY, SHARED_CONNECTION_FAILURES
+    SHARED_SPEECH_INTERRUPT_REQUESTED, SHARED_ANNOUNCEMENT_BUSY, SHARED_CONNECTION_FAILURES, SHARED_LAST_ERROR_AT
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.core.doorbell import Doorbell, DoorbellRinger
 from pitxu.lib.core.doorbell_waiter import DoorbellWaiter
@@ -75,7 +75,8 @@ class SharedMemoryManager(PyXavi):
         "cpu_fan_rpm": SHARED_CPU_FAN_RPM,
         "case_fan_1_speed": SHARED_CASE_FAN_1_SPEED,
         "case_fan_2_speed": SHARED_CASE_FAN_2_SPEED,
-        "connection_failures": SHARED_CONNECTION_FAILURES
+        "connection_failures": SHARED_CONNECTION_FAILURES,
+        "last_error_at": SHARED_LAST_ERROR_AT
     }
     # TODO: consider generating this map automatically together with xprocess_pool, painter_busy_flags, etc.
     _map_index_to_value: dict[int, str] = {
@@ -91,7 +92,8 @@ class SharedMemoryManager(PyXavi):
         SHARED_CPU_FAN_RPM: "cpu_fan_rpm",
         SHARED_CASE_FAN_1_SPEED: "case_fan_1_speed",
         SHARED_CASE_FAN_2_SPEED: "case_fan_2_speed",
-        SHARED_CONNECTION_FAILURES: "connection_failures"
+        SHARED_CONNECTION_FAILURES: "connection_failures",
+        SHARED_LAST_ERROR_AT: "last_error_at"
     }
 
     # The values that change all the time and that nobody monitors for changes, they are just read when needed
@@ -228,6 +230,7 @@ class SharedMemoryManager(PyXavi):
                 -1.0,   # case fan 1 speed (0.0 - 1.0), -1 = no such fan
                 -1.0,   # case fan 2 speed (0.0 - 1.0), -1 = no such fan
                 0.0,    # calls to Main that failed in a row (0 = healthy), see ConnectionHealth
+                0.0,    # epoch timestamp of the last error that a part recovered from (0 = none), see report_error_event()
             ], name=SHARED_MEMORY_VALUES)
         except Exception as e:
             self._xlog.error("Failed to initialize shared memory: " + str(e))
@@ -284,6 +287,18 @@ class SharedMemoryManager(PyXavi):
         if previous != value:
             self._ring_the_doorbell()
     
+    def report_error_event(self) -> None:
+        """
+        Says that a part of the application failed and recovered by itself (an action of a process, the Painter loop...): the
+        status LED shows it for a while. Every call changes the value, so every error is seen. It can never be a new error:
+        what fails here is only logged.
+        """
+        try:
+            self.attach_shared_memory_values_if_needed()
+            self.write_shared_memory_value(SHARED_LAST_ERROR_AT, time.time())
+        except Exception as e:
+            self._xlog.debug(f"The error event could not be reported: {e}")
+
     def read_shared_memory_value(self, index: int) -> float | None:
         '''
         Reads a value from shared memory at the given index

@@ -81,6 +81,9 @@ class MainClient(BaseMain):
 
         sw_init = self._stopwatch.start(name="init")
 
+        # The LED first: it says "loading" until the greeting is said (what it shows from the shared memory is wired with the core).
+        self._initialize_status_led()
+
         # Execute the initial maintenance tasks
         self._maintenance.clean_previous_mocked_images()
         self._maintenance.clean_previous_generated_audios()
@@ -179,6 +182,7 @@ class MainClient(BaseMain):
                 sw_greeting = self._stopwatch.start(name="greeting")
                 self._interaction.show_init_phases(10, text="👋 Greeting")
                 self._greet_and_hold()
+                self._led_input("starting", False)
                 self._xlog.debug("⏱️  Greeting: " + str(self._stopwatch.stop(sw_greeting)))
                 self._xlog.debug("⏱️  Initialisations: " + str(self._stopwatch.stop(sw_init)))
 
@@ -239,6 +243,7 @@ class MainClient(BaseMain):
     def _begin_restart_wait(self, previous_start):
         """ Starts the wait (its own thread: the turn is over and the buttons must keep working). """
         self._waiting_for_main = True
+        self._led_input("restarting", True)
         self._restart_cancelled.clear()
         # Main going away is expected: the failures of these calls are not a bad connection.
         MicroserviceBase.pause_connection_health(True)
@@ -293,6 +298,7 @@ class MainClient(BaseMain):
             self._xlog.debug(full_stack())
 
     def _after_restart_wait(self, outcome: str, status: dict | None):
+        self._led_input("restarting", False)
         self._interaction.clear_animations_display()
         if outcome == "back":
             language = (((status or {}).get("parameters")) or {}).get("language")

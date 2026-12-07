@@ -455,6 +455,10 @@ class SharedMemoryMonitor(PyXavi):
                 if failures <= 3 or failures % 50 == 0:
                     self._xlog.error(f"🛑 A pass of {self.__class__.__name__} failed ({type(e).__name__}: {e}). Failures in a row: {failures}.")
                     self._xlog.error(traceback.format_exc())
+                try:
+                    self.shared_memory.report_error_event()
+                except Exception:
+                    pass
                 time.sleep(min(self.FAILURE_MAX_BACKOFF_SECONDS, self.FAILURE_BACKOFF_SECONDS * failures))
 
     def _wait_for_next_pass(self):

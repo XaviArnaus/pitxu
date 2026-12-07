@@ -79,6 +79,7 @@ def make_client(statuses, config=None):
         set_idle_mode_on=lambda: calls.append("idle"),
         show_error=lambda text: calls.append(("error", text)))
     client._greet_and_hold = lambda: calls.append("greet")
+    client._led_input = lambda name, active: calls.append(("led", name, active))
     client.turn_language = lambda language: calls.append(("language", language))
     client._end_listening_phase = lambda reason, mute=False, clear_bar=False: calls.append(("end_listening", reason))
     client._turn_message = lambda kind, reply=None: f"message:{kind}"
@@ -102,6 +103,11 @@ class BeginTests(unittest.TestCase):
         self.assertIn(("animation", "gear", None), client.calls)
         self.assertEqual(client.started[0][1], ("A",))
         self.assertEqual(Health.paused, [True])
+
+    def test_the_led_says_restarting_from_the_start_of_the_wait(self):
+        client = make_client([status()])
+        client._begin_restart_wait("A")
+        self.assertIn(("led", "restarting", True), client.calls)
 
     def test_the_animation_is_configurable(self):
         client = make_client([status()], {"animations.restarting": "hourglass"})
@@ -143,6 +149,14 @@ class WaitTests(unittest.TestCase):
         client = make_client([status("B", ok=False), status("B")])
         self.run_wait(client)
         self.assertEqual(client.calls.count("probe"), 2)
+
+    def test_the_led_stops_saying_restarting_before_the_greeting_and_when_giving_up(self):
+        for statuses, extra in (([status("B")], None), ([None], {"client.restart_wait_seconds": 1})):
+            client = make_client(statuses, extra)
+            self.run_wait(client)
+            self.assertIn(("led", "restarting", False), client.calls)
+            if "greet" in client.calls:
+                self.assertLess(client.calls.index(("led", "restarting", False)), client.calls.index("greet"))
 
     def test_the_animation_is_taken_away_before_the_greeting(self):
         client = make_client([status("B")])
