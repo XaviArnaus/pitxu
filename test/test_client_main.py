@@ -892,31 +892,5 @@ class StartupTests(unittest.TestCase):
         self.assertRegex(read_file(os.path.join(REPO, "config/animations.yaml.dist")), r"# startup: \w+")
 
 
-class WarmUpTests(unittest.TestCase):
-    """ The emoji regular expression is built at the start, not in the pause between the first answer and its voice. """
-
-    def _run(self, text_tool):
-        ns = {"time": __import__("time"), "threading": __import__("threading"), "Text": text_tool}
-        holder = methods_of(FILE, ["_warm_up_text_tools"], ns)()
-        holder._xlog = types.SimpleNamespace(warning=lambda m: holder.warnings.append(m))
-        holder._log_debug = lambda m: None
-        holder.warnings = []
-        holder._warm_up_text_tools()
-        for thread in __import__("threading").enumerate():
-            if thread.name == "text-warm-up":
-                thread.join(2)
-        return holder
-
-    def test_it_builds_the_emoji_expression_in_a_thread(self):
-        seen = []
-        self._run(types.SimpleNamespace(remove_emojis=lambda text: seen.append(text)))
-        self.assertEqual(len(seen), 1)
-
-    def test_a_failure_is_only_a_warning(self):
-        def boom(text): raise RuntimeError("no emoji")
-        holder = self._run(types.SimpleNamespace(remove_emojis=boom))
-        self.assertEqual(len(holder.warnings), 1)
-
-
 if __name__ == "__main__":
     unittest.main()

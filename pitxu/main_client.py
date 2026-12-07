@@ -5,7 +5,6 @@ from pitxu.lib.core.client_turn import ClientTurn
 from pitxu.lib.tooling.client_tool_host import ClientToolHost
 from pitxu.lib.core.client_listener import ClientListener
 from pitxu.lib.utils.emoji_stats import EmojiStats
-from pitxu.lib.utils.text import Text
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
 from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.objects import ChatbotResponse
@@ -184,7 +183,6 @@ class MainClient(BaseMain):
                 self._interaction.show_init_phases(10, text="👋 Greeting")
                 self._greet_and_hold()
                 self._led_input("starting", False)
-                self._warm_up_text_tools()
                 self._xlog.debug("⏱️  Greeting: " + str(self._stopwatch.stop(sw_greeting)))
                 self._xlog.debug("⏱️  Initialisations: " + str(self._stopwatch.stop(sw_init)))
 
@@ -651,22 +649,6 @@ class MainClient(BaseMain):
             return
         self._last_processed_interaction_percentage = percentage
         self._interaction.show_interaction_holding_percentage(percentage)
-
-    def _warm_up_text_tools(self):
-        """
-        The first `Text.remove_emojis` builds a regular expression of all the emojis, and on the Zero it takes about two seconds:
-        the pause between the answer and the voice of the FIRST answer after a start. It is built here, in a thread, while the
-        device waits for the first interaction. It never fails the application.
-        """
-        def warm_up():
-            started = time.perf_counter()
-            try:
-                Text.remove_emojis("warm up")
-                self._log_debug(f"🔥 Text tools warmed up in {time.perf_counter() - started:.2f}s.")
-            except Exception as e:
-                self._xlog.warning(f"🟠 Could not warm up the text tools: {e}")
-
-        threading.Thread(target=warm_up, name="text-warm-up", daemon=True).start()
 
     def _show_network_effect(self):
         """
