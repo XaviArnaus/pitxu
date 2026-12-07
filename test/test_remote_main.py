@@ -51,6 +51,7 @@ def threading_lock():
 
 
 from pitxu.lib.tooling.language_request import LanguageChangeRequest  # noqa: E402
+from pitxu.lib.tooling.pending_requests import PendingRequests  # noqa: E402
 
 
 def app(**flags):
@@ -59,7 +60,7 @@ def app(**flags):
                "_language_change_requested", "_schedule_language_restart", "_check_language_restart"]
     import time
     holder = methods_of(MAIN_FILES, methods, {
-        "time": time, "LanguageChangeRequest": LanguageChangeRequest,
+        "time": time, "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests,
         "BusyReason": BusyReason,
         "SystemConversationFlow": Obj(END_OF_CONVERSATION_TOOL_NAME=TOOL, END_OF_CONVERSATION_RESULT=RESULT)})()
     holder.calls = []

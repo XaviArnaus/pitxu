@@ -9,6 +9,7 @@ from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
 from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.objects import ChatbotResponse
 from pitxu.lib.microservice.client import Client
+from pitxu.lib.tooling.pending_requests import PendingRequests
 
 from pitxu.lib.microservice.microservice_base import MicroserviceBase
 
@@ -399,6 +400,8 @@ class MainClient(BaseMain):
                 animation, float(self._xconfig.get("client.connected_seconds", ClientTurn.DEFAULT_CONNECTED_SECONDS)))
 
     def turn_started(self):
+        # A new question: what a tool left pending from an earlier one (a turn that failed after the tool ran) is not of this answer.
+        PendingRequests.clear()
         if self._voice:
             # The microphone has been open since the window opened and the user is already speaking: nothing to say
             #   "speak now" to. The listening animation is shown again, in case an error or the connection took its place.
@@ -515,6 +518,8 @@ class MainClient(BaseMain):
         self._log_debug("🙉 Nothing was heard in what was taken for speech: ignored.")
 
     def turn_failed(self, kind: str, reply: dict):
+        # No answer is coming: a request that a tool left must not be done with the next one.
+        PendingRequests.clear()
         self._stop_listening()
         self._interaction.end_listening()
         self._interaction.unset_communication_busy()

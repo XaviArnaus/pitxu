@@ -11,6 +11,7 @@ from pitxu.lib.utils.text import Text
 from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.utils.emoji_stats import EmojiStats
 from pitxu.lib.tooling.language_request import LanguageChangeRequest
+from pitxu.lib.tooling.pending_requests import PendingRequests
 
 from functools import partial
 from subprocess import call
@@ -110,6 +111,11 @@ class Reactions(PyXavi):
                 and requested_language != self._xparams.get("language"):
             if self._apply_language_change(requested_language):
                 return chat_response
+
+        # The same for the power tools: the chatbot may call another tool (memory) after asking to restart, shut down or reboot, and
+        #   the history keeps the last call only. What the tool left as a request is done, whatever the last call was.
+        if self._react_on_power_request():
+            return chat_response
 
         # The whole logic for the code block needs to be reviewed.
         # The code can come in 2 ways:
@@ -407,6 +413,26 @@ class Reactions(PyXavi):
                 self.interaction.say(sentence)
         except Exception as e:
             self._xlog.error(f"🛑 Could not say the notice of the {kind}: {e}")
+
+    def _react_on_power_request(self) -> bool:
+        """
+        Does the power request that a tool left during this answer (see `PendingRequests`), the most drastic one if several.
+        True if the application was closed because of it (there is nothing else to react to), False if there was none or it failed.
+        """
+        kind = PendingRequests.take_first(PendingRequests.POWER)
+        if kind is None:
+            return False
+        handlers = {
+            "shutdown_local_machine": self.handle_shutdown_request,
+            "reboot_local_machine": self.handle_reboot_request,
+            "restart_system": self.handle_restart_request,
+        }
+        self._xlog.info(f"⚡️ A tool left a pending request: [{kind}]. It is done whatever the last call of the answer is.")
+        try:
+            handlers[kind]()
+        except Exception as e:
+            self._xlog.error(f"🛑 Could not do the pending request [{kind}]: {e}")
+        return bool(self._closed_by_a_reaction)
 
     def handle_shutdown_request(self):
         self._xlog.debug("💤 Preparing for shutdown...")

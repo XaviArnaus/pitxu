@@ -75,12 +75,13 @@ class PendingRequestTests(unittest.TestCase):
     def react(self, requested, current="en", apply_result=True):
         from pitxu.lib.objects.chatbot_response import ChatbotResponse
         from pitxu.lib.tooling.language_request import LanguageChangeRequest
+        from pitxu.lib.tooling.pending_requests import PendingRequests
         LanguageChangeRequest.clear()
         if requested is not None:
             LanguageChangeRequest.set(requested)
         from pitxu.lib.utils.text import Text
-        holder = methods_of(SOURCE, ["react_on_answer"], {
-            "ChatbotResponse": ChatbotResponse, "LanguageChangeRequest": LanguageChangeRequest, "Text": Text,
+        holder = methods_of(SOURCE, ["react_on_answer", "_react_on_power_request"], {
+            "ChatbotResponse": ChatbotResponse, "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests, "Text": Text,
             "full_stack": lambda: ""})()
         holder.applied, holder.reacted = [], []
         holder._xlog = Log()

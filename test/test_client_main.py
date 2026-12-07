@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
 from pitxu.lib.core.client_turn import ClientTurn
+from pitxu.lib.tooling.pending_requests import PendingRequests
 
 FILE = "pitxu/main_client.py"
 NAMES = ["turn_starting", "turn_connection_lost", "turn_connection_back", "turn_started", "turn_partial", "turn_audio_ended", "turn_processing", "turn_transcribed", "turn_exit_requested",
@@ -65,7 +66,7 @@ def make(config=None, exit_words=(), **flags):
         return run
 
     holder = methods_of(FILE, NAMES, {"time": __import__("time"), "datetime": datetime, "timedelta": timedelta, "ChatbotResponse": Response, "ChatbotSessionManager": Blocked, "ClientTurn": ClientTurn,
-                                      "ClientListener": FakeListener})()
+                                      "ClientListener": FakeListener, "PendingRequests": PendingRequests})()
     holder._voice = flags.get("voice", False)
     holder._listener = FakeListener(threshold=0, attack_seconds=0, release_seconds=0) if flags.get("voice") else None
     holder._turn_began_at = __import__("time").monotonic()
@@ -310,6 +311,17 @@ class StepsTests(unittest.TestCase):
         order = names(holder)
         self.assertLess(order.index("unset_communication_busy"), order.index("deliver"))
         self.assertLess(order.index("unset_chatbot_busy"), order.index("deliver"))
+
+    def test_a_request_left_by_a_tool_does_not_survive_a_new_question_or_a_failed_turn(self):
+        # A restart that a tool left in a turn that failed afterwards must not be done with the next answer.
+        for step in (lambda holder: holder.turn_started(), lambda holder: holder.turn_failed("timeout", {})):
+            holder = make()
+            PendingRequests.set("restart_system")
+            try:
+                step(holder)
+            except Exception:
+                pass
+            self.assertIsNone(PendingRequests.take("restart_system"))
 
     def test_the_flags_go_down_even_if_the_reaction_fails(self):
         holder = make()

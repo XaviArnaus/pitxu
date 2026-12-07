@@ -8,6 +8,7 @@ from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.core.remote_turns import RemoteTurnController
 from pitxu.lib.tooling.remote_tools import RemoteToolBroker
 from pitxu.lib.tooling.language_request import LanguageChangeRequest
+from pitxu.lib.tooling.pending_requests import PendingRequests
 from pitxu.lib.core.turn_lock import BusyReason, TurnLock
 from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.text import Text
@@ -813,7 +814,7 @@ class Main(BaseMain):
         self._interaction.set_chatbot_busy()
         # Only this answer can end the conversation: whatever was left from before does not count.
         # A language that an earlier question left pending does not belong to this answer.
-        LanguageChangeRequest.clear()
+        PendingRequests.clear()
         self._end_of_conversation_requested = False
         LatencyTimeline.mark("llm_sent")
         device_context = self._device_context(None)
@@ -1716,7 +1717,7 @@ class Main(BaseMain):
         """
         self._interaction.set_chatbot_busy()
         # A language that an earlier question left pending does not belong to this answer.
-        LanguageChangeRequest.clear()
+        PendingRequests.clear()
         try:
             device_context = self._device_context(client_id)
             chat_response: ChatbotResponse = await self._chatbot.ask_async(device_context + question)

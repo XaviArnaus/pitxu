@@ -10,10 +10,11 @@ from support import *  # noqa: F401,F403
 from pitxu.lib.objects.chatbot_response import ChatbotResponse
 from pitxu.lib.utils.text import Text
 from pitxu.lib.tooling.language_request import LanguageChangeRequest
+from pitxu.lib.tooling.pending_requests import PendingRequests
 
-Base = methods_of("pitxu/lib/interaction/reactions.py", ["react_on_answer"],
+Base = methods_of("pitxu/lib/interaction/reactions.py", ["react_on_answer", "_react_on_power_request"],
                   {"ChatbotResponse": ChatbotResponse, "Text": Text, "full_stack": lambda: "",
-                   "LanguageChangeRequest": LanguageChangeRequest})
+                   "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests})
 
 
 class Config:

@@ -3,6 +3,7 @@ from pyxavi import Config, Dictionary
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.abstract.command import Command
 from pitxu.lib.interaction.interaction import Interaction
+from pitxu.lib.tooling.pending_requests import PendingRequests
 from pitxu.lib.utils.device_monitor import DeviceMonitor
 from pitxu.lib.hardware import DisplayControl
 
@@ -212,7 +213,9 @@ class SystemPowerManagement(PyXavi, Command):
         Beware: This will immediately power off the machine.
         Ask always for confirmation before calling this method.
         '''
-        # We fake this command, so that the `main` can handle the actual shutdown
+        # We fake this command, so that the `main` can handle the actual shutdown. The request is left for the answer: the chatbot
+        #   may call other tools after this one, and then the history of calls does not have it.
+        PendingRequests.set("shutdown_local_machine")
         return True
 
     def reboot_local_machine(self):
@@ -222,14 +225,16 @@ class SystemPowerManagement(PyXavi, Command):
         Beware: This will immediately reboot the machine.
         Ask always for confirmation before calling this method.
         '''
-        # We fake this command, so that the `main` can handle the actual reboot
+        # We fake this command, so that the `main` can handle the actual reboot (see the shutdown for the request).
+        PendingRequests.set("reboot_local_machine")
         return True
     
     def restart_system(self):
         '''
         Restart the system services without rebooting the machine.
         '''
-        # We fake this command, so that the `main` can handle the actual restart
+        # We fake this command, so that the `main` can handle the actual restart (see the shutdown for the request).
+        PendingRequests.set("restart_system")
         return True
     
     def callback_battery_level(self, log: logging, interaction: Interaction, value: any, args: dict = None) -> None:

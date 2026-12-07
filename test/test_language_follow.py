@@ -2,6 +2,7 @@
 import logging
 import os
 import sys
+import time
 import types
 import unittest
 
@@ -10,6 +11,7 @@ from support import *  # noqa: F401,F403
 
 from test_remote_turns import Case, Host  # noqa: E402
 from pitxu.lib.tooling.language_request import LanguageChangeRequest  # noqa: E402
+from pitxu.lib.tooling.pending_requests import PendingRequests  # noqa: E402
 
 MAIN = "pitxu/main.py"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -102,7 +104,7 @@ def make_main(supported=("ca", "es", "en", "de"), language="en"):
 
     main = methods_of(MAIN, ["_language_change_requested", "_schedule_language_restart", "_check_language_restart",
                              "current_language", "_restart_for_language"], {
-        "LanguageChangeRequest": LanguageChangeRequest,
+        "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests,
         "time": types.SimpleNamespace(monotonic=clock), "threading": types.SimpleNamespace(Thread=FakeThread)})()
     LanguageChangeRequest.clear()
     main.LANGUAGE_RESTART_MIN_SECONDS, main.LANGUAGE_RESTART_QUIET_SECONDS, main.LANGUAGE_RESTART_MAX_SECONDS = 3.0, 3.0, 30.0
@@ -151,7 +153,7 @@ class RequestTests(unittest.TestCase):
     def test_an_old_request_is_not_of_this_answer(self):
         main = make_main()
         LanguageChangeRequest.set("de")
-        LanguageChangeRequest._at -= LanguageChangeRequest.MAX_AGE_SECONDS + 1
+        PendingRequests._requests[PendingRequests.LANGUAGE] = ("de", time.monotonic() - PendingRequests.MAX_AGE_SECONDS - 1)
         self.assertIsNone(main._language_change_requested())
 
 
