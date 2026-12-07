@@ -330,6 +330,43 @@ class BaseCompatibilityTests(Case):
         self.assertIsNone(post.call_args[1]["headers"])
 
 
+class SynthesizeTests(Case):
+    """ The voice has timeouts and retries like the other calls: a dead connection must not wait for the OS to give up. """
+
+    AUDIO = base64.b64encode(b"\x00\x00" * 4).decode()
+
+    def test_it_has_a_connect_and_a_read_timeout(self):
+        with mock.patch("requests.Session.post", return_value=Response({"status": "ok", "audio_bytes": self.AUDIO})) as post:
+            make_client().synthesize("hello")
+            make_client({"client.tts_timeout_seconds": 12}).synthesize("hello")
+        self.assertEqual(post.call_args_list[0][1]["timeout"], (3, 30))
+        self.assertEqual(post.call_args_list[1][1]["timeout"], (3, 12))
+
+    def test_a_transport_failure_is_retried_and_then_the_voice_arrives(self):
+        replies = [requests.exceptions.ConnectTimeout("no"), requests.exceptions.ConnectTimeout("no"),
+                   Response({"status": "ok", "audio_bytes": self.AUDIO})]
+        fake = FakeTime()
+        with mock.patch("requests.Session.post", side_effect=replies) as post, fake.patched():
+            result = make_client().synthesize("hello")
+        self.assertEqual((post.call_count, fake.sleeps), (3, [0.5, 1]))
+        self.assertEqual(len(result["audio_bytes"]), 4)
+
+    def test_without_a_voice_it_raises_after_the_budget_and_never_waits_for_ever(self):
+        fake = FakeTime()
+        with mock.patch("requests.Session.post", side_effect=requests.exceptions.ConnectTimeout("no")) as post, fake.patched():
+            with self.assertRaises(Exception) as caught:
+                make_client().synthesize("hello")
+        self.assertIn("Error during synthesis: timeout", str(caught.exception))
+        self.assertLessEqual(sum(fake.sleeps), 8)
+        self.assertGreater(post.call_count, 1)
+
+    def test_what_main_says_is_final(self):
+        with mock.patch("requests.Session.post", return_value=Response({"status": "error", "error": "no voice"})) as post:
+            with self.assertRaises(Exception):
+                make_client().synthesize("hello")
+        self.assertEqual(post.call_count, 1)
+
+
 class ConnectionReuseTests(Case):
     """ The calls share one session while the connection is in use, and a failed or idle one is not trusted. """
 

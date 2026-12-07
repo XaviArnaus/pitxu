@@ -811,9 +811,21 @@ class Interaction(PyXavi):
         self.process_pool.get_memory_manager().wait_for_busy_process_to_be_busy(SHARED_CHATBOT_BUSY)
         self.process_pool.get_memory_manager().wait_for_busy_process_to_idle(SHARED_CHATBOT_BUSY)
     
-    def wait_for_server_to_start_and_finish_networking(self):
-        self.process_pool.get_memory_manager().wait_for_busy_process_to_be_busy(SHARED_NETWORK_BUSY)
-        self.process_pool.get_memory_manager().wait_for_busy_process_to_idle(SHARED_NETWORK_BUSY)
+    def wait_for_server_to_start_and_finish_networking(self) -> bool:
+        """
+        Waits for the TTS process to start asking the server for the voice and to be done. Both waits have a limit: if the process
+        is gone or its flag is lost, the turn goes on (without voice) instead of waiting for ever and leaving the button dead.
+        The limit of the end is a bit over what the call itself can take (its read timeout and the retries, `client.tts_*`).
+        Returns True if the flag went up and down in time.
+        """
+        memory = self.process_pool.get_memory_manager()
+        start_limit = float(self._xconfig.get("client.tts_start_wait_seconds", 5))
+        if not memory.wait_for_busy_process_to_be_busy(SHARED_NETWORK_BUSY, timeout=start_limit):
+            return False
+        end_limit = float(self._xconfig.get("client.tts_timeout_seconds", 30)) \
+            + float(self._xconfig.get("client.retry_budget_seconds", 8)) \
+            + float(self._xconfig.get("client.connect_timeout_seconds", 3)) + 5
+        return memory.wait_for_busy_process_to_idle(SHARED_NETWORK_BUSY, timeout=end_limit)
     
     def wait_for_speaker_to_finish_speaking(self):
         self.process_pool.get_memory_manager().wait_for_busy_process_to_idle(SHARED_SPEAKER_BUSY)

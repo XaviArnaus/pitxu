@@ -88,6 +88,12 @@ client:
   # [Float] Seconds to wait for the answer of one chunk of audio. A chunk is a fraction of a second: if Main does not
   # answer in this time the link is dead, and waiting longer only freezes the button.
   audio_request_timeout_seconds: 4
+  # [Integer] Seconds that Main may take to synthesize the voice of an answer (the read timeout of `/synthesize`). The call also has
+  # `connect_timeout_seconds` and the `retry_budget_seconds` of the other calls. Without a voice the answer is shown, not said. Defaults to 30
+  tts_timeout_seconds: 30
+  # [Integer] Seconds that the turn waits for the voice process to start asking Main for the audio. If it does not, the answer goes
+  # on without voice instead of waiting for ever. Defaults to 5
+  tts_start_wait_seconds: 5
   # [Integer] Seconds of audio that may wait to be sent while the user speaks. If the network is so slow that it fills,
   # the turn is cancelled ("the network is too slow").
   audio_queue_seconds: 8
@@ -124,6 +130,10 @@ client:
   #   # Careful: on a quiet microphone (the Zero) normal speech peaks at 0.03-0.10, the same as the noises, so a value here
   #   # makes you raise your voice. Keep it off unless the logs show a clear gap between your speech and the noises.
   #   min_peak_level: 0.0
+  #   # How fast the threshold follows a noise that grows, per block (rms-vad: `adapt_up_rate`, its default is 0.0025, slow; it drops
+  #   # at once when the noise goes away). In a car (the engine, the road) a slow rise leaves the noise above the threshold: the
+  #   # speech never ends. Try 0.01 to 0.02. Too high and the threshold follows your own voice up and cuts the speech. 0: the default
+  #   adapt_up_rate: 0.0
   # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
   end_tail_seconds: 0.5
   # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.

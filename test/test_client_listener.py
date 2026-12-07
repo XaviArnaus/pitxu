@@ -162,6 +162,15 @@ class EventTests(Case):
         text = self.log.text("debug")
         self.assertIn("Level 0.050 to 0.800 in 3 blocks, threshold 0.700", text)
 
+    def test_the_rise_rate_of_the_threshold_reaches_the_library_only_when_it_is_set(self):
+        from unittest import mock
+        for rate, expected in ((None, None), (0.0, None), (0.015, 0.015)):
+            listener = ClientListener(on_speech_start=lambda pre: None, on_audio=lambda chunk: None, on_speech_end=lambda: None,
+                                      chunk_samples=CHUNK_SAMPLES, adapt_up_rate=rate)
+            with mock.patch.object(ClientListener, "_rms_vad", return_value="vad") as build:
+                listener._vad_factory(*listener._settings)
+            self.assertEqual(build.call_args[1], {"adapt_up_rate": expected}, rate)
+
     def test_the_timeout_of_the_vad_ends_the_speech_too(self):
         self.make([[Event("SPEECH_START", 0.8, pre_buffer=[])], [Event("SPEECH_TIMEOUT")]])
         self.feed_chunks(2)

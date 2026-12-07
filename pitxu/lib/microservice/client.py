@@ -36,6 +36,8 @@ class Client(PyXavi, MicroserviceBase):
     # A chunk is a fraction of a second of audio: if it does not go through in this time, the link is dead.
     DEFAULT_AUDIO_REQUEST_TIMEOUT_SECONDS: float = 4
     TRANSPORT_ERRORS: tuple = ("timeout", "unreachable")
+    # The most that the server may take to synthesize the voice of an answer (the read timeout of `/synthesize`).
+    DEFAULT_TTS_TIMEOUT_SECONDS: float = 30
 
     VERBOSE_DEBUG: bool = False
     URLLIB3_LIB_LOG_LEVEL: int = logging.INFO
@@ -243,9 +245,16 @@ class Client(PyXavi, MicroserviceBase):
         })
 
     def synthesize(self, text: str) -> dict:
+        """
+        The voice of a text. It has its own timeouts and retries, as every call of a turn: without them a connection that gets no
+        answer waits for the OS to give up (more than 2 minutes) and the answer is never said. It raises if there is no voice.
+        """
+        read = float(self._xconfig.get("client.tts_timeout_seconds", self.DEFAULT_TTS_TIMEOUT_SECONDS))
+        connect = min(float(self._xconfig.get("client.connect_timeout_seconds", self.DEFAULT_CONNECT_TIMEOUT_SECONDS)), read)
         # In `public` mode the server wants the token here too.
-        server_response = self._do_post_request(endpoint=self.ENDPOINT_SYNTHESIZE, data={"text": text},
-                                                headers=self._auth_headers())
+        server_response = self._retrying(lambda: self._request_json(
+            method="POST", endpoint=self.ENDPOINT_SYNTHESIZE, data={"text": text},
+            headers=self._auth_headers(), timeout=(connect, read)))
         if server_response.get("status", "ko") == "ok":
             audio_bytes = base64.b64decode(server_response.get("audio_bytes", ""))
             sample_rate = server_response.get("sample_rate", 22050)
@@ -254,4 +263,5 @@ class Client(PyXavi, MicroserviceBase):
                 "sample_rate": sample_rate
             }
         else:
-            raise Exception(f"Error during synthesis: {server_response.get('error', 'Unknown error')}")
+            detail = server_response.get("detail")
+            raise Exception(f"Error during synthesis: {server_response.get('error', 'Unknown error')}" + (f" ({detail})" if detail else ""))

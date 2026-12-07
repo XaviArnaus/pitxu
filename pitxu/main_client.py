@@ -826,10 +826,12 @@ class MainClient(BaseMain):
             guard_seconds=float(self._xconfig.get("client.echo_guard_seconds", 0.4)),
             # The VAD adapts its threshold to the room, so any sound a little above it is "speech": noises that never get
             #   this loud are dropped here, before they cost a round trip to Main. 0 (default) tells every speech.
-            min_peak_level=vad_setting("min_peak_level", 0.0))
+            min_peak_level=vad_setting("min_peak_level", 0.0),
+            # How fast the VAD's threshold follows a noise that grows (the library's default is 0.0025 per block, slow). 0: its default.
+            adapt_up_rate=vad_setting("adapt_up_rate", 0.0))
         self._listener.start()
         self._xlog.info(f"🎧 Listening by voice (threshold {self._listener._settings[0]}, release {self._listener._settings[2]}s, "
-                        f"minimum peak {self._listener._min_peak:g}): the trigger button wakes the Client up, and skips the listening.")
+                        f"minimum peak {self._listener._min_peak:g}, adapt up {self._listener._adapt_up_rate or 'default'}): the trigger button wakes the Client up, and skips the listening.")
 
     async def _initialize_chatbot(self):
         """

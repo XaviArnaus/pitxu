@@ -356,13 +356,17 @@ class SharedMemoryManager(PyXavi):
             self._xlog.error("Timeout reached while waiting for all processes to idle.")
             self._xlog.debug(f"Forced break after waiting for {waited}s for all processes to idle.")
     
-    def wait_for_busy_process_to_idle(self, memory_position: int, wait_forever: bool = True):
+    def wait_for_busy_process_to_idle(self, memory_position: int, wait_forever: bool = True, timeout: float = None) -> bool:
+        """
+        Waits until the flag is idle. `timeout` (seconds) gives up after that long, whatever `wait_forever` says.
+        Returns True if it is idle, False if it gave up.
+        """
         memory_position_name = self._map_index_to_flag.get(memory_position, "unknown")
         self._xlog.debug(f"Waiting for the process {memory_position_name} to idle. It's now: " + ("BUSY" if self.read_shared_memory_flag(memory_position) else "IDLE") + ".")
         start_time = time.monotonic()
         idle = DoorbellWaiter.wait_until(
             lambda: not self.read_shared_memory_flag(memory_position),
-            timeout=None if wait_forever else self.WAITING_FOR_QUEUES_TIMEOUT_SECONDS,
+            timeout=timeout if timeout is not None else (None if wait_forever else self.WAITING_FOR_QUEUES_TIMEOUT_SECONDS),
             polling_seconds=self.WAITING_SLEEP_SECONDS)
         waited = round(time.monotonic() - start_time, 3)
         if idle:
@@ -370,15 +374,23 @@ class SharedMemoryManager(PyXavi):
         else:
             self._xlog.error(f"Timeout reached while waiting for process {memory_position_name} to idle.")
             self._xlog.debug(f"Forced break after waiting for {waited}s for process {memory_position_name} to idle.")
+        return bool(idle)
     
-    def wait_for_busy_process_to_be_busy(self, memory_position: int):
+    def wait_for_busy_process_to_be_busy(self, memory_position: int, timeout: float = None) -> bool:
+        """ Waits until the flag is busy. `timeout` (seconds) gives up after that long. Returns True if it is busy, False if it gave up. """
         memory_position_name = self._map_index_to_flag.get(memory_position, "unknown")
         self._xlog.debug(f"Waiting for the process {memory_position_name} to be busy. It's now: " + ("BUSY" if self.read_shared_memory_flag(memory_position) else "IDLE") + ".")
         start_time = time.monotonic()
-        DoorbellWaiter.wait_until(
+        busy = DoorbellWaiter.wait_until(
             lambda: bool(self.read_shared_memory_flag(memory_position)),
+            timeout=timeout,
             polling_seconds=self.WAITING_SLEEP_SECONDS)
-        self._xlog.debug(f"The process {memory_position_name} is busy now. I've waited {round(time.monotonic() - start_time, 3)}s.")
+        waited = round(time.monotonic() - start_time, 3)
+        if busy:
+            self._xlog.debug(f"The process {memory_position_name} is busy now. I've waited {waited}s.")
+        else:
+            self._xlog.error(f"Timeout reached while waiting for process {memory_position_name} to be busy.")
+        return bool(busy)
     
     def force_all_flags_to_idle(self, is_closing=False):
         self._xlog.debug("Forcing all flags to idle.")

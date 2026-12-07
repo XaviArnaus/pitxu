@@ -43,7 +43,8 @@ class ClientListener:
                  threshold: float = DEFAULT_THRESHOLD, attack_seconds: float = DEFAULT_ATTACK_SECONDS,
                  release_seconds: float = DEFAULT_RELEASE_SECONDS, chunk_samples: int = DEFAULT_CHUNK_SAMPLES,
                  queue_blocks: int = DEFAULT_QUEUE_BLOCKS, logger=None, clock: callable = None, vad_factory: callable = None,
-                 should_skip: callable = None, guard_seconds: float = 0.0, min_peak_level: float = 0.0):
+                 should_skip: callable = None, guard_seconds: float = 0.0, min_peak_level: float = 0.0,
+                 adapt_up_rate: float = None):
         """
         Args:
             on_speech_start, on_audio, on_speech_end: What is told (see the top of this file), from the worker thread.
@@ -76,7 +77,8 @@ class ClientListener:
         self._log = logger
         self._clock = clock or time.monotonic
         self._settings = (float(threshold), float(attack_seconds), float(release_seconds), int(sample_rate), int(chunk_samples))
-        self._vad_factory = vad_factory or self._rms_vad
+        self._adapt_up_rate = float(adapt_up_rate) if adapt_up_rate else None
+        self._vad_factory = vad_factory or self._build_rms_vad
         self._vad = None
 
         self._queue: queue.Queue = queue.Queue(maxsize=max(int(queue_blocks), 1))
@@ -339,11 +341,15 @@ class ClientListener:
         except Exception as e:
             self._warn(f"A listener callback failed: {e!r}")
 
+    def _build_rms_vad(self, threshold, attack, release, sample_rate, chunk_samples):
+        return self._rms_vad(threshold, attack, release, sample_rate, chunk_samples, adapt_up_rate=self._adapt_up_rate)
+
     @staticmethod
-    def _rms_vad(threshold, attack, release, sample_rate, chunk_samples):
+    def _rms_vad(threshold, attack, release, sample_rate, chunk_samples, adapt_up_rate=None):
         from rms_vad import RmsVAD, VADConfig
+        extra = {"adapt_up_rate": adapt_up_rate} if adapt_up_rate else {}
         return RmsVAD(VADConfig(threshold=threshold, attack=attack, release=release, sample_rate=sample_rate,
-                                chunk_size=chunk_samples))
+                                chunk_size=chunk_samples, **extra))
 
     def _debug(self, message: str):
         if self._log is not None:

@@ -115,20 +115,28 @@ class TextToSpeech(Xprocess):
         else:
             self._log_debug("Getting audio data from the server")
 
+            # What an earlier answer left must never be played for this one if the server does not give the voice.
+            self._last_gathered_audio = b""
             self.set_communication_busy()
+            try:
+                audio_data = self._client.synthesize(text=text)
+                audio_bytes = audio_data.get("audio_bytes", b"")
+                sample_rate = audio_data.get("sample_rate", self.DEFAULT_SAMPLERATE)
 
-            audio_data = self._client.synthesize(text=text)
-            audio_bytes = audio_data.get("audio_bytes", b"")
-            sample_rate = audio_data.get("sample_rate", self.DEFAULT_SAMPLERATE)
-
-            self._last_gathered_audio = audio_bytes
-
-            self.unset_communication_busy()
+                self._last_gathered_audio = audio_bytes
+            finally:
+                # The turn waits for this flag: a failure that left it up would leave the device waiting for ever.
+                self.unset_communication_busy()
     
     def write_audio_to_output_stream(self):
 
         # An old request (a press that came too late for the previous speech) must never cut this one.
         self.write_shared_memory_flag(SHARED_SPEECH_INTERRUPT_REQUESTED, False)
+
+        if not self._xconfig.get("text-to-speech.mock", True) and (self._last_gathered_audio is None or len(self._last_gathered_audio) == 0):
+            # The voice could not be gathered (the server did not answer): nothing to play, the answer is shown only.
+            self._xlog.warning("🟠 There is no audio to play: the voice of this answer could not be gathered.")
+            return
 
         if self._xconfig.get("text-to-speech.mock", True):
             self._xlog.warning("Mocking TTS by Config. It would be playing [" + str(len(self._last_gathered_audio)) + "] bytes of audio.")
