@@ -151,6 +151,17 @@ class EventTests(Case):
         # The last block above the threshold (0.7) was the second one, at 2.0 s; the end came at 5.0 s.
         self.assertIn("quiet for 3.0s (release 1.2s)", self.log.text("info"))
 
+    def test_the_level_is_traced_while_a_speech_lasts(self):
+        now = [0.0]
+        self.make([[Event("SPEECH_START", 0.8, pre_buffer=[])]] + [[] for _ in range(6)], clock=lambda: now[0])
+        self.listener.listen()
+        for level in (0.8, 0.05, 0.4, 0.02, 0.3, 0.1, 0.2):
+            now[0] += 0.25
+            self.vad.current_level = level
+            self.listener.feed(b"z" * 8); self.work()
+        text = self.log.text("debug")
+        self.assertIn("Level 0.050 to 0.800 in 3 blocks, threshold 0.700", text)
+
     def test_the_timeout_of_the_vad_ends_the_speech_too(self):
         self.make([[Event("SPEECH_START", 0.8, pre_buffer=[])], [Event("SPEECH_TIMEOUT")]])
         self.feed_chunks(2)

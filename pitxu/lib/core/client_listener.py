@@ -91,6 +91,7 @@ class ClientListener:
         self._peak = 0.0
         self._speech_began = 0.0
         self._last_loud = 0.0
+        self._trace, self._trace_at = (float("inf"), 0.0, 0), 0.0
         self._window_began = 0.0
         self._window = {}
 
@@ -221,10 +222,29 @@ class ClientListener:
         threshold = getattr(self._vad, "threshold", None)
         if self._speaking and isinstance(level, (int, float)) and isinstance(threshold, (int, float)) and level >= threshold:
             self._last_loud = self._clock()
+        self._trace_level(level, threshold)
         if not self._speaking:
             level = getattr(self._vad, "current_level", None)
             if isinstance(level, (int, float)):
                 self._window["noise_peak"] = max(self._window.get("noise_peak", 0.0), float(level))
+
+    TRACE_SECONDS = 0.5
+
+    def _trace_level(self, level, threshold):
+        """
+        While a speech lasts, one line of the log every `TRACE_SECONDS` with the quietest and the loudest block of that time and the
+        threshold of the VAD: it tells whether a speech that is cut had a voice under the threshold, or the threshold went up.
+        """
+        if not self._speaking or not isinstance(level, (int, float)):
+            return
+        low, high, count = self._trace
+        self._trace = (min(low, level), max(high, level), count + 1)
+        now = self._clock()
+        if now - self._trace_at >= self.TRACE_SECONDS:
+            low, high, count = self._trace
+            self._debug(f"Level {low:.3f} to {high:.3f} in {count} blocks, threshold "
+                        f"{threshold:.3f}" if isinstance(threshold, (int, float)) else f"Level {low:.3f} to {high:.3f}")
+            self._trace, self._trace_at = (float("inf"), 0.0, 0), now
 
     def _on_event(self, event):
         kind = getattr(event.type, "name", event.type)
@@ -232,6 +252,7 @@ class ClientListener:
         if kind == "SPEECH_START":
             self._speaking, self._peak, self._speech_began = True, level, self._clock()
             self._last_loud = self._speech_began
+            self._trace, self._trace_at = (float("inf"), 0.0, 0), self._speech_began
             self._ignoring = False
             self._held_pre, self._held_chunks = list(getattr(event, "pre_buffer", None) or []), []
             self._confirmed = self._min_peak <= 0 or level >= self._min_peak
