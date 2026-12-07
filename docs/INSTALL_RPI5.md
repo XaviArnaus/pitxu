@@ -229,6 +229,10 @@ Pitxu is designed as a 2-channel display interaction: One for foreground notific
 - Clear and fast. Touchscreen not yet used. Behaves as a main Linux display, and Pitxu interacts via it's framebuffer.
 - Uses DSI interface, the RPi5 has 2. The provider recommends the one most far from the USB connections. The DSI interface Frees up GPIO connections. The Touchscreen is ignored ATM, maybe future features for Pitxu.
 - https://www.waveshare.com/wiki/5inch_DSI_LCD_(C)
+- The DSI uses framebuffer, as the rest of the SO. Then the blinking terminal cursor is shown over the image delivered. To turn it off, there is a command ran at display startup that does that (see `FramebufferScreen` class). It needs to be ran as `root`, and as long as the app runs as a service by the system normal user, we need to add the user inside the `sudoers`, so it does not ask the password during the start (which fails and the cursor is not removed). Add the following line at the end of the file after running `sudo visudo`
+```
+$USER ALL=(ALL) NOPASSWD: ALL
+```
 
 ### Setup PWM case fans
 
