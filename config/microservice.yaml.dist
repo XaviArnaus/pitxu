@@ -121,7 +121,9 @@ client:
   #   # "speech". With this, a speech is only sent to Main once it gets this loud (its "peak level" in the logs, 0 to 1);
   #   # a sound that ends, or lasts over 4 seconds, below it is dropped on the Client ("Noise ignored" in the log). The
   #   # logs of your speech and of the noises that came out empty tell the value: between them. 0 disables it. Defaults to 0
-  #   min_peak_level: 0.07
+  #   # Careful: on a quiet microphone (the Zero) normal speech peaks at 0.03-0.10, the same as the noises, so a value here
+  #   # makes you raise your voice. Keep it off unless the logs show a clear gap between your speech and the noises.
+  #   min_peak_level: 0.0
   # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
   end_tail_seconds: 0.5
   # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.
