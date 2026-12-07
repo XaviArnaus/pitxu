@@ -90,6 +90,7 @@ class ClientListener:
         self._speaking = False
         self._peak = 0.0
         self._speech_began = 0.0
+        self._last_loud = 0.0
         self._window_began = 0.0
         self._window = {}
 
@@ -215,6 +216,11 @@ class ClientListener:
         self._window["blocks"] = self._window.get("blocks", 0) + 1
         for event in self._vad.feed(chunk):
             self._on_event(event)
+        # For the log of the end of a speech: when the sound was last above the threshold of the VAD.
+        level = getattr(self._vad, "current_level", None)
+        threshold = getattr(self._vad, "threshold", None)
+        if self._speaking and isinstance(level, (int, float)) and isinstance(threshold, (int, float)) and level >= threshold:
+            self._last_loud = self._clock()
         if not self._speaking:
             level = getattr(self._vad, "current_level", None)
             if isinstance(level, (int, float)):
@@ -225,6 +231,7 @@ class ClientListener:
         level = float(getattr(event, "rms_level", 0.0) or 0.0)
         if kind == "SPEECH_START":
             self._speaking, self._peak, self._speech_began = True, level, self._clock()
+            self._last_loud = self._speech_began
             self._ignoring = False
             self._held_pre, self._held_chunks = list(getattr(event, "pre_buffer", None) or []), []
             self._confirmed = self._min_peak <= 0 or level >= self._min_peak
@@ -263,7 +270,10 @@ class ClientListener:
                            f"threshold {self._threshold_now()}.")
                 return
             self._window["utterances"] = self._window.get("utterances", 0) + 1
-            self._info(f"Speech ends ({kind}): {took:.1f}s, peak level {self._peak:.2f}, threshold {self._threshold_now()}.")
+            # `quiet` is how long the sound was below the threshold when the VAD ended the speech: it should be the release.
+            quiet = self._clock() - self._last_loud
+            self._info(f"Speech ends ({kind}): {took:.1f}s, peak level {self._peak:.2f}, threshold {self._threshold_now()}, "
+                       f"quiet for {quiet:.1f}s (release {self._settings[2]:g}s).")
             self._call(self._on_speech_end)
 
     def _tell_the_start(self):

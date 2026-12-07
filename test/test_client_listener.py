@@ -137,6 +137,20 @@ class EventTests(Case):
             self.listener.feed(b"z" * 8); self.work()
         self.assertIn("Speech ends (SPEECH_END): 2.0s, peak level 0.95, threshold 0.70", self.log.text("info"))
 
+    def test_the_end_tells_how_long_the_sound_was_below_the_threshold(self):
+        # Diagnosis of a speech that is cut: the silence that the VAD waited for must be the release.
+        now = [0.0]
+        self.make([[Event("SPEECH_START", 0.8, pre_buffer=[])], [Event("AUDIO", 0.95, chunk=b"c")], [], [], [Event("SPEECH_END")]],
+                  clock=lambda: now[0])
+        self.listener.listen()
+        levels = [0.8, 0.9, 0.1, 0.1, 0.1]
+        for level in levels:
+            now[0] += 1.0
+            self.vad.current_level = level
+            self.listener.feed(b"z" * 8); self.work()
+        # The last block above the threshold (0.7) was the second one, at 2.0 s; the end came at 5.0 s.
+        self.assertIn("quiet for 3.0s (release 1.2s)", self.log.text("info"))
+
     def test_the_timeout_of_the_vad_ends_the_speech_too(self):
         self.make([[Event("SPEECH_START", 0.8, pre_buffer=[])], [Event("SPEECH_TIMEOUT")]])
         self.feed_chunks(2)
