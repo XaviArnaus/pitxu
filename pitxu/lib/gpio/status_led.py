@@ -50,7 +50,7 @@ DEFAULT_STATES: dict[str, dict] = {
     "starting": {"color": "green", "mode": MODE_BLINK},
     "restarting": {"color": "green", "mode": MODE_BLINK},
     "chatbot": {"color": "green", "mode": MODE_BLINK},
-    "network": {"color": "green", "mode": MODE_BLINK},
+    "network": {"color": "green", "mode": MODE_STILL},
     "ok": {"color": "green", "mode": MODE_STILL},
 }
 

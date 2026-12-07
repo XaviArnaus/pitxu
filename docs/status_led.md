@@ -9,7 +9,7 @@ The RGB LED of the Whisplay HAT shows what the Client is doing. Only the Client 
 | starting | configurable | the application is starting |
 | restarting | configurable | waiting for Main to restart (language change) |
 | chatbot | green, blinking | chatbot busy |
-| network | green, blinking | network busy |
+| network | green, still | network busy (set `mode: blink` to follow it) |
 | ok | green, still | idle (or `off` with `gpio.leds.off_when_idle`) |
 
 Priority: error > connection > starting > restarting > chatbot > network > ok. Colours and modes are in `gpio.leds.states` (`config/gpio.yaml.dist`).

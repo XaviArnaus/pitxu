@@ -129,7 +129,7 @@ gpio:
       restarting: {color: green, mode: blink}
       # The chatbot works on the answer.
       chatbot: {color: green, mode: blink}
-      # The network works: the audio, the answer, the voice.
-      network: {color: green, mode: blink}
+      # The network works (the audio, the voice): still, as when idle. Only the chatbot blinks. Use `blink` to follow the network too.
+      network: {color: green, mode: still}
       # Nothing of the above.
       ok: {color: green, mode: still}
