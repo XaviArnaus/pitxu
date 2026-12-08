@@ -10,10 +10,12 @@ from pitxu.lib.abstract.pyxavi import PyXavi
 #
 # What it shows comes from INPUTS, each one on or off (see INPUTS). The ones that win, in this order, are the STATES:
 #
+#   closing_failed  a step of the closing failed (the application goes on closing)                red, blinking
+#   closing      the application is closing                                                       magenta, blinking
 #   error        something that the user has to know (a part that failed and recovered)           red, blinking
 #   connection   the calls to Main are failing                                                    blue, blinking
-#   starting     the application is loading                                                       green, blinking
-#   restarting   Main restarts on purpose and the device waits for it (a language change)         green, blinking
+#   starting     the application is loading                                                       magenta, blinking
+#   restarting   Main restarts on purpose and the device waits for it (a language change)         magenta, blinking
 #   chatbot      the chatbot is working on the answer                                             green, blinking
 #   network      the network is working (the audio, the answer, the voice)                        green, blinking
 #   ok           nothing of the above                                                             green, still
@@ -23,9 +25,11 @@ from pitxu.lib.abstract.pyxavi import PyXavi
 # What every state looks like (colour and mode) is in the config (`gpio.leds.states`).
 #
 # Before the application starts, and after it stopped, systemd paints the LED (bin/pitxu-led, config/system/pitxu.service).
+# Magenta is for the application starting and closing: a magenta that blinks and does not end is a closing that is stuck, and
+#   systemd ends it (the timeout) with the red that it paints. A closing that failed leaves the LED red and the exit code is not 0.
 
 # Highest priority first. `ok` is what is left.
-STATE_PRIORITY: tuple = ("error", "connection", "starting", "restarting", "chatbot", "network")
+STATE_PRIORITY: tuple = ("closing_failed", "closing", "error", "connection", "starting", "restarting", "chatbot", "network")
 STATE_OK: str = "ok"
 INPUTS: tuple = STATE_PRIORITY + ("idle",)
 
@@ -45,10 +49,12 @@ COLORS: dict[str, tuple] = {
 }
 
 DEFAULT_STATES: dict[str, dict] = {
+    "closing_failed": {"color": "red", "mode": MODE_BLINK},
+    "closing": {"color": "magenta", "mode": MODE_BLINK},
     "error": {"color": "red", "mode": MODE_BLINK},
     "connection": {"color": "blue", "mode": MODE_BLINK},
-    "starting": {"color": "green", "mode": MODE_BLINK},
-    "restarting": {"color": "green", "mode": MODE_BLINK},
+    "starting": {"color": "magenta", "mode": MODE_BLINK},
+    "restarting": {"color": "magenta", "mode": MODE_BLINK},
     "chatbot": {"color": "green", "mode": MODE_BLINK},
     "network": {"color": "green", "mode": MODE_STILL},
     "ok": {"color": "green", "mode": MODE_STILL},

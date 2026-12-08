@@ -53,7 +53,7 @@ def make(device=None, **config) -> StatusLed:
     return led
 
 
-GREEN, BLUE, RED = (0, 1, 0), (0, 0, 1), (1, 0, 0)
+GREEN, BLUE, RED, MAGENTA = (0, 1, 0), (0, 0, 1), (1, 0, 0), (1, 0, 1)
 
 
 class ResolveTests(unittest.TestCase):
@@ -62,7 +62,7 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(resolve_state(set()), "ok")
 
     def test_the_priority_of_the_states(self):
-        order = ["error", "connection", "starting", "restarting", "chatbot", "network"]
+        order = ["closing_failed", "closing", "error", "connection", "starting", "restarting", "chatbot", "network"]
         for index, state in enumerate(order):
             self.assertEqual(resolve_state(set(order[index:])), state)
 
@@ -95,6 +95,26 @@ class ShowTests(unittest.TestCase):
             ("blink", BLUE, 0.5, 0.5),
             ("blink", RED, 0.5, 0.5),
         ])
+
+    def test_starting_restarting_and_closing_are_magenta_blinking_and_a_failed_closing_is_red(self):
+        for name in ("starting", "restarting", "closing"):
+            device = Device()
+            led = make(device)
+            led.set_input(name, True)
+            self.assertEqual(device.calls, [("blink", MAGENTA, 0.5, 0.5)], name)
+        device = Device()
+        led = make(device)
+        led.set_input("closing", True)
+        led.set_input("closing_failed", True)
+        self.assertEqual(device.calls[-1], ("blink", RED, 0.5, 0.5))
+
+    def test_closing_wins_over_what_the_application_was_doing(self):
+        device = Device()
+        led = make(device)
+        for name in ("connection", "error", "chatbot", "starting"):
+            led.set_input(name, True)
+        led.set_input("closing", True)
+        self.assertEqual((led.state, device.calls[-1]), ("closing", ("blink", MAGENTA, 0.5, 0.5)))
 
     def test_the_first_state_is_shown_when_the_first_input_changes_it(self):
         device = Device()

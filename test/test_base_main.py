@@ -384,7 +384,7 @@ class ClientClosingTests(unittest.TestCase):
             return run
 
         holder_class = methods_of(CLIENT_FILES, ["close_nicely", "_safe_step", "_before_closing_resources", "_closing_steps",
-                                                 "_common_closing_steps", "_clear_displays_and_wait", "clear_displays"], {
+                                                 "_common_closing_steps", "_clear_displays_and_wait", "clear_displays", "_release_status_led", "_led_input"], {
             "EmojiStats": types.SimpleNamespace(flush=step("emoji stats")),
             "DoorbellWaiter": types.SimpleNamespace(close=step("doorbell")),
             "SystemReader": types.SimpleNamespace(process_rss=lambda scale=1: 1, MEGABYTES=1),
@@ -392,6 +392,8 @@ class ClientClosingTests(unittest.TestCase):
         })
         holder = holder_class()
         holder.CLOSING_SEQUENCE = class_constant(BASE, "CLOSING_SEQUENCE")
+        holder.CLOSING_FAILED_EXIT_CODE = class_constant(BASE, "CLOSING_FAILED_EXIT_CODE")
+        holder._closing_failed = False
         memory_manager = types.SimpleNamespace(close=step("shared memory"))
         holder._interaction = types.SimpleNamespace(
             unset_chatbot_busy=step("chatbot busy"), unmute_microphone=step("microphone unmute"),
@@ -405,7 +407,7 @@ class ClientClosingTests(unittest.TestCase):
         holder._scheduler = types.SimpleNamespace(shutdown=step("scheduler"))
         holder._turn = types.SimpleNamespace(close=step("client turn"))
         holder._listener = None           # push to talk: there is no listener to stop
-        holder._status_led = types.SimpleNamespace(close=step("status led"))
+        holder._status_led = types.SimpleNamespace(close=step("status led"), set_input=lambda name, active: calls.append(("led", name, active)))
         holder._restart_cancelled = types.SimpleNamespace(set=step("restart wait cancelled"))
         for name, value in only.items():
             setattr(holder, name, value)
@@ -425,7 +427,10 @@ class ClientClosingTests(unittest.TestCase):
         calls = []
         with self.assertRaises(SystemExit):
             self.holder(calls).close_nicely()
-        self.assertEqual(calls, ["scheduler",
+        self.assertEqual(calls, [
+                                 # The LED says "closing" before anything else, and goes on saying it until the end.
+                                 ("led", "closing", True),
+                                 "scheduler",
                                  # A wait for Main to restart is given up, and a turn in course is given back to Main
                                  #   before anything it needs is closed.
                                  "restart wait cancelled", "client turn",
@@ -433,10 +438,46 @@ class ClientClosingTests(unittest.TestCase):
                                  "idle mode off",
                                  # The displays are cleared and their processes done with it before the processes finish.
                                  "displays cleared", "wait queues", "wait processes",
-                                 # The LED is left off before the rest is released (systemd paints it next).
-                                 "status led",
                                  "processes and queues",
-                                 "shared memory", "interaction", "doorbell"])
+                                 "shared memory", "interaction", "doorbell",
+                                 # The LED is the last thing: it is left off (systemd paints what comes next).
+                                 "status led"])
+
+    def test_a_step_that_fails_while_closing_makes_the_led_red_and_the_exit_code_2(self):
+        calls = []
+        holder = self.holder(calls)
+        def broken(): raise RuntimeError("stuck pipe")
+        holder._input_stream = types.SimpleNamespace(close=broken)
+        holder._buttons = types.SimpleNamespace(close=broken)
+        with self.assertRaises(SystemExit) as raised:
+            holder.close_nicely()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(("led", "closing_failed", True), calls)
+        # Everything else was released, and the LED was not turned off: it stays red until the process ends.
+        self.assertIn("doorbell", calls)
+        self.assertNotIn("status led", calls)
+
+    def test_a_failure_while_the_application_is_active_is_not_a_failed_closing(self):
+        calls = []
+        holder = self.holder(calls)
+        def broken(): raise RuntimeError("night task")
+        self.assertIsNone(holder._safe_step("night task", broken))
+        self.assertFalse(holder._closing_failed)
+        self.assertNotIn(("led", "closing_failed", True), calls)
+
+    def test_a_closing_that_went_well_exits_with_0_and_leaves_the_led_off(self):
+        calls = []
+        with self.assertRaises(SystemExit) as raised:
+            self.holder(calls).close_nicely()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertNotIn(("led", "closing_failed", True), calls)
+
+    def test_without_the_final_exit_a_failed_closing_still_leaves_the_led_red(self):
+        calls = []
+        holder = self.holder(calls)
+        holder._buttons = types.SimpleNamespace(close=lambda: (_ for _ in ()).throw(RuntimeError("x")))
+        holder.close_nicely(avoid_final_exit=True)
+        self.assertNotIn("status led", calls)
 
     def test_the_client_does_not_summarize_the_shared_conversation_when_it_closes(self):
         calls = []

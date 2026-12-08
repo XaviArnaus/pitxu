@@ -54,6 +54,8 @@ class BaseMain(PyXavi):
     _shared_memory_monitor = None
     # The RGB LED that tells in one look how the application is (see StatusLed). Only the application that has one creates it.
     _status_led = None
+    # A step of the closing failed (see `_safe_step`).
+    _closing_failed: bool = False
 
     # When (and how long paused by the speech) the user last interacted, and where the countdown bar is.
     _last_interaction_datetime: datetime = None
@@ -105,7 +107,6 @@ class BaseMain(PyXavi):
         "lists database",
         "idle mode",
         "displays clearing",
-        "status led",
         "chatbot session manager",
         "server",
         "capture handler",
@@ -235,6 +236,21 @@ class BaseMain(PyXavi):
             self._status_led = None
             self._xlog.warning(f"🟠 The status LED could not start, the application goes on without it: {e}")
         return self._status_led
+
+    # Exit code of an application whose closing had a step that failed (0 otherwise). It is not 1, that systemd takes as a success.
+    CLOSING_FAILED_EXIT_CODE: int = 2
+
+    def _release_status_led(self):
+        """
+        The last thing of the closing: the LED has said `closing` all along. A closing that went well leaves it off and releases
+        its pins (what shows next is systemd's); one that failed leaves it as it is (red, blinking) until the process ends.
+        """
+        if self._status_led is None:
+            return
+        if self._closing_failed:
+            self._xlog.warning("🟠 A step of the closing failed: the LED stays red until the process ends.")
+            return
+        self._safe_step("status led", self._status_led.close)
 
     def _led_input(self, name: str, active: bool) -> None:
         """ An input of the LED (see StatusLed.INPUTS). Nothing if there is no LED, and never an error. """
@@ -412,6 +428,10 @@ class BaseMain(PyXavi):
         except (Exception, RuntimeError) as e:
             self._xlog.error(f"🛑 Error in [{name}]: {type(e).__name__}: {e}")
             self._log_debug(full_stack())
+            if not self._is_pitxu_active:
+                # It failed while closing: the LED says so (red, blinking) and the exit code will not be 0.
+                self._closing_failed = True
+                self._led_input("closing_failed", True)
             return None
 
     def _finish_processes_and_queues(self):
@@ -1199,9 +1219,7 @@ class BaseMain(PyXavi):
             "displays clearing": self._interaction.clear_device,
             "processes and queues": self._finish_processes_and_queues,
         }
-        # The LED is left off (what shows next is systemd's) and its pins released.
-        if self._status_led is not None:
-            steps["status led"] = self._status_led.close
+        # (The LED is not here: it says "closing" until the very end, see `_release_status_led()`.)
         # Nothing should react to a button while everything else is released.
         if self._buttons is not None:
             steps["buttons"] = self._buttons.close
@@ -1230,6 +1248,10 @@ class BaseMain(PyXavi):
         
         # Mark as not active anymore, so the rest of the app can see the state
         self._is_pitxu_active = False
+
+        # Something is happening, and it may take a while (the summary of the conversation): the LED says it. It goes on
+        #   until the last step, so a closing that gets stuck is a LED that never stops blinking.
+        self._led_input("closing", True)
 
         sw_closing = self._stopwatch.continue_or_start(name="closing")
         self._log_debug("Closing nicely...")
@@ -1284,6 +1306,9 @@ class BaseMain(PyXavi):
 
         self._xlog.debug("⏱️  Closed: " + str(self._stopwatch.stop(sw_closing)))
 
+        # Everything is released: now the LED, the last thing to say anything.
+        self._release_status_led()
+
         # Here comes anything that we want to do before leaving
         try:
             self._xlog.info("⏱️  Final Stopwatch report:\n" + self._stopwatch.stop_and_report())
@@ -1299,7 +1324,7 @@ class BaseMain(PyXavi):
 
         # And now, simply exit
         self._xlog.info("Exiting now. Goodbye!")
-        sys.exit(0)
+        sys.exit(self.CLOSING_FAILED_EXIT_CODE if self._closing_failed else 0)
 
     def persist_state(self):
 

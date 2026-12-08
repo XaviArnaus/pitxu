@@ -115,8 +115,8 @@ gpio:
     off_when_idle: False
     # [Float] How long the LED shows `error` once a part reports one (the ones that fail and recover by themselves).
     error_seconds: 10
-    # [Dict] What every state looks like. The winner is the first of this list that is on: error, connection, starting,
-    #   restarting, chatbot, network; `ok` when none is. Colour: red, green, blue, yellow, cyan, magenta, white (or three 0 and 1,
+    # [Dict] What every state looks like. The winner is the first of this list that is on: closing_failed, closing, error,
+    #   connection, starting, restarting, chatbot, network; `ok` when none is. Colour: red, green, blue, yellow, cyan, magenta, white (or three 0 and 1,
     #   like [1, 0, 1]). Mode: still, blink or off. What is not here has the value of this example.
     states:
       # A part failed and recovered. Also, the application is not what it should.
@@ -124,9 +124,13 @@ gpio:
       # The calls to Main fail (the connection health is above 0).
       connection: {color: blue, mode: blink}
       # The application loads, until the greeting is said.
-      starting: {color: green, mode: blink}
+      starting: {color: magenta, mode: blink}
       # Main restarts on purpose (a language change) and the device waits for it.
-      restarting: {color: green, mode: blink}
+      restarting: {color: magenta, mode: blink}
+      # The application closes. If it blinks and does not end, the closing is stuck (systemd ends it after its timeout, in red).
+      closing: {color: magenta, mode: blink}
+      # A step of the closing failed. The application goes on closing and leaves with exit code 2.
+      closing_failed: {color: red, mode: blink}
       # The chatbot works on the answer.
       chatbot: {color: green, mode: blink}
       # The network works (the audio, the voice): still, as when idle. Only the chatbot blinks. Use `blink` to follow the network too.

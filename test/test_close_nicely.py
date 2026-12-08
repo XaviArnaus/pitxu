@@ -15,7 +15,7 @@ from support import *  # noqa: F401,F403
 
 # Where the closing lives: the parent class (the frame and what every application releases) and Main (what only it has).
 FILES = MAIN_FILES
-METHODS = ["close_nicely", "_safe_step", "_before_closing_resources", "_closing_steps", "_common_closing_steps"]
+METHODS = ["close_nicely", "_safe_step", "_before_closing_resources", "_closing_steps", "_common_closing_steps", "_release_status_led", "_led_input"]
 
 # What close_nicely() does, in order, when every resource exists (the name is what the fakes below record).
 FULL_ORDER = [
@@ -92,6 +92,8 @@ def build(calls, fail=None, execution_mode="local", **only):
     })
     holder = holder_class()
     holder.CLOSING_SEQUENCE = class_constant("pitxu/lib/core/base_main.py", "CLOSING_SEQUENCE")
+    holder.CLOSING_FAILED_EXIT_CODE = class_constant("pitxu/lib/core/base_main.py", "CLOSING_FAILED_EXIT_CODE")
+    holder._closing_failed = False
 
     memory_manager = types.SimpleNamespace(close=step("shared memory"))
     holder._interaction = types.SimpleNamespace(

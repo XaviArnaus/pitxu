@@ -100,6 +100,7 @@ class NightTasksTests(unittest.TestCase):
         Holder = methods_of(MAIN_FILES, ["do_at_night_tasks", "_safe_step"], {
             "EmojiStats": FakeEmojiStats, "full_stack": lambda: ""})
         holder = Holder()
+        holder._is_pitxu_active = True
         holder._xconfig = cfg(tempfile.mkdtemp(), **overrides)
         holder._xlog = Log()
         holder._log_debug = lambda message: None
