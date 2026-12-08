@@ -623,11 +623,23 @@ class BaseMain(PyXavi):
         mark = self._last_interaction_datetime
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            if not self._is_pitxu_active or self._last_interaction_datetime != mark or self._interaction.is_interaction_busy():
+            if self._announcement_interrupted(mark):
                 self._log_debug("📝 Reminders held on screen, but something started: not going idle.")
                 return True
             time.sleep(0.25)
         return False
+
+    def _announcement_interrupted(self, mark) -> bool:
+        """
+        While an announcement is held on the screen: somebody took Pitxu over (the button, the trigger words, a turn of a Client,
+        somebody speaking or the chatbot answering) or the application is closing.
+
+        The speaker alone is not that: a Client that announces the same reminder asks Main for its voice, and that makes the
+        speaker busy for a moment. Taking it for a wake up left the screen as it was, with no idle mode to clear it.
+        """
+        if not self._is_pitxu_active or self._last_interaction_datetime != mark or self._remote_turn_active():
+            return True
+        return any(flag != "speaker" for flag in self._interaction.get_busy_interaction_flags())
 
     def _show_holding_bar_now(self, reason: str):
         """

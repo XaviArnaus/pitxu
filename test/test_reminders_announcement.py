@@ -158,7 +158,7 @@ class FakeScheduler:
 def app(due_list, active=True, hold=0):
     Holder = methods_of(MAIN_FILES, ["announce_due_reminders", "_announce_reminders",
                                      "_check_waiting_reminders", "_safe_step", "_go_idle_now", "_announcement_layout",
-                                     "_hold_announcement_on_screen", "_remote_turn_active"],
+                                     "_hold_announcement_on_screen", "_announcement_interrupted", "_remote_turn_active"],
                         {"full_stack": lambda: "", "time": FakeClock, "datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta})
     a = Holder()
     a._remote_turns = None
@@ -387,6 +387,21 @@ class WhenTests(unittest.TestCase):
         self.assertIn("flag down", names(a))
         a = app(ONE, hold=5)
         FakeClock.on_sleep = lambda now: setattr(a, "_is_pitxu_active", False)
+        a.announce_due_reminders()
+        self.assertNotIn("idle on", names(a))
+        self.assertIn("flag down", names(a))
+
+    def test_10f2_the_speaker_alone_is_not_somebody_waking_pitxu_up(self):
+        # A Client that announces the same reminder asks Main for its voice during the hold: the speaker is busy for a moment.
+        a = app(ONE, hold=5)
+        FakeClock.on_sleep = lambda now: a._interaction.busy.update(speaker=now < 3)
+        a.announce_due_reminders()
+        self.assertIn("idle on", names(a))
+        self.assertGreaterEqual(FakeClock.now, 5)  # the whole hold was waited
+
+    def test_10f3_a_turn_of_a_client_during_the_hold_keeps_the_screen_to_the_turn(self):
+        a = app(ONE, hold=5)
+        FakeClock.on_sleep = lambda now: setattr(a, "_remote_turns", Obj(has_turn=lambda: True))
         a.announce_due_reminders()
         self.assertNotIn("idle on", names(a))
         self.assertIn("flag down", names(a))

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 FILES = ["pitxu/main_client.py", "pitxu/lib/core/base_main.py"]
 NAMES = ["_on_main_status", "_free_for_an_announcement", "_check_announcements_from_main", "_announce_from_main",
-         "_announcement_layout", "_hold_announcement_on_screen", "_safe_step"]
+         "_announcement_layout", "_hold_announcement_on_screen", "_announcement_interrupted", "_safe_step"]
 
 ONE = {"id": "a-1", "spoken": "Reminder: check the oven.", "screen": "check the oven", "title": "Reminder", "count": 1}
 
@@ -48,7 +48,7 @@ def make(announcements=(), busy=False, announcing=False, turn=False, waiting=Fal
     holder.calls = calls
     holder._client = FakeClient(announcements, **client)
     holder._interaction = types.SimpleNamespace(
-        is_interaction_busy=lambda: busy, is_announcement_busy=lambda: announcing,
+        is_interaction_busy=lambda: busy, get_busy_interaction_flags=lambda: ["chatbot"] if busy else [], is_announcement_busy=lambda: announcing,
         set_idle_mode_off=record("idle off"), set_idle_mode_on=record("idle on"),
         wait_for_foreground_display_queue_to_empty=record("wait fg"), wait_for_busy_foreground_display_to_idle=record("wait fg idle"),
         wait_for_animation_display_queue_to_empty=record("wait anim"),
@@ -166,7 +166,7 @@ class TheAnnouncementTests(unittest.TestCase):
     def test_someone_who_wakes_the_device_up_during_the_hold_keeps_it_awake(self):
         holder = make([ONE], hold=5)
         # The button was pressed while it is held on the screen: a turn starts, so the device is busy.
-        holder._interaction.is_interaction_busy = lambda: any(call[0] == "say" for call in holder.calls)
+        holder._interaction.get_busy_interaction_flags = lambda: ["chatbot"] if any(call[0] == "say" for call in holder.calls) else []
         holder._announce_from_main(ONE)
         self.assertNotIn("idle on", names(holder))
         self.assertIn("flag down", names(holder))
