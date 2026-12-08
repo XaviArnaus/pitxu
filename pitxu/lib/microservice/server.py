@@ -129,10 +129,10 @@ class Server(PyXavi, MicroserviceBase):
                     registry=registry,
                     run_in_loop=lambda coroutine, timeout: asyncio.run_coroutine_threadsafe(coroutine, loop).result(timeout),
                     logger=self._xlog,
-                    announcements=params.get("client_announcements") if params.key_exists("client_announcements") else None)
+                    announcements=self._xparams.get("client_announcements") if self._xparams.key_exists("client_announcements") else None)
                 self.server.config['remote_turns'] = self.remote_turns
-                if params.key_exists("client_announcements"):
-                    self.server.config['client_announcements'] = params.get("client_announcements")
+                if self._xparams.key_exists("client_announcements"):
+                    self.server.config['client_announcements'] = self._xparams.get("client_announcements")
                 if registry.is_empty():
                     self._xlog.warning("🟠 The turns of the clients are available, but no client is registered: " +
                                        "create one with `bin/pitxu generate_token <client_id>`.")
