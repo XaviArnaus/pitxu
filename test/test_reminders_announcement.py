@@ -162,6 +162,7 @@ def app(due_list, active=True, hold=0):
                         {"full_stack": lambda: "", "time": FakeClock, "datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta})
     a = Holder()
     a._remote_turns = None
+    a._client_announcements = None
     a.calls = []
     a._xlog = Log()
     a._log_debug = lambda *x, **k: None
@@ -307,6 +308,22 @@ class WhenTests(unittest.TestCase):
         self.assertEqual(names(a)[-2:], ["idle on", "end listening"])
         self.assertTrue(any("Error announcing the reminders" in line for line in a._xlog.lines))
         self.assertTrue(a._reminders_announcing.acquire(blocking=False))  # the lock was released
+
+    def test_07b_what_was_said_is_left_for_the_clients_to_say_too(self):
+        from pitxu.lib.core.client_announcements import ClientAnnouncements
+        a = app(ONE)
+        a._client_announcements = ClientAnnouncements()
+        a.announce_due_reminders()
+        pending = a._client_announcements.pending()
+        self.assertEqual([(p["spoken"], p["screen"], p["title"]) for p in pending], [("SPOKEN", "SCREEN", "TITLE")])
+
+    def test_07c_a_speech_that_failed_is_not_left_for_the_clients(self):
+        from pitxu.lib.core.client_announcements import ClientAnnouncements
+        a = app(ONE)
+        a._client_announcements = ClientAnnouncements()
+        a._interaction.say_fails = True
+        a.announce_due_reminders()
+        self.assertEqual(a._client_announcements.pending(), [])
 
     def test_08_only_one_announcement_at_a_time(self):
         a = app(ONE)

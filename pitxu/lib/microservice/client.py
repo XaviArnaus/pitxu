@@ -143,6 +143,15 @@ class Client(PyXavi, MicroserviceBase):
         return self._retrying(lambda: self._turn_request("POST", f"turn/{turn_id}/cancel", {}, timeout=timeout),
                               budget=min(self._retry_budget(), self.CANCEL_RETRY_BUDGET_SECONDS))
 
+    def announcements(self) -> dict:
+        """ What Main announced that this device has to announce too: `ok` with `announcements` (a list, maybe empty). """
+        return self._turn_request("GET", "announcements")
+
+    def announcement_done(self, announcement_id: str) -> dict:
+        """ This device announced it: Main does not give it again. Safe to call twice. """
+        return self._retrying(lambda: self._turn_request("POST", f"announcements/{announcement_id}/done", {}),
+                              budget=min(self._retry_budget(), self.CANCEL_RETRY_BUDGET_SECONDS))
+
     def _retry_budget(self) -> float:
         return max(0.0, float(self._xconfig.get("client.retry_budget_seconds", self.DEFAULT_RETRY_BUDGET_SECONDS)))
 

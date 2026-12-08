@@ -43,7 +43,18 @@ Reminders are **not looked up by the exact minute**: every minute (and every sec
 - **Marked as announced after the speech.** If the application dies while speaking they are announced again at the next start. If the speech fails, they are marked anyway, otherwise it would fail again every minute (see the log: "Error announcing the reminders").
 - **It stays on the screen, then Pitxu goes idle.** The reminders stay visible for `reminders.screen_hold_seconds` (5 by default, 0 to take them away with the speech), so whoever was not paying attention can still read them. On the screen there is the text (a list has the title "Reminders") and a smile with a ringing bell (`animations.reminder`, a composite like the listening one; empty for none). Both live by their own flag, `ANNOUNCEMENT_BUSY`, that `Main._announce_reminders()` raises before the speech and lowers after the hold, always (the speech and the mouth keep following the speaker flag). The same one is meant for anything else that Pitxu announces by itself (`Interaction.show_arbitrary_text_on_foreground_while_announcing()` and `show_animation_while_announcing()`, the same way as the ones while speaking). Then Pitxu goes idle right away, with no countdown: nobody is expected to answer, and an open microphone could take the TV for the user. A reply needs the trigger words (or the wake up button, the only way when only the button is wanted), and the chatbot knows what was announced, so "move it ten minutes later" works. If somebody wakes Pitxu up while the reminders are on the screen, it does not go idle.
 
-The client keeps its own simpler announcement, one by one.
+## On the Client (the Zero)
+
+The reminders live in Main only, and Main is the one that finds out that they are due. The Client announces them too, the same way and with the same UX, but only after Main did:
+
+1. Main announces (everything above). Once it was **said**, Main keeps the announcement (the spoken text, the screen text and the title) for the Clients (`ClientAnnouncements`, in memory). If its speech failed, nothing is kept for them.
+2. Main's `/status` tells how many announcements wait (`announcements.pending`, only the number: `/status` has no token). The Client already asks `/status` once a minute (the maintenance metrics), so there is no extra polling and the reminder reaches it within about a minute. When the number is not 0 it gets them with `GET /announcements`, with its token, which has the texts.
+3. When the Client is idle (no turn, no speech, no restart wait) it announces it; if it is busy, the next `/status` says it again: the text and the bell on the screen, the speech (the text is the one Main built, spoken with the Client's own voice), the hold of `reminders.screen_hold_seconds`, and idle.
+4. It tells Main `POST /announcements/<id>/done` and Main stops giving it. Telling it twice is fine.
+
+There is no per-device control: whoever asks gets what is pending, and the first one that confirms removes it. If the speech fails on the Client it is confirmed anyway, as in Main, otherwise it would fail again at every look.
+
+An announcement that waits more than `reminders.client_max_age_hours` (24) is dropped without being said: a Zero that was off for a day does not speak about an old reminder. If Main restarts, what was pending for the Client is lost (the reminders are in the database, already marked as announced by Main). The history notice and the memory entry are written once, by Main.
 
 ## Pitxu remembers it
 
@@ -67,7 +78,7 @@ All in `config/main.yaml`, block `reminders`. A value that is not valid is repor
 | `reminders.screen_hold_seconds` | 5 | Seconds that the announced reminders stay on the screen after being said, before going idle. 0 for none. |
 | `reminders.late_after_minutes` | 2 | Minutes after its time from which the announcement says when it was for. |
 | `reminders.very_old_after_hours` | 24 | Hours after its time from which it also warns that it is very old. It should be longer than the late time. |
-
+| `reminders.client_max_age_hours` | 24 | Hours that what Main announced waits for a Client to announce it too, before it is dropped. |
 ## The old file
 
 At startup, right after the migrations, if `storage/reminders.yaml` exists its reminders are moved into the database: all of them, also the ones in the past (they are announced as late or very old). The file is **deleted only when every reminder is in the database**; if one cannot be read, the file stays, the log says which, and the next start tries again without duplicating what is already there.

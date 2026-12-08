@@ -278,7 +278,9 @@ The answer is reacted to as in Main (`Reactions.react_on_answer`, the emotion an
 The calls of the tools that Main did not run for a Client (`remote.blocked_tools`) are dropped from the reactions. A text with
 the exit words closes the Client and does not go to the chatbot (the turn is cancelled). The hold time on the Client is
 the screen on after the answer for `hold time`, then idle; the end of the conversation (tool) goes idle at once. The Client has
-no reminders of its own: they live in Main.
+no reminders of its own: they live in Main. Main announces them, and the Client announces them too after it (it asks
+`GET /announcements` when the `/status` that it already asks every minute says that some wait, and confirms with `POST /announcements/<id>/done`, both with its token):
+see [reminders.md](reminders.md#on-the-client-the-zero).
 
 ## 4. Inside Main
 

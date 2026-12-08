@@ -83,7 +83,7 @@ class MemoryConfigValidator:
             ("reminders.screen_hold_seconds", 5, "a number of seconds, 0 or more", lambda v: number(v) and v >= 0),
             ("reminders.late_after_minutes", 2, "a number of minutes, 0 or more", lambda v: number(v) and v >= 0),
             ("reminders.very_old_after_hours", 24, "a number of hours above 0", lambda v: number(v) and v > 0),
-            ("chatbot.memory_autonomy", True, "True or False", boolean),
+            ("reminders.client_max_age_hours", 24, "a number of hours above 0", lambda v: number(v) and v > 0),            ("chatbot.memory_autonomy", True, "True or False", boolean),
             ("database.sqlite.auto_migrate", True, "True or False", boolean),
             ("database.sqlite.backups_keep", 5, "an integer, 1 or more", lambda v: integer(v) and v >= 1),
             ("database.sqlite.wal", True, "True or False", boolean),

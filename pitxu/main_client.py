@@ -191,6 +191,9 @@ class MainClient(BaseMain):
                 self._interaction.show_init_phases(11, text="✅ Ready")
                 self._xlog.info("✅ All initialisations done, entering idle state, waiting for interactions...")
 
+                # What Main announces (the reminders) is announced here too: its `/status` tells when there is something.
+                self._maintenance.set_status_listener(self._on_main_status)
+
                 # Wait until a signal asks to close.
                 await self._wait_until_exit()
 
@@ -636,6 +639,106 @@ class MainClient(BaseMain):
         """ The listener heard the user stop (its worker calls it): the audio ends. """
         self._interaction.unset_vad_detected()
         self._turn.speech_ended()
+
+    # ------------- What Main announces (the reminders). See docs/reminders.md -------------
+    #
+    # Main finds out that a reminder is due and announces it itself. Once it did, it keeps the announcement for the Clients
+    #   and tells how many wait in its `/status`, which this device already asks every minute (the maintenance metrics): no
+    #   extra polling. When it says there are some, the device gets them (authenticated, they have the text), announces them
+    #   with the same screen, bell and hold as Main (the voice is its own), and tells Main that each one is done.
+    #   If the device is busy then, the next `/status` says it again.
+
+    # The ids that were announced here: if Main could not be told (the link failed), it gives it again and it is not said twice.
+    _announced_from_main: list = []
+    ANNOUNCED_REMEMBERED: int = 50
+    # One check at a time (it is in its own thread, and the announcement takes seconds).
+    _announcements_checking: threading.Lock = threading.Lock()
+
+    def _on_main_status(self, status: dict):
+        """ What `/status` of Main said (the maintenance asks every minute): if announcements are waiting, the device goes for them. """
+        pending = ((status or {}).get("announcements") or {}).get("pending", 0)
+        if not pending or not self._announcements_checking.acquire(blocking=False):
+            return
+
+        def check():
+            try:
+                self._check_announcements_from_main()
+            except Exception as e:
+                self._xlog.error(f"🛑 Error getting what Main announced: {e}")
+            finally:
+                self._announcements_checking.release()
+
+        threading.Thread(target=check, name="AnnouncementsCheck", daemon=True).start()
+
+    def _free_for_an_announcement(self) -> bool:
+        """ Nothing is going on that an announcement would step on: no turn, no speech, no restart wait, nobody speaking. """
+        return self._is_pitxu_active and not self._remote_turn_active() and not self._interaction.is_interaction_busy() \
+            and not self._interaction.is_announcement_busy()
+
+    def _check_announcements_from_main(self):
+        """ One look at what Main announced: if the device is free, it announces what is there, the oldest first. """
+        if not self._client.has_credentials() or not self._free_for_an_announcement():
+            return
+        reply = self._client.announcements()
+        if reply.get("status") != "ok":
+            return
+        for announcement in reply.get("announcements") or []:
+            if not self._free_for_an_announcement():
+                return   # the next look finds it again
+            if announcement.get("id") in self._announced_from_main:
+                # Said already, Main was not told: it only needs to be told again.
+                self._client.announcement_done(announcement["id"])
+                continue
+            self._announce_from_main(announcement)
+
+    def _announce_from_main(self, announcement: dict):
+        """
+        Shows and says what Main announced, as Main does (see the announcement of Main) but without remembering it (Main did):
+        the text and the bell on the screen, the voice, the hold on the screen and then idle. Then it tells Main it is done,
+        said or not: failing again at every look would not help anybody.
+        """
+        self._log_debug(f"📝 Announcing what Main announced: {announcement.get('spoken')}")
+        raised = said = False
+        try:
+            self._holding = False
+            self._interaction.set_idle_mode_off()
+            self._interaction.wait_for_foreground_display_queue_to_empty()
+            self._interaction.wait_for_busy_foreground_display_to_idle()
+
+            shown = {"count": announcement.get("count", 1), "title": announcement.get("title"), "screen": announcement.get("screen")}
+            self._interaction.show_arbitrary_text_on_foreground_while_announcing(**self._announcement_layout(shown))
+            animation = self._xconfig.get("animations.reminder", "reminder")
+            if animation:
+                self._interaction.show_animation_while_announcing(animation)
+            self._interaction.wait_for_foreground_display_queue_to_empty()
+            self._interaction.wait_for_animation_display_queue_to_empty()
+
+            self._interaction.set_announcement_busy()
+            raised = True
+            # Nobody is heard while it is spoken, and the listening window (by voice) is over.
+            self._end_listening_phase("reminder announcement", clear_bar=True)
+
+            # The announcement network effect is the bell: the thinking animation would take its place.
+            self._interaction.say(announcement["spoken"], networking_animation=False)
+            said = True
+        except Exception as e:
+            self._xlog.error(f"🛑 Error announcing what Main announced: {e}")
+        finally:
+            self._announced_from_main = (self._announced_from_main + [announcement.get("id")])[-self.ANNOUNCED_REMEMBERED:]
+            self._safe_step("announcement confirmed to Main", lambda: self._client.announcement_done(announcement["id"]))
+
+            interrupted = False
+            if said:
+                interrupted = self._safe_step("announcement held on screen", self._hold_announcement_on_screen) is True
+            if raised:
+                self._safe_step("announcement flag lowered", self._interaction.unset_announcement_busy)
+            if not interrupted:
+                # As when a conversation ends: idle at once, the next interaction is the button (or the trigger words).
+                def idle():
+                    self._holding = False
+                    self._interaction.set_idle_mode_on()
+                    self._end_listening_phase("announcement over", mute=False, clear_bar=True)
+                self._safe_step("idle after announcement", idle)
 
     # ------------- Helpers of the turn -------------
 

@@ -128,8 +128,11 @@ class Server(PyXavi, MicroserviceBase):
                     controller=self.remote_turns,
                     registry=registry,
                     run_in_loop=lambda coroutine, timeout: asyncio.run_coroutine_threadsafe(coroutine, loop).result(timeout),
-                    logger=self._xlog)
+                    logger=self._xlog,
+                    announcements=params.get("client_announcements") if params.key_exists("client_announcements") else None)
                 self.server.config['remote_turns'] = self.remote_turns
+                if params.key_exists("client_announcements"):
+                    self.server.config['client_announcements'] = params.get("client_announcements")
                 if registry.is_empty():
                     self._xlog.warning("🟠 The turns of the clients are available, but no client is registered: " +
                                        "create one with `bin/pitxu generate_token <client_id>`.")
@@ -255,6 +258,11 @@ class Server(PyXavi, MicroserviceBase):
             },
             # Who has the speech pipeline (only in the public mode): the client can tell why before asking for a turn.
             "turn": current_app.config['remote_turns'].snapshot() if current_app.config.get('remote_turns') is not None else None,
+            # How many announcements of Main wait for a client (only the number: the text is behind the token, see /announcements).
+            "announcements": {
+                "pending": len(current_app.config['client_announcements'].pending())
+                           if current_app.config.get('client_announcements') is not None else 0
+            },
         }
     
     # Endpoint to receive an audio byte array to make it through the pipeline
@@ -511,6 +519,20 @@ class Server(PyXavi, MicroserviceBase):
         if endpoints is None:
             return {"status": "error", "error": "turns_unavailable"}, 503
         return Server._turn_response(endpoints.cancel(request.headers, turn_id))
+
+    @server.route('/announcements', methods=['GET'])
+    def announcements():
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.announcements(request.headers))
+
+    @server.route('/announcements/<announcement_id>/done', methods=['POST'])
+    def announcement_done(announcement_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.announcement_done(request.headers, announcement_id))
 
     @server.route('/synthesize', methods=['POST'])
     def synthesize():

@@ -66,6 +66,9 @@ reminders:
   # [Number] Hours after its time from which the announcement also warns that the reminder is very old
   #   and could not be announced back then.
   very_old_after_hours: 24
+  # [Number] Hours that an announcement that Main made waits for a Client (the Zero) to announce it too. After that it is
+  #   dropped without being said: a device that was off for a day should not speak about an old reminder.
+  client_max_age_hours: 24
 
 # Lists
 lists:

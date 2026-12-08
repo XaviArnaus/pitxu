@@ -6,6 +6,7 @@ from definitions import SHARED_WAKE_UP_BUTTON_PRESSED, SHARED_FIRST_AUDIO_TIMEST
 from pitxu.lib.core.base_main import BaseMain
 from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.core.remote_turns import RemoteTurnController
+from pitxu.lib.core.client_announcements import ClientAnnouncements
 from pitxu.lib.tooling.remote_tools import RemoteToolBroker
 from pitxu.lib.tooling.language_request import LanguageChangeRequest
 from pitxu.lib.tooling.pending_requests import PendingRequests
@@ -59,6 +60,8 @@ class Main(BaseMain):
     _reactions: Reactions = None
     # The turns of the clients (only in the public mode with the streaming speech-to-text). See docs/client_turns.md.
     _remote_turns: RemoteTurnController = None
+    # What Main announced and the Clients have still to announce (only created with the server).
+    _client_announcements: ClientAnnouncements = None
     _remote_turn_client: str = None
     # The device that the model was last told it is speaking through ("" is Main). None: it was not told yet.
     _told_device: str = None
@@ -1376,6 +1379,10 @@ class Main(BaseMain):
             params.set("audio_parameters", self._audio_parameters) # Also needed by the Preprocessor
             # The turns of the clients, if they are available (public mode).
             params.set("remote_turns", self._remote_turns)
+            # What Main announces and the clients announce too (the reminders).
+            self._client_announcements = ClientAnnouncements(
+                max_age_seconds=float(self._xconfig.get("reminders.client_max_age_hours", 24)) * 3600)
+            params.set("client_announcements", self._client_announcements)
             params.set("main_event_loop", asyncio.get_running_loop())
 
             self._server = Server(config=self._xconfig, params=params)
@@ -1482,6 +1489,10 @@ class Main(BaseMain):
 
             # 4. Said: Pitxu remembers it, also if the user does not say anything afterwards.
             self._record_announcement(announcement)
+
+            # The Client(s) say it too, the next time they ask.
+            if self._client_announcements is not None:
+                self._client_announcements.add(announcement)
         except Exception as e:
             self._xlog.error(f"🛑 Error announcing the reminders {announced_ids}: {e}")
         finally:
@@ -1503,39 +1514,6 @@ class Main(BaseMain):
             #   Unless someone woke Pitxu up while the reminders were on screen: then it is theirs.
             if not interrupted:
                 self._safe_step("idle after reminders", lambda: self._go_idle_now("Reminders announced"))
-
-    def _announcement_layout(self, announcement: dict) -> dict:
-        """
-        How the reminders look on the foreground: a list has its title and reads from the top left, a single
-        reminder is big and centered.
-        """
-        if announcement["count"] > 1:
-            return {"icon": "📝", "header": announcement["title"], "font_header_size": self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG,
-                    "text": announcement["screen"], "align": "left", "valign": "top"}
-        return {"icon": "📝", "text": announcement["screen"],
-                "font_size": self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG}
-
-    def _hold_announcement_on_screen(self) -> bool:
-        """
-        After the reminders were said, waits `reminders.screen_hold_seconds` (0 for not waiting) while they stay on the
-        screen: the announcement flag is still up, the caller lowers it afterwards.
-
-        Returns:
-            bool: True if someone woke Pitxu up meanwhile (the button, the trigger words...) or the application is closing,
-                so the caller must not go idle.
-        """
-        seconds = float(self._xconfig.get("reminders.screen_hold_seconds", 5))
-        if seconds <= 0:
-            return False
-        # Whoever wakes Pitxu up marks a new interaction.
-        mark = self._last_interaction_datetime
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            if not self._is_pitxu_active or self._last_interaction_datetime != mark or self._interaction.is_interaction_busy():
-                self._log_debug("📝 Reminders held on screen, but something started: not going idle.")
-                return True
-            time.sleep(0.25)
-        return False
 
     def _record_announcement(self, announcement: dict):
         """

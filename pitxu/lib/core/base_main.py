@@ -574,6 +574,41 @@ class BaseMain(PyXavi):
         self._interaction.set_idle_mode_on()
         self._end_listening_phase(reason.lower(), mute=wake_up_button_only, clear_bar=True)
 
+    # ------------ What the application announces by itself (the reminders) ------------
+
+    def _announcement_layout(self, announcement: dict) -> dict:
+        """
+        How the reminders look on the foreground: a list has its title and reads from the top left, a single
+        reminder is big and centered.
+        """
+        if announcement["count"] > 1:
+            return {"icon": "📝", "header": announcement["title"], "font_header_size": self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG,
+                    "text": announcement["screen"], "align": "left", "valign": "top"}
+        return {"icon": "📝", "text": announcement["screen"],
+                "font_size": self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG}
+
+    def _hold_announcement_on_screen(self) -> bool:
+        """
+        After the reminders were said, waits `reminders.screen_hold_seconds` (0 for not waiting) while they stay on the
+        screen: the announcement flag is still up, the caller lowers it afterwards.
+
+        Returns:
+            bool: True if someone woke Pitxu up meanwhile (the button, the trigger words...) or the application is closing,
+                so the caller must not go idle.
+        """
+        seconds = float(self._xconfig.get("reminders.screen_hold_seconds", 5))
+        if seconds <= 0:
+            return False
+        # Whoever wakes Pitxu up marks a new interaction.
+        mark = self._last_interaction_datetime
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not self._is_pitxu_active or self._last_interaction_datetime != mark or self._interaction.is_interaction_busy():
+                self._log_debug("📝 Reminders held on screen, but something started: not going idle.")
+                return True
+            time.sleep(0.25)
+        return False
+
     def _show_holding_bar_now(self, reason: str):
         """
         Draws the countdown bar right now, without waiting for the next one-second tick.

@@ -4,6 +4,7 @@
 
 ### Added
 
+- The Client (the Zero) announces the reminders too: once Main said them, the `/status` of Main tells the Client that some wait (`announcements.pending`, the number only, no extra polling: the Client asks it every minute already), it gets them (`GET /announcements`, with its token), announces them when it is free with the same screen, bell and hold as Main, and confirms (`POST /announcements/<id>/done`). What waits more than `reminders.client_max_age_hours` is dropped. See [docs/reminders.md](docs/reminders.md#on-the-client-the-zero).
 - Memory in two levels. Everything new lands in the **short term memory**; every night it is consolidated by an LLM into the **long term memory** (read-only for the chatbot, one entry per language: en, es, ca, de). The chatbot searches both, short term first, with `S:` / `L:` ids. See [docs/memory.md](docs/memory.md).
 - The chatbot can correct a long term entry (saved as a correction that is applied overnight) and ask to forget one (registered, never applied: the long term memory is only changed by the consolidation).
 - Summary of the conversation also when the application closes (exit words, SIGTERM, shutdown, reboot...), with a write-ahead copy so it is not lost if the summary does not finish. "No significant conversation" is a valid outcome.

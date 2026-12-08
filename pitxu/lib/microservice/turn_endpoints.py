@@ -35,7 +35,7 @@ STATUS_BY_ERROR = {
 class TurnEndpoints:
 
     def __init__(self, controller, registry: ClientRegistry, run_in_loop: callable, logger: logging.Logger = None,
-                 wait_margin_seconds: float = 15):
+                 wait_margin_seconds: float = 15, announcements=None):
         """
         Args:
             controller (RemoteTurnController): The turns, in Main.
@@ -43,7 +43,9 @@ class TurnEndpoints:
             run_in_loop (callable): `run_in_loop(coroutine, timeout)`: runs it in the event loop of Main and gives its result
                 (the controller waits for the speech and the chatbot there).
             wait_margin_seconds (float): How much more than its own timeouts the endpoint waits for the loop.
+            announcements (ClientAnnouncements): What Main announced and the devices have to announce too (none: nothing).
         """
+        self._announcements = announcements
         self._controller = controller
         self._registry = registry
         self._run_in_loop = run_in_loop
@@ -159,6 +161,23 @@ class TurnEndpoints:
             # Not its turn: nothing is cancelled, and nothing is told about it.
             return 200, {"status": "ok", "cancelled": False}
         return 200, self._controller.cancel(turn_id)
+
+    # ------------- What Main announced (reminders) -------------
+
+    def announcements(self, headers) -> tuple[int, dict]:
+        """ What Main announced that this device has to announce too (see ClientAnnouncements). """
+        if self.authenticate(headers) is None:
+            return self._unauthorized()
+        if self._announcements is None:
+            return 200, {"status": "ok", "announcements": []}
+        return 200, {"status": "ok", "announcements": self._announcements.pending()}
+
+    def announcement_done(self, headers, announcement_id: str) -> tuple[int, dict]:
+        """ The device announced it: it is not given again. Telling it twice is fine. """
+        if self.authenticate(headers) is None:
+            return self._unauthorized()
+        done = self._announcements.confirm(announcement_id) if self._announcements is not None else False
+        return 200, {"status": "ok", "confirmed": done}
 
     # ------------- Inside -------------
 

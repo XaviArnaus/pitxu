@@ -119,10 +119,21 @@ class Maintenance(PyXavi):
         """
         self._process_pids_provider = provider
     
+    def set_status_listener(self, listener: callable) -> None:
+        """ Sets a callable that gets what `/status` of the server said, every time it is asked (the Client uses it to learn of announcements). """
+        self._status_listener = listener
+
+    _status_listener = None
+
     def is_pitxu_server_alive(self) -> bool:
         try:
             status = self._client.status()
             if status and status.get("status") == "ok":
+                if self._status_listener is not None:
+                    try:
+                        self._status_listener(status)
+                    except Exception as e:
+                        self._xlog.error(f"Error in the listener of the status of the Pitxu server: {e}")
                 return True
             else:
                 return False
