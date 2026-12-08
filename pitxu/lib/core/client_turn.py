@@ -500,7 +500,11 @@ class ClientTurn:
         if reply.get("error") not in self.TRANSPORT_ERRORS or not self._is_held_for_the_turn():
             self._fail(reply)
 
-        self._warn(f"The turn could not be asked [{reply.get('error')}]: the button is held, so it is asked again until it is released.")
+        if self._voice:
+            self._warn(f"The turn could not be asked [{reply.get('error')}]: it is asked again while the speech goes on "
+                       f"and for {self._speech_retry_seconds:g} s after it ends.")
+        else:
+            self._warn(f"The turn could not be asked [{reply.get('error')}]: the button is held, so it is asked again until it is released.")
         self._safely(self._ui.turn_connection_lost, reply.get("error"), reply)
         while True:
             self._check_the_button_still_asks(reply)
