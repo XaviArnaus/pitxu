@@ -40,7 +40,6 @@ class DbSqlite(PyXavi):
         if params is not None and params.key_exists("db_filename"):
             db_filename = params.get("db_filename")
             self._xlog.debug(f"Using DB filename from received params: {db_filename}")
-            self._xconfig.set("database.sqlite.filename", db_filename)
 
         # Now build the full DB file path
         db_filepath = os.path.join(
@@ -144,10 +143,19 @@ class DbSqlite(PyXavi):
             backup_path = os.path.join(backups_dir, f"{group_prefix}{label}-{datetime.now().strftime('%Y%m%d-%H%M%S')}{extension}")
 
             destination = sqlite3.connect(backup_path)
+            single_file = False
             try:
                 self.connection.backup(destination)
+                # The copy keeps the WAL mode of the source, and opening a WAL database creates its `-wal` and `-shm` files.
+                #   Out of the WAL mode, the backup is one self-contained file.
+                mode = destination.execute("PRAGMA journal_mode=DELETE").fetchone()
+                single_file = mode is not None and str(mode[0]).lower() == "delete"
             finally:
                 destination.close()
+            if single_file:
+                # Some SQLite versions leave the `-shm` of the WAL that the copy just left. Nobody has the copy open
+                #   and it is not a WAL database anymore: whatever is next to it is garbage.
+                self._remove_sidecars(backup_path)
             self._xlog.info(f"🗄️ Database backup created at {backup_path}")
 
             # Don't fill the disk: keep the newest ones.
@@ -160,6 +168,7 @@ class DbSqlite(PyXavi):
                 reverse=True)
             for old_backup in backups[keep:]:
                 os.remove(old_backup)
+                self._remove_sidecars(old_backup)
                 self._xlog.debug(f"🗄️ Removed old database backup {old_backup}")
 
             return backup_path
@@ -167,6 +176,15 @@ class DbSqlite(PyXavi):
             self._xlog.error(f"🛑 Could not create the database backup: {e}")
             self._xlog.debug(full_stack())
             return None
+
+    @staticmethod
+    def _remove_sidecars(database_path: str) -> None:
+        """ Removes the `-wal` and `-shm` files that a database may leave next to it. Only for a database nobody has open. """
+        for suffix in ("-wal", "-shm"):
+            try:
+                os.remove(database_path + suffix)
+            except FileNotFoundError:
+                pass
 
     def _list_migrations(self) -> list[tuple[int, str]]:
         """ The migration scripts as (version, path), in order. Files that are not migrations are ignored. """

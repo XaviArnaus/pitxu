@@ -23,11 +23,12 @@ class MacrosBackground(MacrosBase):
     def __init__(self, config: Config, params: Dictionary):
         super(MacrosBackground, self).__init__(config, params)
 
-        # What the effects look like. They are tuned in the config, under the center-left area of the layout.
-        mouth_columns = int(self._xconfig.get("dsi_lcd.layout.center_left.mouth_columns", 3))
-        mouth_column_gap = float(self._xconfig.get("dsi_lcd.layout.center_left.mouth_column_gap", 2.0))
+        # What the effects look like. They are tuned in the config of the display, under the center-left area of the layout.
+        prefix = self.canvas.DEVICE_CONFIG_PREFIX
+        mouth_columns = int(self._xconfig.get(f"{prefix}.layout.center_left.mouth_columns", 3))
+        mouth_column_gap = float(self._xconfig.get(f"{prefix}.layout.center_left.mouth_column_gap", 2.0))
         # In pixels. 0 for square corners.
-        self.corner_radius: int = int(self._xconfig.get("dsi_lcd.layout.center_left.corner_radius", 1))
+        self.corner_radius: int = int(self._xconfig.get(f"{prefix}.layout.center_left.corner_radius", 1))
 
         self.bars: BarsGeometry = BarsGeometry(
             area=self.layout_info["relative"][DisplayArea.BACKGROUND],

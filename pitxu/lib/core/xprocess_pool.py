@@ -1,4 +1,4 @@
-from multiprocessing import set_start_method, JoinableQueue, forkserver
+from multiprocessing import set_start_method, get_context, JoinableQueue, forkserver
 import signal
 from multiprocessing.managers import SyncManager
 from queue import Empty
@@ -13,17 +13,10 @@ from pitxu.lib.abstract.xprocess_display_animations import XprocessDisplayAnimat
 from pitxu.lib.abstract.xprocess_display_foreground import XprocessDisplayForeground
 from pitxu.lib.core.shared_memory_manager import SharedMemoryManager
 from pitxu.lib.core.doorbell_waiter import DoorbellWaiter
+from pitxu.lib.core.process_signals import ignore_sigterm
 from pitxu.lib.objects import XprocAction
 from definitions import SHARED_EINK_BUSY, SHARED_MATRIX_BUSY, SHARED_SPEAKER_BUSY, SHARED_LCD_BUSY, SHARED_DSI_LCD_BUSY, SHARED_SUPPORT_BUSY, SHARED_STT_BUSY, \
                         QUEUE_EINK, QUEUE_MATRIX, QUEUE_SPEAKER, QUEUE_LCD, QUEUE_DSI_LCD, QUEUE_SUPPORT, QUEUE_TRANSCRIBER
-
-
-def _ignore_sigterm():
-    """
-    Initializer of the Manager process: it must outlive the SIGTERM that systemd sends to every process
-    of the service, as Main still needs the queues while it closes everything. Main shuts it down at the end.
-    """
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 class XprocessPool(PyXavi):
@@ -77,10 +70,6 @@ class XprocessPool(PyXavi):
         else:
             raise RuntimeError("XprocessPool requires a shared_memory_manager to be passed in the params.")
 
-        # Initialise the manager that will create the queues
-        self._manager = SyncManager()
-        self._manager.start(initializer=_ignore_sigterm)
-
         # The `forkserver` method is the only one that allows to initialze the SoundDevice in the child thread
         # without issues. The `spawn` method fails when initializing the OutputStream, and `fork` is not
         # available in Mac.
@@ -100,7 +89,14 @@ class XprocessPool(PyXavi):
                     signal.signal(signal.SIGTERM, previous_sigterm_handler)
         except ValueError as e:  # not in the main thread: signals can not be set
             self._xlog.warning(f"Could not protect the forkserver from SIGTERM: {e}")
-    
+
+        # Initialise the manager that will create the queues.
+        # It goes through the same `forkserver` as the children, and AFTER it is running: a plain fork of Main would copy
+        #   all its memory (the imports, the config...), and that copy ends up dirtied page by page (Python writes the
+        #   reference counts), costing as much as Main itself. The forkserver is a small process.
+        self._manager = SyncManager(ctx=get_context('forkserver'))
+        self._manager.start(initializer=ignore_sigterm)
+
     def close(self):
         self._xlog.debug("Closing XprocessPool")
 

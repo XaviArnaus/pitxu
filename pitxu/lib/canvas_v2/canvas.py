@@ -90,6 +90,13 @@ class Canvas(PyXavi):
             "RGB": (0, 0, 255),
             "RGBA": (0, 0, 255, 255)
         },
+        # Pure blue is hard to read as text over black: this one is for texts (the status lines).
+        "light_blue": {
+            "1": 255,
+            "L": 200,
+            "RGB": (215, 235, 255),
+            "RGBA": (215, 235, 255, 255)
+        },
         "yellow": {
             "1": 255,
             "L": 0,
@@ -131,6 +138,10 @@ class Canvas(PyXavi):
     @property
     def COLOR_BLUE(self) -> tuple | int:
         return self.COLOR_CODES["blue"][str(self.COLOR_MODE)]
+
+    @property
+    def COLOR_LIGHT_BLUE(self) -> tuple | int:
+        return self.COLOR_CODES["light_blue"][str(self.COLOR_MODE)]
 
     @property
     def COLOR_YELLOW(self) -> tuple | int:

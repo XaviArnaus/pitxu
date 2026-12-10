@@ -8,7 +8,6 @@ from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.core.xprocess_pool import XprocessPool
 from pitxu.lib.objects import XprocAction
 
-from pitxu.lib.text_to_speech.piper import Piper
 from pitxu.lib.text_to_speech.text_to_speech import TextToSpeech
 from pitxu.lib.dsi_lcd.dsi_lcd import DsiLcd
 from pitxu.lib.utils.text import Text
@@ -89,13 +88,14 @@ class Interaction(PyXavi):
     # Also. the display name IS ASSUMED TO BE THE SAME AS THE device_config_prefix passed to the display process.
     # The legacy displays are given as "module:Class" and imported only if they are used, so the main pipeline
     #   does not depend on them (nor on their drivers) unless they are configured.
-    # ⚠️ The legacy displays (eink, matrix_led, lcd) are DEPRECATED: they are behind the current implementation
+    # ⚠️ The legacy displays (eink, matrix_led) are DEPRECATED: they are behind the current implementation
     #   (for example, they know nothing about the Animations area). They need to be updated according to the
     #   current implementation before using them.
     map_display_name_to_instance_data = {
         "eink": ("pitxu.lib.legacy.eink.display:Display", QUEUE_EINK),
         "matrix_led": ("pitxu.lib.legacy.matrix_led:MatrixLed", QUEUE_MATRIX),
-        "lcd": ("pitxu.lib.legacy.lcd.lcd:Lcd", QUEUE_LCD),
+        # The SPI LCD (ST7789): a Canvas V2 display, as the DSI one. Imported only if it is used, as its driver is for the Raspberry Pi.
+        "lcd": ("pitxu.lib.spi_lcd.spi_lcd:SpiLcd", QUEUE_LCD),
         "dsi_lcd": (DsiLcd, QUEUE_DSI_LCD),
     }
 
@@ -134,6 +134,8 @@ class Interaction(PyXavi):
             # We also grab the output queue details for the audio bytes,
             #   so we allow the server to generate the audio bytes and return them through the endpoint.
             self._xlog.debug("Initialising the Text-to-Speech with language [" + self._xparams.get("language") + "]")
+            # Imported here: Piper brings onnxruntime (~15 MB) and the Client speaks through the remote TextToSpeech.
+            from pitxu.lib.text_to_speech.piper import Piper
             output_queue_params = self.process_pool.new_and_start(self.speech_queue, target=Piper, params=Dictionary({
                 "initialize_from_main": False,
                 "use_output_queue": True
@@ -214,8 +216,6 @@ class Interaction(PyXavi):
             if self._xconfig.key_exists(f"{display_name}.delays"):
                 # Foreground display
                 if display_name == foreground_display:
-                    if self._xconfig.key_exists(f"{display_name}.delays.foreground_notifications"):
-                        self.map_actions_to_delays[XprocAction.SHOW_ARBITRARY_TEXT_FOREGROUND] = self._xconfig.get(f"{display_name}.delays.foreground_notifications")
                     if self._xconfig.key_exists(f"{display_name}.delays.startup_splash"):
                         self.map_actions_to_delays[XprocAction.STARTUP] = self._xconfig.get(f"{display_name}.delays.startup_splash")
                 # Background display
@@ -239,11 +239,11 @@ class Interaction(PyXavi):
                 # ⚠️ This double mapping is a mess.
                 params.set("interaction_delays", {
                     "default_delay_between_frames": self.DEFAULT_DELAY_BETWEEN_FRAMES,
-                    "foreground_notifications": self.map_actions_to_delays.get(XprocAction.SHOW_ARBITRARY_TEXT_FOREGROUND),
                     "startup_splash": self.map_actions_to_delays.get(XprocAction.STARTUP),
                     "thinking": self.map_actions_to_delays.get(XprocAction.THINKING),
                     "speaking": self.map_actions_to_delays.get(XprocAction.SAY),
                     "idle": self.map_actions_to_delays.get(XprocAction.SHOW_IDLE),
+                    **self._extra_frame_delays(display_name),
                 })
 
                 # Don't forget the parameters that the display process needs to know about the execution mode and language, so it can load the correct resources.
@@ -345,7 +345,7 @@ class Interaction(PyXavi):
     
     # --------- (Proxy) Functions to trigger interactions ---------
     
-    def say(self, message: str):
+    def say(self, message: str, networking_animation: bool = True):
         """
         Triggers a speech interaction via Text-To-Speech, with any side effect like
         showing the "speaking" icon on the background display.
@@ -354,6 +354,8 @@ class Interaction(PyXavi):
 
         Args:
             message (str): The message to speak.
+            networking_animation (bool): In client mode, False gathers the TTS with the network effect alone, without its
+                animation (thinking): for the greeting, where the animation of the startup stays.
         """
 
         self._xlog.debug(f"🗣️ Triggering speech interaction: {message}")
@@ -367,7 +369,7 @@ class Interaction(PyXavi):
             # Gathering the TTS response from the server may take time.
             # We do it in a split step, so we can show the thinking animation while waiting for the server 
             # to respond with the TTS audio bytes.
-            self.show_networking()
+            self.show_networking(with_animation=networking_animation)
 
             self._log_debug(f"🗣️ Gatehring TTS from the server")
             tts_message = Text.replace_known_text(message, self._xconfig.get("language.tts_text_replacements." + self._xparams.get("language"), {}))
@@ -428,6 +430,7 @@ class Interaction(PyXavi):
         from numpy import ndarray
 
         self._xlog.debug(f"*️⃣ Generating speech audio bytes for message: {message}")
+        self._last_speech_synthesis_at = time.monotonic()
 
         # Speech is a direct process command.
         self._log_debug(f"*️⃣ Sending SAY_OUTPUT_QUEUE command to Speaker with output queue")
@@ -465,12 +468,26 @@ class Interaction(PyXavi):
                     break
 
         self._log_debug(f"*️⃣ Audio bytes generation completed, returning the bytes")
+        self._last_speech_synthesis_at = time.monotonic()
 
         return {
             "audio_bytes": b"".join(audio_bytes),
             "sample_rate": sample_rate
         }
-    
+
+    # When the audio of a client was last asked for (time.monotonic()), None if never. Main waits for the clients to be done with
+    #   its voice before it restarts to change the language.
+    _last_speech_synthesis_at: float | None = None
+
+    def seconds_since_last_speech_synthesis(self) -> float | None:
+        """ Seconds since the audio for a client was last generated (or its generation began). None if it never was. """
+        at = self._last_speech_synthesis_at
+        return None if at is None else time.monotonic() - at
+
+    def set_language(self, language: str) -> None:
+        """ The language of the application changed: what this class takes from it (texts to replace for the voice) follows. """
+        self._xparams.set("language", language)
+
     def show_thinking(self):
         """
         Triggers a "thinking" interaction on the animations display.
@@ -498,6 +515,13 @@ class Interaction(PyXavi):
         """
         self.animations.show_animation_while_announcing(animation)
 
+    def show_animation_for_seconds(self, animation: str, seconds: float):
+        """
+        Shows an animation (one of `animations.map` or `animations.composites`) on the animations display for the given
+        time, taking the place of what was there. For a notice that has no flag to live by, like "the connection is back".
+        """
+        self.animations.show_animation_for_seconds(animation, seconds)
+
     def get_animation_requested(self) -> str | None:
         """ The last animation requested to be shown while speaking, None if nothing was requested since the last reset. """
         return self._animation_requested
@@ -506,13 +530,14 @@ class Interaction(PyXavi):
         """ Forgets the animation requested. It is called when a new answer starts to be handled. """
         self._animation_requested = None
 
-    def show_networking(self):
+    def show_networking(self, with_animation: bool = True):
         """
         Triggers a "networking" interaction on the background display.
 
         This needs the SHARED_NETWORK_BUSY flag to be set by the Communication/Main process.
+        `with_animation` False: the effect alone, the animation that goes with it (thinking) is left out.
         """
-        self.background.show_networking()
+        self.background.show_networking(with_animation=with_animation)
 
     def show_startup(self):
         """
@@ -520,11 +545,11 @@ class Interaction(PyXavi):
         """
         self.foreground.show_startup()
     
-    def show_error(self, text: str, for_seconds: float = 3.0):
+    def show_error(self, text: str):
         """
-        Show the error screen on the Foreground display.
+        Show the error screen on the Foreground display. All the errors stay the same time: `<display>.delays.error`.
         """
-        self.foreground.show_error(text, for_seconds)
+        self.foreground.show_error(text)
 
     def show_init_phases(self, step: int, text: str = None):
         """
@@ -718,8 +743,16 @@ class Interaction(PyXavi):
         """
         # No logging here: the Background shortcut already logs it.
         self.background.end_interaction_holding_percentage()
+
+    def show_listening(self):
+        """ The microphone is open for the user: shows the listening state (the animation) on the background display. """
+        self.background.show_listening()
+
+    def end_listening(self):
+        """ The turn ended without the thinking state taking the place of the listening one. """
+        self.background.end_listening()
     
-    def add_new_status_line(self, text: str, color: str | tuple | int = None):
+    def add_new_status_line(self, text: str, color: str | tuple | int = None, wake_screen: bool | None = None):
         """
         Adds a new status line on the status display.
 
@@ -727,8 +760,13 @@ class Interaction(PyXavi):
             text (str): The text to show in the status line. It should start with an icon.
             color (str | tuple | int): The color of this line: a Canvas color name (like "red"),
                 a Canvas color value (like canvas.COLOR_RED), or None for the default one.
+            wake_screen (bool | None): False to not wake up a blank screen with it. None: the default (see set_status_lines_wake_screen()).
         """
-        self.status.add_new_status_line(text, color)
+        self.status.add_new_status_line(text, color, wake_screen)
+
+    def set_status_lines_wake_screen(self, wake_screen: bool):
+        """ False: the status lines added from now on do not wake up a blank screen (the idle mode). See Status.set_lines_wake_screen(). """
+        self.status.set_lines_wake_screen(wake_screen)
 
     def clear_status_startup_screen(self):
         """
@@ -773,9 +811,21 @@ class Interaction(PyXavi):
         self.process_pool.get_memory_manager().wait_for_busy_process_to_be_busy(SHARED_CHATBOT_BUSY)
         self.process_pool.get_memory_manager().wait_for_busy_process_to_idle(SHARED_CHATBOT_BUSY)
     
-    def wait_for_server_to_start_and_finish_networking(self):
-        self.process_pool.get_memory_manager().wait_for_busy_process_to_be_busy(SHARED_NETWORK_BUSY)
-        self.process_pool.get_memory_manager().wait_for_busy_process_to_idle(SHARED_NETWORK_BUSY)
+    def wait_for_server_to_start_and_finish_networking(self) -> bool:
+        """
+        Waits for the TTS process to start asking the server for the voice and to be done. Both waits have a limit: if the process
+        is gone or its flag is lost, the turn goes on (without voice) instead of waiting for ever and leaving the button dead.
+        The limit of the end is a bit over what the call itself can take (its read timeout and the retries, `client.tts_*`).
+        Returns True if the flag went up and down in time.
+        """
+        memory = self.process_pool.get_memory_manager()
+        start_limit = float(self._xconfig.get("client.tts_start_wait_seconds", 5))
+        if not memory.wait_for_busy_process_to_be_busy(SHARED_NETWORK_BUSY, timeout=start_limit):
+            return False
+        end_limit = float(self._xconfig.get("client.tts_timeout_seconds", 30)) \
+            + float(self._xconfig.get("client.retry_budget_seconds", 8)) \
+            + float(self._xconfig.get("client.connect_timeout_seconds", 3)) + 5
+        return memory.wait_for_busy_process_to_idle(SHARED_NETWORK_BUSY, timeout=end_limit)
     
     def wait_for_speaker_to_finish_speaking(self):
         self.process_pool.get_memory_manager().wait_for_busy_process_to_idle(SHARED_SPEAKER_BUSY)
@@ -947,18 +997,43 @@ class Interaction(PyXavi):
     def unset_chatbot_error(self):
         self.process_pool.get_memory_manager().write_shared_memory_flag(SHARED_CHATBOT_ANSWER_IS_ERROR, False)
     
+    # The delays that the displays read besides the ones above. They only go if the display configures them,
+    #   otherwise each one falls back to its own default as it always did.
+    #   `foreground_notification`, `idle_status_foreground_notification`, `error`, `code_block` and `text_block` are durations;
+    #   the rest are delays between frames.
+    EXTRA_FRAME_DELAYS: tuple[str, ...] = ("networking", "emotion", "listening",
+                                           "foreground_notification", "idle_status_foreground_notification",
+                                           "error", "code_block", "text_block")
+
+    def _extra_frame_delays(self, display_name: str) -> dict:
+        """ The `<display>.delays.*` of the effects that have their own speed or duration (the scanner, the emojis, the notifications), only the configured ones. """
+        return {key: self._xconfig.get(f"{display_name}.delays.{key}")
+                for key in self.EXTRA_FRAME_DELAYS
+                if self._xconfig.key_exists(f"{display_name}.delays.{key}")}
+
     def is_idle_mode_on(self) -> bool:
         return self.process_pool.get_memory_manager().read_shared_memory_flag(SHARED_DSI_LCD_IDLE_MODE)
 
     def set_idle_mode_on(self):
         if self.is_idle_mode_on():
             return
+        # Only when it really changes, so it is rare: who put the screen to idle.
+        self._xlog.info(f"🌙 Idle mode ON, asked by {self._caller_chain()}")
         self.process_pool.get_memory_manager().write_shared_memory_flag(SHARED_DSI_LCD_IDLE_MODE, True)
 
     def set_idle_mode_off(self):
         if not self.is_idle_mode_on():
             return
+        # Only when it really changes, so it is rare: who woke the screen up.
+        self._xlog.info(f"☀️ Idle mode OFF, asked by {self._caller_chain()}")
         self.process_pool.get_memory_manager().write_shared_memory_flag(SHARED_DSI_LCD_IDLE_MODE, False)
+
+    @staticmethod
+    def _caller_chain(depth: int = 3) -> str:
+        """ The last callers of the method that calls this one, newest first, like `main.py:623 begin_x <- base_main.py:397 _wake_up`. """
+        import traceback
+        frames = traceback.extract_stack()[:-2][-depth:]
+        return " <- ".join(f"{frame.filename.rsplit('/', 1)[-1]}:{frame.lineno} {frame.name}" for frame in reversed(frames))
 
     def is_background_display_busy(self):
         return self.process_pool.get_memory_manager().read_shared_memory_flag(self._get_active_background_display_busy_flag())

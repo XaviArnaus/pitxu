@@ -92,7 +92,7 @@ class CentralizedDefinitionTests(unittest.TestCase):
 class GoIdleTests(unittest.TestCase):
 
     def _app(self, wake_up_only=False):
-        Holder = methods_of("pitxu/main.py", ["_go_idle_now", "_text_continues_ongoing_interaction",
+        Holder = methods_of(MAIN_FILES, ["_go_idle_now", "_text_continues_ongoing_interaction",
                                               "get_seconds_since_last_interaction"],
                             {"datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta})
         calls = []
@@ -129,7 +129,7 @@ class GoIdleTests(unittest.TestCase):
 class StatusLinesTests(unittest.TestCase):
 
     def _run(self, summarize=True):
-        Holder = methods_of("pitxu/main.py", ["on_end_of_conversation_requested"],
+        Holder = methods_of("pitxu/main.py", ["on_end_of_conversation_requested", "_end_conversation_session"],
                             {"asyncio": Obj(run_coroutine_threadsafe=lambda *a, **k: None, get_event_loop=lambda: None)})
         lines, order = [], []
         class Interaction:
@@ -166,6 +166,7 @@ class StatusLinesTests(unittest.TestCase):
         shortcut = Holder()
         shortcut._xlog = Log()
         shortcut.status_lines = []
+        shortcut.lines_wake_screen = True
         shortcut.how_many_status_lines_to_keep = 2
         shortcut.startup_screen_pending = True
         shortcut.process_pool = Pool()

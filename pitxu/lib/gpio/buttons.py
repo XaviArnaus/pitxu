@@ -44,7 +44,9 @@ class Buttons(PyXavi):
         try:
             button_definitions = self._xconfig.get("gpio.buttons.devices", [])
             for button in button_definitions:
-                self.buttons[button["name"]] = self._new_button(button["name"], button["pin"], button["mocked_as"])
+                self.buttons[button["name"]] = self._new_button(
+                    button["name"], button["pin"], button["mocked_as"],
+                    pull_up=button.get("pull_up"), bounce_time=button.get("bounce_time"))
                 self.button_pins_per_name[button["name"]] = button["pin"]
                 if not self.is_mocked():
                     self._ensure_poller(button["name"])
@@ -189,7 +191,8 @@ class Buttons(PyXavi):
             # What I want to achieve is only a single call to the callback.
             #return self.buttons[button_name].is_held
 
-    def _new_button(self, name: str, pin: int, mocked_as: str) -> MockedButton:
+    def _new_button(self, name: str, pin: int, mocked_as: str, pull_up: bool | None = None,
+                    bounce_time: float | None = None) -> MockedButton:
         if self.is_mocked():
             self._xlog.warning(f"Creating mocked button [{name}] for pin [{pin}] with key binding [{mocked_as}]")
             self.mocked_buttons_manager.add_button(name=name, pin=pin, mocked_as=mocked_as)
@@ -197,12 +200,23 @@ class Buttons(PyXavi):
             self._xlog.debug(f"Creating real button [{name}] for pin [{pin}]")
             from gpiozero import Button, Device
 
-            # return Button(pin, pull_up=False)
-            button = Button(pin, pull_up=True)
+            # True: the pin is pulled up and a press pulls it down (the usual wiring). False: the button (or the HAT)
+            #   pulls it down and a press makes it high (PiSugar Whisplay).
+            # The one of the button wins, then the general one of `gpio.buttons.pull_up`, then True.
+            if pull_up is None:
+                pull_up = self._xconfig.get("gpio.buttons.pull_up", True)
+            pull_up = bool(pull_up)
+            # Seconds in which the changes of the pin after the first one are ignored (the contacts of a button bounce:
+            #   one press can be several events). Same order: its own, the general one, and none.
+            if bounce_time is None:
+                bounce_time = self._xconfig.get("gpio.buttons.bounce_time", None)
+            bounce_time = float(bounce_time) if bounce_time else None
+            button = Button(pin, pull_up=pull_up, bounce_time=bounce_time)
             # Which pin factory gpiozero ended up with decides if the events ever arrive (on a Pi 5 only the lgpio ones can read the pins).
             self._xlog.debug(
                 f"Button [{name}] on pin [{pin}] created with the pin factory "
-                f"[{type(Device.pin_factory).__name__}], pressed right now: {button.is_pressed}")
+                f"[{type(Device.pin_factory).__name__}], pull_up: {pull_up}, bounce_time: {bounce_time}, "
+                f"pressed right now: {button.is_pressed}")
             # The same app behaves differently as a service and in the foreground (a different environment): this is
             # what to compare between both logs.
             try:
@@ -289,9 +303,31 @@ class Buttons(PyXavi):
         self._fallback_notifier = notifier
 
     def close(self):
+        """
+        Stops what listens to the buttons and releases their pins. It can be called more than once.
+        """
+        # First the poll threads, that read the pins.
         self._poll_stop.set()
+        for name, thread in list(self._pollers.items()):
+            if thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=1.0)
+        self._pollers.clear()
+
         if self.mocked_buttons_manager is not None:
             self.mocked_buttons_manager.stop_listening()
+
+        # Then the pins of the real buttons (the mocked ones hold none).
+        for name, button in list(self.buttons.items()):
+            close = getattr(button, "close", None)
+            if close is None:
+                continue
+            try:
+                close()
+            except Exception as e:
+                self._xlog.warning(f"🕹️ Could not release the button [{name}]: {e}")
+        self.buttons.clear()
+        self.button_pins_per_name.clear()
+        self._callbacks.clear()
     
     def is_mocked(self) -> bool:
         return self._xconfig.get("gpio.mock", False) and self._xconfig.get("gpio.buttons.mock", False)

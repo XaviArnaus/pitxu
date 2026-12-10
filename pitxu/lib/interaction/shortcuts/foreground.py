@@ -35,13 +35,12 @@ class Foreground(ShortcutBase):
         """
         self.process_pool.send(self.get_queue(), XprocAction.STARTUP)
     
-    def show_error(self, text: str, for_seconds: float = 3.0):
+    def show_error(self, text: str):
         """
-        Show the error screen on the Foreground display.
+        Show the error screen on the Foreground display. How long it stays is the display's business (`<display>.delays.error`).
         """
         self.process_pool.send(self.get_queue(), XprocAction.SHOW_ERROR, {
-            "text": text,
-            "for_seconds": for_seconds
+            "text": text
         })
 
     def show_init_phases(self, step: int, text: str = None):
@@ -303,13 +302,12 @@ class Foreground(ShortcutBase):
 
     def soft_clear(self):
         # Only for eInk: Hard Clear is slow. As we can use partial refresh, we do a soft clear first.
-        if self._get_active_foreground_display_queue() == QUEUE_EINK:
+        if self.get_queue() == QUEUE_EINK:
             # First a soft clear, so the screen is white
-            self.process_pool.send(self._get_active_foreground_display_queue(), XprocAction.SOFT_CLEAR)
+            self.process_pool.send(self.get_queue(), XprocAction.SOFT_CLEAR)
 
         # Full clear, to ensure a reset.
-        # self.process_pool.send(self._get_active_foreground_display_queue(), XprocAction.CLEAR)
-        self.process_pool.send(self._get_active_foreground_display_queue(), XprocAction.FOREGROUND_CLEAR)
+        self.process_pool.send(self.get_queue(), XprocAction.FOREGROUND_CLEAR)
     
     def clear_device(self):
         """

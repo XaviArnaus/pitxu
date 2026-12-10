@@ -100,6 +100,9 @@ class Visualizer(PyXavi):
         #   - canvas: to know where to paint to.
         layout_info_class: LayoutInfo = LayoutInfo(config, params)
         self.layout_info = layout_info_class.get_layout_info()
+        # What this layout shows: the display asks it to know what to ignore (a small screen shows only two areas).
+        self.layout_profile: str = layout_info_class.get_profile()
+        self.enabled_areas: list[str] = layout_info_class.get_enabled_areas()
         params.set("layout_info_class", layout_info_class)
         params.set("layout_info", self.layout_info)
         
@@ -197,6 +200,10 @@ class Visualizer(PyXavi):
             PainterQueue.BUTTONS_LEFT,
             PainterQueue.BUTTONS_RIGHT
         ])
+        # The queues whose area shows nothing (it is not shown in this layout, or it goes over another area, like the messages
+        #   over the animations): with nothing to paint, they put nothing on the screen instead of merging an empty frame every time.
+        params.set("painter_queues_without_empty_frame", self._queues_without_empty_frame(
+            params.get("layout_position_to_queue_name"), self.enabled_areas, layout_info_class.messages_in_top()))
         self.painter = Painter(config, params)
 
         self.interaction_delays = params.get("interaction_delays", {})
@@ -230,12 +237,35 @@ class Visualizer(PyXavi):
         #   - SHARED_NETWORK_BUSY: to trigger a network animation when the network is busy for too long.
         #   - other status-like flags that we want to monitor to trigger some visualization when they are activated.
         # The idea is to set them up only once here, in the Visualizer, and never worry about them again, without needing to set them up on every interaction that needs them.
-        self._setup_buttons_monitoring()
+        # The buttons only exist where the layout has their areas (a small screen may show none).
+        if DisplayArea.BUTTONS_LEFT in self.enabled_areas or DisplayArea.BUTTONS_RIGHT in self.enabled_areas:
+            self._setup_buttons_monitoring()
+        else:
+            self._xlog.info("The layout has no areas for buttons: they are not monitored.")
         self._setup_countdown_cleanup()
         self._setup_idle_dimming()
 
         self._xlog.debug("Initialized Visualizer.")
     
+    @staticmethod
+    def _queues_without_empty_frame(layout_position_to_queue_name: dict, enabled_areas: list, messages_in_top: bool) -> list:
+        """
+        The queues that put nothing on the screen when they have nothing to paint (see Painter):
+          - OVERALL, always.
+          - The ones whose area is not shown in this layout: they are a 1px stub.
+          - The messages (FOREGROUND) when they go over the animations: an empty frame there would cover them.
+        Every area of the grid layouts is shown, so there it is only OVERALL.
+        """
+        queues = [PainterQueue.OVERALL]
+        for display_area, queue_name in layout_position_to_queue_name.items():
+            if queue_name in queues:
+                continue
+            not_shown = display_area not in enabled_areas
+            over_the_animations = messages_in_top and display_area == DisplayArea.MESSAGES
+            if not_shown or over_the_animations:
+                queues.append(queue_name)
+        return queues
+
     def load_animations(self):
         # It takes time, and because the Visualizer is loaded with the display, 
         #   which is loaded during the initialization of the Interactions, 
@@ -380,11 +410,16 @@ class Visualizer(PyXavi):
             )
         )
     
-    def arbitrary_text_while_idle(self, params: dict):
+    def arbitrary_text_while_idle(self, params: dict, with_text: bool = True):
+        """
+        The idle status: a text in the foreground, and the sleeping animation in the animations area, for as long as the idle
+        mode lasts (and at most `for_seconds`).
 
-        self.painter.paint(
-            PaintObject(
-                paints_by_queue={
+        Args:
+            with_text: False for a screen that has no place for the text: only the sleeping animation is shown.
+        """
+
+        paints_by_queue = {
                     PainterQueue.FOREGROUND: ForegroundPaint(
                         name="ArbitraryContentWhileIdleForegroundPaint",
                         command=ForegroundCommand(ForegroundCommand.ARBITRARY_TEXT_ICON),
@@ -422,9 +457,11 @@ class Visualizer(PyXavi):
                         drawing_callback_parameters={**params, "animation": "sleeping"},
                         cache_control_parameters=["current_loop_iteration"],
                     )
-                }
-            )
-        )
+        }
+        if not with_text:
+            del paints_by_queue[PainterQueue.FOREGROUND]
+
+        self.painter.paint(PaintObject(paints_by_queue=paints_by_queue))
     
     def arbitrary_while_user_speaking(self, params: dict):
 
@@ -451,8 +488,42 @@ class Visualizer(PyXavi):
             )
         )
     
+    def _show_error_animation(self, for_seconds: float):
+        """
+        The animation of an error (`animations.error`, none if not set) in the animations area, for as long as the error is shown.
+        Whatever animation was there without a flag (the listening or the waiting one) gives way: the painter replaces it.
+        """
+        animation_name = self._animation_name("animations.error")
+        if animation_name is None:
+            return
+        paint = self._animation_paint(self.ERROR_PAINT_NAME, AnimationsCommand.ERROR, animation_name, "emotion", for_seconds=for_seconds)
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
+
+    NOTICE_PAINT_NAME: str = "NoticeAnimationPaint"
+
+    def animation_for_seconds(self, params: dict):
+        """
+        Shows an animation in the animations area for a time (a notice, like "the connection is back"). It takes the place
+        of whatever animation stays there without a flag (the painter replaces it); then the area is cleared.
+
+        Args:
+            params: "animation" is the name of an animation of `animations.map` or `animations.composites` (None or empty:
+                nothing is shown), "for_seconds" how long.
+        """
+        name = params.get("animation", None)
+        try:
+            self.animations.get_animation(name)
+        except Exception as e:
+            if name:
+                self._xlog.warning(f"🟠 Cannot show the animation [{name}] for some seconds: {e}")
+            return
+        paint = self._animation_paint(self.NOTICE_PAINT_NAME, AnimationsCommand.NOTICE, name, "emotion",
+                                      for_seconds=params.get("for_seconds", self.DEFAULT_FOREGROUND_MAINTAIN_SECONDS))
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
+
     def error(self, params: dict):
 
+        self._show_error_animation(params.get("for_seconds", self.DEFAULT_FOREGROUND_MAINTAIN_SECONDS))
         self.painter.paint(
             PaintObject(
                 paints_by_queue={
@@ -667,6 +738,9 @@ class Visualizer(PyXavi):
                     },
 
                         # final_screen_clearing=False,
+                        # Clearing is taking something off the screen: it must be drawn in the idle mode too, or what was there stays
+                        #   (like the last frame of the mouth) until something else is drawn. It does not wake a blank screen.
+                        show_during_idle_mode=True,
                         remove_interaction_after_painting=True
                     )
                 }
@@ -692,6 +766,9 @@ class Visualizer(PyXavi):
                         },
 
                         # final_screen_clearing=False,
+                        # Clearing is taking something off the screen: it must be drawn in the idle mode too, or what was there stays
+                        #   (like the last frame of the mouth) until something else is drawn. It does not wake a blank screen.
+                        show_during_idle_mode=True,
                         remove_interaction_after_painting=True
                     )
                 }
@@ -712,6 +789,9 @@ class Visualizer(PyXavi):
                             "display_area": DisplayArea.ANIMATIONS,
                         },
 
+                        # Clearing is taking something off the screen: it must be drawn in the idle mode too, or what was there stays
+                        #   (like the last frame of the mouth) until something else is drawn. It does not wake a blank screen.
+                        show_during_idle_mode=True,
                         remove_interaction_after_painting=True
                     )
                 }
@@ -736,13 +816,32 @@ class Visualizer(PyXavi):
         """
         shared_memory = self.painter.get_painter_shared_memory().get_shared_memory_manager()
         attached = {"done": False}
+        failing = {"now": False}
         last = {"frame": None, "time": time.monotonic()}
 
+        def read_level() -> float:
+            """ The level, 0.0 (mouth closed) if it cannot be read: a failing read must not take the painter down. """
+            try:
+                if not attached["done"]:
+                    shared_memory.attach_shared_memory_values_if_needed()
+                    attached["done"] = True
+                level = shared_memory.read_shared_memory_value(SHARED_SPEAKER_LEVEL) or 0.0
+                failing["now"] = False
+                return level
+            except Exception as e:
+                # Said once per streak of failures: the painter asks at every frame.
+                if not failing["now"]:
+                    self._xlog.warning(f"🟠 The speaker level could not be read ({type(e).__name__}: {e}), the mouth stays closed. Attaching again.")
+                failing["now"] = True
+                try:
+                    shared_memory.reattach_shared_memory_values()
+                except Exception as reattach_error:
+                    self._xlog.warning(f"🟠 Could not attach the speaker level again: {reattach_error}")
+                    attached["done"] = False
+                return 0.0
+
         def provider() -> int:
-            if not attached["done"]:
-                shared_memory.attach_shared_memory_values_if_needed()
-                attached["done"] = True
-            level = shared_memory.read_shared_memory_value(SHARED_SPEAKER_LEVEL) or 0.0
+            level = read_level()
             frame = max(0, min(4, round(level * 4)))
             # Tuning aid: only logs when the frame changes, with the time since the previous change.
             if frame != last["frame"]:
@@ -924,10 +1023,12 @@ class Visualizer(PyXavi):
 
         self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
 
-    def networking(self):
+    def networking(self, with_animation: bool = True):
         """
         Shows that the network is busy, while the network busy flag is on.
         The effect is the scanner in blue (the squares of the countdown with a lit head going back and forth), in the center left.
+        `with_animation` False leaves out the animation that goes with it (the thinking emoji): what is in the animations area stays,
+        as the friendly emoji of the startup while the greeting is gathered.
         """
 
         self.painter.paint(
@@ -953,73 +1054,143 @@ class Visualizer(PyXavi):
 
                         final_area_clearing=True,
                         remove_interaction_after_painting=False
-                    )
+                    ),
+                    **(self._animation_paints_while_networking() if with_animation else {})
                 }
             )
         )
 
+    def _animation_paints_while_networking(self) -> dict:
+        """
+        The animation that goes with the network effect, if the display has one: `<display>.effects.networking_animation` is the
+        name of an animation. It lives while the same flag is up, in the animations area (a small screen shows the thinking
+        emoji while the network works). Nothing if it is not configured, as in the displays that have the room for the scanner only.
+        """
+        animation_name = self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.effects.networking_animation", None)
+        if not animation_name:
+            return {}
+        paint = self._animation_while_flag(animation_name, "AnimationWhileNetworkingAnimationPaint", SHARED_NETWORK_BUSY, "while networking")
+        return {} if paint is None else {PainterQueue.ANIMATIONS: paint}
+
     LISTENING_PAINT_NAME: str = "ListeningAnimationPaint"
 
-    def _listening_animation_name(self) -> str | None:
-        """ The animation shown while listening (`animations.listening`). None if there is none, or it is not available. """
-        if getattr(self, "_listening_animation_unavailable", False):
-            return None
-        name = self._xconfig.get("animations.listening", "listening")
+    # The animation of the countdown when it has its own (`animations.hold_time`): the user can press, but nobody listens yet.
+    WAITING_PAINT_NAME: str = "WaitingAnimationPaint"
+    # The animation that goes with an error (`animations.error`).
+    ERROR_PAINT_NAME: str = "ErrorAnimationPaint"
+
+    def _animation_name(self, key: str, default: str = None) -> str | None:
+        """ The animation that a key of the config names. None if there is none, or it is not available (said once). """
+        name = self._xconfig.get(key, default)
         if not name:
+            return None
+        unavailable = getattr(self, "_unavailable_animations", None)
+        if unavailable is None:
+            unavailable = self._unavailable_animations = set()
+        if name in unavailable:
             return None
         try:
             self.animations.get_animation(name)
         except Exception as e:
             # Said once: this is asked at every tick of the countdown.
-            self._listening_animation_unavailable = True
-            self._xlog.warning(f"🟠 The listening animation [{name}] (animations.listening) is not available, so none is shown: {e}")
+            unavailable.add(name)
+            self._xlog.warning(f"🟠 The animation [{name}] ({key}) is not available, so none is shown: {e}")
             return None
         return name
 
-    def _show_listening_animation(self):
+    def _listening_animation_name(self) -> str | None:
+        """ The animation shown while listening (`animations.listening`). None if there is none, or it is not available. """
+        return self._animation_name("animations.listening", "listening")
+
+    def _hold_time_animation(self) -> tuple[str | None, bool]:
         """
-        Shows the listening animation in the animations area, for as long as the countdown is there: the user can speak.
+        The animation of the countdown, and if it is the waiting one (its own) and not the listening one.
+        `animations.hold_time` not set: the countdown shows the listening animation (what Main always did).
+        Set to a name: that one. Set to "" (empty quotes): none.
+        """
+        if self._xconfig.get("animations.hold_time", None) is None:
+            return self._listening_animation_name(), False
+        return self._animation_name("animations.hold_time"), True
+
+    def _animation_paint(self, name: str, command: str, animation_name: str, delay_key: str, for_seconds: float = None) -> AnimationPaint:
+        """
+        An animation of the animations area that has no flag to live by: it stays until it is taken away, or another takes the area.
+        With `for_seconds` the painter takes it away after that time (it counts from the moment that it is on screen).
+        """
+        return AnimationPaint(
+            maintain_paint_for_seconds=for_seconds,
+            name=name,
+            command=AnimationsCommand(command),
+            loop_iterations=self.animations.get_animation(animation_name).get_frame_count() - 1,
+            delay_between_frames=self.interaction_delays.get(delay_key,
+                                                            self.interaction_delays.get("emotion",
+                                                                                        self.interaction_delays.get("default_delay_between_frames",
+                                                                                                                    0.05))),
+            drawing_callback=self.macros_animation.merge_animation,
+            drawing_callback_parameters={"animation": animation_name},
+            cache_control_parameters=["current_loop_iteration"],
+            final_area_clearing=True,
+            remove_interaction_after_painting=False
+        )
+
+    def _show_hold_time_animation(self):
+        """
+        Shows the animation of the countdown in the animations area, for as long as the countdown is there.
         It is part of the countdown: it starts with it (holding_percentage()) and ends with it (holding_percentage_end()),
         or when something else takes the area, like the thinking animation.
         """
-        animation_name = self._listening_animation_name()
+        animation_name, waiting = self._hold_time_animation()
         if animation_name is None:
             return
 
         # The countdown asks for it at every tick, and an animation that is already running must not restart.
-        current = self.painter.get_current_interaction(PainterQueue.ANIMATIONS)
-        if current is not None and current.name == self.LISTENING_PAINT_NAME:
+        # Nor does it take a turn behind another one: a tick that comes late (after the button was released, while the
+        #   chatbot thinks or speaks) would queue it, and it would show up when that animation ends, and stay.
+        # It is only shown in an empty area, when nothing is going on.
+        if not self.painter.is_area_free(PainterQueue.ANIMATIONS):
+            return
+        shared_memory = self.painter.get_painter_shared_memory().shared_memory
+        if any(shared_memory.read_shared_memory_flag(flag) for flag in (
+                SHARED_NETWORK_BUSY, SHARED_CHATBOT_BUSY, SHARED_SPEAKER_BUSY, SHARED_ANNOUNCEMENT_BUSY)):
             return
 
-        self.painter.paint(
-            PaintObject(
-                paints_by_queue={
-                    PainterQueue.ANIMATIONS: AnimationPaint(
-                        name=self.LISTENING_PAINT_NAME,
-                        command=AnimationsCommand(AnimationsCommand.LISTENING),
+        if waiting:
+            paint = self._animation_paint(self.WAITING_PAINT_NAME, AnimationsCommand.WAITING, animation_name, "waiting")
+        else:
+            paint = self._animation_paint(self.LISTENING_PAINT_NAME, AnimationsCommand.LISTENING, animation_name, "listening")
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
 
-                        # It has no flag to live by: it stays until the countdown ends (see _end_listening_animation()),
-                        #   or until another animation takes the area.
-                        loop_iterations=self.animations.get_animation(animation_name).get_frame_count() - 1,
-                        delay_between_frames=self.interaction_delays.get("listening",
-                                                                        self.interaction_delays.get("emotion",
-                                                                                                    self.interaction_delays.get("default_delay_between_frames",
-                                                                                                                                0.05))),
+    def listening_started(self):
+        """
+        The microphone is open: Pitxu really listens. The waiting animation of the countdown (if it has its own) gives way
+        to the listening one. It does not wait for the area to be free: the user asked for this, and the removal of the waiting
+        one goes first in the same queue.
+        """
+        self._end_waiting_animation()
+        animation_name = self._listening_animation_name()
+        if animation_name is None:
+            return
+        # With no waiting animation of its own the countdown already shows the listening one: it must not restart.
+        if any(paint.name == self.LISTENING_PAINT_NAME for paint in list(self.painter.areas[PainterQueue.ANIMATIONS].paints)):
+            return
+        paint = self._animation_paint(self.LISTENING_PAINT_NAME, AnimationsCommand.LISTENING, animation_name, "listening")
+        self.painter.paint(PaintObject(paints_by_queue={PainterQueue.ANIMATIONS: paint}))
 
-                        drawing_callback=self.macros_animation.merge_animation,
-                        drawing_callback_parameters={"animation": animation_name},
-                        cache_control_parameters=["current_loop_iteration"],
+    def listening_ended(self):
+        """ The turn is over without the thinking animation taking the place of the listening one: takes it away. """
+        self._end_listening_animation()
 
-                        final_area_clearing=True,
-                        remove_interaction_after_painting=False
-                    )
-                }
-            )
-        )
+    def _end_waiting_animation(self):
+        # Same name and command as the paint set by _show_hold_time_animation(), so the Painter can find it.
+        self.painter.request_removal(
+            AnimationPaint(name=self.WAITING_PAINT_NAME, command=AnimationsCommand(AnimationsCommand.WAITING)),
+            PainterQueue.ANIMATIONS,
+            blank_screen=False)
 
     def _end_listening_animation(self):
-        """ Takes the listening animation away. If it is not there (it was already gone), nothing happens. """
-        # Same name and command as the paint set by _show_listening_animation(), so the Painter can find it.
+        """ Takes the animation of the countdown away (the listening or the waiting one). If it is not there, nothing happens. """
+        self._end_waiting_animation()
+        # Same name and command as the paint set by _show_hold_time_animation(), so the Painter can find it.
         self.painter.request_removal(
             AnimationPaint(
                 name=self.LISTENING_PAINT_NAME,
@@ -1029,6 +1200,12 @@ class Visualizer(PyXavi):
             blank_screen=False)
 
     def holding_percentage(self, param: dict):
+
+        # The countdown is for the user's turn. A tick that comes late (after the button was released, while the audio travels
+        #   and the chatbot thinks) would queue the bar behind the effect of that moment and show it when the effect ends.
+        shared_memory = self.painter.get_painter_shared_memory().shared_memory
+        if shared_memory.read_shared_memory_flag(SHARED_NETWORK_BUSY) or shared_memory.read_shared_memory_flag(SHARED_CHATBOT_BUSY):
+            return
 
         # The percentage changes many times per lit square. What is on screen only changes with the number of lit squares,
         #   so that is what the cache key is made of: the Painter does not redraw (nor flush) for the same squares.
@@ -1054,8 +1231,8 @@ class Visualizer(PyXavi):
             )
         )
 
-        # The countdown means that the user can speak: Pitxu listens.
-        self._show_listening_animation()
+        # The countdown means that the user can speak: by default Pitxu is shown listening (or waiting, if it has its own animation).
+        self._show_hold_time_animation()
 
     def holding_percentage_end(self, blank_screen: bool = True, end_listening_animation: bool = True):
         """
@@ -1140,7 +1317,9 @@ class Visualizer(PyXavi):
 
                         # Painting the area empty is just housekeeping: it must never wake up a screen
                         #   that is deliberately blank (the idle mode starting). It is shown at the next draw.
-                        trigger_draw_when_blank=len(param.get("entries", [])) > 0,
+                        # Neither does a line that was added without anyone in front of the screen (wake_screen False):
+                        #   it is in the history and it is shown at the next draw.
+                        trigger_draw_when_blank=len(param.get("entries", [])) > 0 and bool(param.get("wake_screen", True)),
 
                         overwrite_current_interaction_with_same_type=False,
 

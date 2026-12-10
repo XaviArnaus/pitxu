@@ -143,6 +143,12 @@ class AnimationsCommand(PaintingCommand):
     EMOTION: str = "EMOTION"
     # The animation shown while the user can speak (the countdown phase).
     LISTENING: str = "LISTENING"
+    # The animation of the countdown when it has its own: the user can press, but nobody listens yet.
+    WAITING: str = "WAITING"
+    # The animation that goes with an error, for as long as the error is shown.
+    ERROR: str = "ERROR"
+    # An animation that is a notice for some seconds, like "the connection is back".
+    NOTICE: str = "NOTICE"
 
     def __init__(self, command: str):
         available_commands = [
@@ -150,6 +156,9 @@ class AnimationsCommand(PaintingCommand):
             self.IDLE,
             self.EMOTION,
             self.LISTENING,
+            self.WAITING,
+            self.ERROR,
+            self.NOTICE,
             self.CLEAR,
         ]
         super(AnimationsCommand, self).__init__(command, available_commands)

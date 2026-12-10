@@ -52,9 +52,14 @@ def _install_pyxavi_stand_in():
         def set(self, key, value): self[key] = value
 
     class Config:
-        def __init__(self, filename=None):
-            with open(filename) as handle:
-                self.d = yaml.safe_load(handle) if filename else {}
+        def __init__(self, filename=None, params=None):
+            if filename:
+                with open(filename) as handle:
+                    self.d = yaml.safe_load(handle) or {}
+            else:
+                self.d = dict(params or {})
+
+        def get_all(self): return self.d
 
         def get(self, key, default=None):
             cur = self.d
@@ -96,7 +101,11 @@ def _install_genai_stand_in():
     errors = types.ModuleType("google.genai.errors")
     errors.ClientError = errors.ServerError = _Error
     genai_types = types.ModuleType("google.genai.types")
-    genai_types.Schema = genai_types.HttpOptions = genai_types.GenerateContentConfig = _Anything
+    genai_types.Schema = genai_types.GenerateContentConfig = _Anything
+
+    class _HttpOptions:
+        def __init__(self, timeout=None, **kwargs): self.timeout = timeout   # The real one keeps it, in milliseconds.
+    genai_types.HttpOptions = _HttpOptions
     genai_types.Type = type("Type", (), {k: k for k in ("OBJECT", "ARRAY", "STRING", "INTEGER", "BOOLEAN")})
     genai = types.ModuleType("google.genai")
     genai.types, genai.errors, genai.Client = genai_types, errors, _Anything
@@ -170,31 +179,59 @@ def cfg(tmp: str, **overrides) -> Config:
     merged.update(read_yaml(os.path.join(FIXTURES, "memory_preload.yaml")))
     merged["app"] = {"supported_languages": ["en", "ca", "de", "es"], "default_language": "ca"}
     merged["storage"] = {"path": tmp + "/"}
+    # The Config is read-only: the overrides go into what is written, so the Config is born with them.
+    for key, value in overrides.items():
+        node, parts = merged, key.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = value
     file_path = os.path.join(tmp, "test_config.yaml")
     with open(file_path, "w") as handle:
         yaml.safe_dump(merged, handle, allow_unicode=True)
-    config = Config(filename=file_path)
-    for key, value in overrides.items():
-        config.set(key, value)
-    return config
+    return Config(filename=file_path)
 
 
-def methods_of(relative_path: str, names: list[str], namespace: dict = None):
+# Main and the parent class that it shares with the Client: a method of Main can live in either of them.
+MAIN_FILES = ["pitxu/main.py", "pitxu/lib/core/base_main.py"]
+
+
+def class_constant(relative_path: str, name: str):
+    """ The value of a class attribute that is a literal (a tuple, a number...), read from the source without importing it. """
+    import ast
+    for node in ast.walk(ast.parse(read_file(os.path.join(REPO, relative_path)))):
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                target = item.target if isinstance(item, ast.AnnAssign) else (item.targets[0] if isinstance(item, ast.Assign) else None)
+                if getattr(target, "id", None) == name and getattr(item, "value", None) is not None:
+                    return ast.literal_eval(item.value)
+    raise AssertionError(f"{relative_path} has no class attribute {name}")
+
+
+def methods_of(relative_path, names: list[str], namespace: dict = None):
     """
     A class with only the given methods of a file of the application, taken from its source without importing it
     (some modules need the whole stack). `namespace` holds the globals that the methods use.
+
+    `relative_path` can be a list of files, for a method that lives in a parent class: the first file that has a method
+    gives it.
     """
     import ast
-    tree = ast.parse(read_file(os.path.join(REPO, relative_path)))
-    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name in names]
-    missing = set(names) - {function.name for function in functions}
+    paths = [relative_path] if isinstance(relative_path, str) else list(relative_path)
+    functions, found = [], set()
+    for path in paths:
+        tree = ast.parse(read_file(os.path.join(REPO, path)))
+        in_this_file = [node for node in ast.walk(tree)
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names and node.name not in found]
+        functions.extend(in_this_file)
+        found.update(node.name for node in in_this_file)
+    missing = set(names) - found
     if missing:
-        raise AssertionError(f"{relative_path} has no method {sorted(missing)}")
+        raise AssertionError(f"{' / '.join(paths)} has no method {sorted(missing)}")
     module = ast.Module(body=[ast.ClassDef(name="Holder", bases=[], keywords=[], body=functions, decorator_list=[], type_params=[])],
                         type_ignores=[])
     ast.fix_missing_locations(module)
     scope = dict(namespace or {})
-    exec(compile(module, relative_path, "exec"), scope)
+    exec(compile(module, paths[0], "exec"), scope)
     return scope["Holder"]
 
 

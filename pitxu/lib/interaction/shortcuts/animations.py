@@ -63,6 +63,19 @@ class Animations(ShortcutBase):
             "animation": animation
         })
 
+    def show_animation_for_seconds(self, animation: str, seconds: float):
+        """
+        Shows an animation (one of `animations.map` or `animations.composites`) on the animations display for the given time,
+        taking the place of what was there (a notice, like "the connection is back").
+        """
+
+        self._log_debug(f"🎞️ Triggering animation [{animation}] for {seconds}s on animations display.")
+
+        self.process_pool.send(self.get_queue(), XprocAction.SHOW_ANIMATION_FOR_SECONDS, {
+            "animation": animation,
+            "for_seconds": seconds
+        })
+
     # --------- (Proxy) Functions to clear screens ---------
 
     def soft_clear(self):

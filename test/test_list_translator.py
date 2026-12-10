@@ -41,9 +41,9 @@ class TranslatorTests(unittest.TestCase):
         self.aborted = False
 
     def translator(self, **overrides):
-        for key, value in overrides.items():
-            self.config.set(key, value)
-        return ListTranslator(config=self.config, params=params(), lists=self.lists, llm=self.llm,
+        # A Config is never changed: with other settings, it is another Config (same storage).
+        config = cfg(self.tmp, **overrides) if overrides else self.config
+        return ListTranslator(config=config, params=params(), lists=self.lists, llm=self.llm,
                               should_abort=lambda: self.aborted)
 
     def shopping(self, items=("milk", "bread"), language="en"):
@@ -204,11 +204,9 @@ class TranslatorTests(unittest.TestCase):
     def test_30_disabled_without_key_or_prompt_it_does_not_run(self):
         self.shopping()
         self.assertIsNone(self.translator(**{"lists.translation.enabled": False}).run())
-        self.config.set("lists.translation.enabled", True)
         no_key = ListTranslator(config=self.config, params=Dictionary({"base_path": REPO}), lists=self.lists, llm=self.llm)
         self.assertIsNone(no_key.run())
-        self.config.set("lists.translation.prompt", "")
-        self.assertIsNone(self.translator().run())
+        self.assertIsNone(self.translator(**{"lists.translation.prompt": ""}).run())
         self.assertEqual(self.llm.prompts, [])
 
     def test_31_it_gives_way_when_something_is_waiting_and_continues_later(self):

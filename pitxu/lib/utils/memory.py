@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from pyxavi import Config, Dictionary, full_stack
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.utils.xtime import Xtime
@@ -5,13 +7,16 @@ from pitxu.lib.database.db_sqlite import DbSqlite
 from pitxu.lib.utils.memory_config_validator import MemoryConfigValidator
 from pitxu.lib.utils.llm_json import LlmJson
 
-from google.genai import types
-
 import json
 import logging
 import os
 import re
 import sqlite3
+from typing import TYPE_CHECKING
+
+# The Gemini SDK is heavy (~60 MB): imported where it is used (`_summarization_response_schema()`), not for the Client.
+if TYPE_CHECKING:
+    from google.genai import types
 import threading
 import unicodedata
 import weakref
@@ -895,6 +900,7 @@ class Memory(PyXavi):
     @staticmethod
     def _summarization_response_schema() -> types.Schema:
         """ `significant` is optional on purpose: a missing one counts as significant. """
+        from google.genai import types
         return types.Schema(
             type=types.Type.OBJECT,
             properties={

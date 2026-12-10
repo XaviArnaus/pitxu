@@ -23,6 +23,13 @@ Type=idle
 User=xavier
 WorkingDirectory=/home/xavier/pitxu
 
+# The LED of the Client (gpio.leds) is painted from here while the application is not there to do it (bin/pitxu-led):
+#   - Before it starts: the colour of "starting" (magenta, PITXU_LED_BOOT_COLOR), until the application takes the LED over.
+#   - After it stops: off if it was a normal stop (a restart, a language change, a shutdown), red if it was not (a crash...).
+# The `+` runs them as root, as the pins need it. The `-` makes a failure of the LED irrelevant for the service.
+ExecStartPre=-+/home/xavier/pitxu/bin/pitxu-led boot
+ExecStopPost=-+/home/xavier/pitxu/bin/pitxu-led stop
+
 # Actual start of Pitxu
 # Moved from pure Poetry call to use the bin, so I can figure out the Soundcard issues
 ExecStart=/home/xavier/pitxu/bin/pitxu
@@ -33,6 +40,10 @@ TimeoutStopSec=120
 
 # We want it to restart everythim it leaves
 Restart=always
+# ...but not at once: after a crash the LED shows red (bin/pitxu-led stop) for this long, before the next start paints it again.
+#   A crash loop is then a red LED that blinks. It only applies to the restarts that systemd does by itself: the ones that the
+#   application asks for (`systemctl restart pitxu`: restart, language change) are as fast as they were.
+RestartSec=5
 # It may crash during debug, so include exit codes here to assume OK and restart again.
 # So at this point, exit status 1
 SuccessExitStatus=1

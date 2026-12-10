@@ -10,6 +10,8 @@ from pitxu.lib.canvas_v2.canvas import Canvas
 from pitxu.lib.utils.text import Text
 from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.utils.emoji_stats import EmojiStats
+from pitxu.lib.tooling.language_request import LanguageChangeRequest
+from pitxu.lib.tooling.pending_requests import PendingRequests
 
 from functools import partial
 from subprocess import call
@@ -25,6 +27,8 @@ class Reactions(PyXavi):
 
     # Link to the close nicely function, so we can trigger it from a reaction if needed.
     close_nicely_callback: callable = None
+    # Set when a reaction closed the application (power actions, language change): nothing can be shown or said any more.
+    _closed_by_a_reaction: bool = False
 
     # Support to trigger a particular callback when the user intends to end the conversation.
     end_of_conversation_callback: callable = None
@@ -78,6 +82,10 @@ class Reactions(PyXavi):
 
         self._log_debug("Done Initializing Reactions")
 
+    def set_language(self, language: str) -> None:
+        """ The language of the application changed: the texts that the reactions take from the config follow. """
+        self._xparams.set("language", language)
+
     def react_on_answer(self, chat_response: ChatbotResponse) -> ChatbotResponse:
         """
         Reacts to the received answer beyond simply answering, like expressions, emotions, or actions.
@@ -95,6 +103,19 @@ class Reactions(PyXavi):
 
         # A new answer: whatever animation was requested for the previous one does not count.
         self.interaction.reset_animation_requested()
+
+        # The tool accepted a new language during this answer: the chatbot may have called other tools after it, so the history
+        #   (that keeps the last call only) cannot tell. The application restarts with it, and there is nothing else to react to.
+        requested_language = LanguageChangeRequest.take()
+        if requested_language is not None and requested_language in self._xconfig.get("app.supported_languages", []) \
+                and requested_language != self._xparams.get("language"):
+            if self._apply_language_change(requested_language):
+                return chat_response
+
+        # The same for the power tools: the chatbot may call another tool (memory) after asking to restart, shut down or reboot, and
+        #   the history keeps the last call only. What the tool left as a request is done, whatever the last call was.
+        if self._react_on_power_request():
+            return chat_response
 
         # The whole logic for the code block needs to be reviewed.
         # The code can come in 2 ways:
@@ -123,7 +144,9 @@ class Reactions(PyXavi):
             if function_call_pair.has_response():
                 callback_was_handled = self.react_on_function_call(function_call_pair, text=chat_response.text)
 
-            if not callback_was_handled:
+            if not callback_was_handled and not self._xconfig.get("displays.show_answer_text", True):
+                self._xlog.debug("⚡️ Not showing the text of the answer on the foreground display, as per configuration.")
+            elif not callback_was_handled:
                 self._xlog.debug("⚡️ Reacting to an answer without code block or function call, just showing the text on the foreground display.")
                 # The top right area does not render Markdown: show the text without its syntax.
                 #   (The OVERALL text blocks, shown by the tools, do render it.)
@@ -137,6 +160,10 @@ class Reactions(PyXavi):
                     align="left" if several_lines else "center",
                     valign="top" if several_lines else "center"
                 )
+
+        # A reaction closed the application (restart, language change...): there is nothing left to animate.
+        if self._closed_by_a_reaction:
+            return chat_response
 
         # And how the answer feels, as an animation while it is spoken, for any kind of answer.
         # If someone already asked for an animation for this answer (the callback of a tool, an error handler), that one wins.
@@ -256,22 +283,29 @@ class Reactions(PyXavi):
                 # We got an error.
                 self.handle_error(function_call_pair)
             
+            elif function_call_pair.function_name in self.POWER_TOOLS and not self._power_request_confirmed(function_call_pair):
+
+                # The tool did not say "done" (a device that did not answer, a tool that is not available there): the
+                #   machine is not touched because of an error text.
+                self._xlog.warning(f"🟠 [{function_call_pair.function_name}] did not return True: not doing it.")
+                result = False
+
             elif function_call_pair.function_name == "shutdown_local_machine":
 
                 # We got a shutdown request.
                 self.handle_shutdown_request()
-            
+
             elif function_call_pair.function_name == "reboot_local_machine":
 
                 # We got a reboot request.
                 self.handle_reboot_request()
-            
+
             elif function_call_pair.function_name == "restart_system":
 
                 # We got a restart request.
                 self.handle_restart_request()
             
-            elif function_call_pair.function_name == "change_language":
+            elif function_call_pair.function_name == self.LANGUAGE_TOOL:
 
                 # We got a language change request.
                 self.handle_language_change_request(function_call_pair)
@@ -303,6 +337,19 @@ class Reactions(PyXavi):
         except Exception as e:
             self._xlog.error("🛑 Error reacting to function call: " + str(e))
             self._xlog.debug(full_stack())
+            return False
+
+    # The tools whose reaction acts on the machine. Their body only answers True: the action is here.
+    POWER_TOOLS = ("shutdown_local_machine", "reboot_local_machine", "restart_system")
+    # The name of the tool in SystemLanguage. It has to be the same one: this reaction never ran with another name.
+    LANGUAGE_TOOL = "change_system_language"
+
+    @staticmethod
+    def _power_request_confirmed(function_call_pair: FunctionCallPair) -> bool:
+        """ The tool answered True. Anything else (an error text from a device that did not run it) is not a request. """
+        try:
+            return function_call_pair.function_response.response.get("result") is True
+        except Exception:
             return False
 
     def handle_error(self, function_call_pair: FunctionCallPair):
@@ -348,10 +395,51 @@ class Reactions(PyXavi):
             args
         )()
     
+    def _say_power_notice(self, kind: str) -> None:
+        """
+        Tells the user what is about to happen (`shutdown`, `reboot`, `restart` or `language`) before everything is closed: after that
+        there is no screen and no voice, and the device would just go silent. It never prevents the action.
+        The sentences are `language.power_notice.<kind>.<language>`; without one nothing is said.
+        """
+        try:
+            sentence = self._xconfig.get(f"language.power_notice.{kind}.{self._xparams.get('language')}", None)
+            if sentence:
+                # The face that goes with what is spoken without the chatbot (as the greeting): the answer's own emotion
+                #   is shown after the closing, when there is no screen any more.
+                try:
+                    self.show_animation(self.DEFAULT_ANIMATION)
+                except Exception as e:
+                    self._xlog.warning(f"🟠 Could not show the animation of the {kind} notice: {e}")
+                self.interaction.say(sentence)
+        except Exception as e:
+            self._xlog.error(f"🛑 Could not say the notice of the {kind}: {e}")
+
+    def _react_on_power_request(self) -> bool:
+        """
+        Does the power request that a tool left during this answer (see `PendingRequests`), the most drastic one if several.
+        True if the application was closed because of it (there is nothing else to react to), False if there was none or it failed.
+        """
+        kind = PendingRequests.take_first(PendingRequests.POWER)
+        if kind is None:
+            return False
+        handlers = {
+            "shutdown_local_machine": self.handle_shutdown_request,
+            "reboot_local_machine": self.handle_reboot_request,
+            "restart_system": self.handle_restart_request,
+        }
+        self._xlog.info(f"⚡️ A tool left a pending request: [{kind}]. It is done whatever the last call of the answer is.")
+        try:
+            handlers[kind]()
+        except Exception as e:
+            self._xlog.error(f"🛑 Could not do the pending request [{kind}]: {e}")
+        return bool(self._closed_by_a_reaction)
+
     def handle_shutdown_request(self):
         self._xlog.debug("💤 Preparing for shutdown...")
 
         try:
+            self._say_power_notice("shutdown")
+            self._closed_by_a_reaction = True
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Calling system shutdown now...")
@@ -363,6 +451,8 @@ class Reactions(PyXavi):
         self._xlog.debug("♻️  Preparing for reboot...")
 
         try:
+            self._say_power_notice("reboot")
+            self._closed_by_a_reaction = True
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Calling system reboot now...")
@@ -374,6 +464,8 @@ class Reactions(PyXavi):
         self._xlog.debug("🔄 Preparing for restart...")
 
         try:
+            self._say_power_notice("restart")
+            self._closed_by_a_reaction = True
             self.close_nicely_callback(avoid_final_exit=True)
 
             self._log_debug("Restarting the application now...")
@@ -409,26 +501,39 @@ class Reactions(PyXavi):
 
         else:
             # We have here the new desired language code.
-            try:
-                # The very first thing is to set the language in the app's state.
-                self.state.set("language", result)
-                self._xlog.debug(f"🌐 System language saved into app's state to [{result}].")
-
-                # If we close the app now, the microphone is still muted, and gets conserved.
-                self._unmute_microphone_if_needed()
-
-                # Now we close the app and give an exit code that indicates to the launcher that it just needs to restart the app.
-                self.close_nicely_callback(avoid_final_exit=True)
-                self._xlog.info("🌐 Exiting with code 42 to indicate language change")
-                # Feels like does not really exit, as logs show that afterwards it tries to unmute the microphone.
-                # Trying now to change from exit(42) to sys.exit(42)
-                sys.exit(42)
-            except Exception as e:
-                self._xlog.error(f"🛑 Failed to change system language to '{result}': {e}")
+            if self._apply_language_change(result):
+                return
 
         # If we reached this point, means that the language change failed for any reason.
         self._unmute_microphone_if_needed()
-    
+
+    def _apply_language_change(self, language: str) -> bool:
+        """
+        Saves the language, tells the user and restarts the application with it. True if the restart was asked for.
+        It is called for the language that the tool left as a request (`LanguageChangeRequest`), whatever the other tools of the
+        answer were, and for a language change that is the last call of the answer.
+        """
+        try:
+            # The very first thing is to set the language in the app's state.
+            self.state.set("language", language)
+            self._xlog.debug(f"🌐 System language saved into app's state to [{language}].")
+
+            # If we close the app now, the microphone is still muted, and gets conserved.
+            self._unmute_microphone_if_needed()
+
+            # Now we close the app and ask the service to start it again, with the language of the state.
+            # A sys.exit() here does not end the process when this runs outside the main thread (it only ends that
+            #   thread), so it is the same as the restart: systemd stops the process (SIGTERM) and starts it again.
+            self._say_power_notice("language")
+            self._closed_by_a_reaction = True
+            self.close_nicely_callback(avoid_final_exit=True)
+            self._xlog.info("🌐 Restarting the application to apply the new language")
+            call("sudo nohup systemctl restart pitxu", shell=True)
+            return True
+        except Exception as e:
+            self._xlog.error(f"🛑 Failed to change system language to '{language}': {e}")
+            return False
+
     def handle_end_of_conversation_request(self, function_call_pair: FunctionCallPair):
         self._xlog.debug("🏁 Handling end of conversation request...")
 

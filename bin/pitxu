@@ -112,6 +112,70 @@ link_service() {
     esac
 }
 
+# Commandline to install the blackbox recorder as a service (see bin/blackbox)
+link_blackbox() {
+    echo "Installing the blackbox recorder service"
+
+    read -p "Link the Blackbox service to /etc/systemd/system/blackbox.service? (y)Yes/(n)No/(c)Cancel:- " choice
+    case $choice in
+        [yY]* ) sudo ln -sf ~/pitxu/config/system/blackbox.service /etc/systemd/system/blackbox.service ;;
+        [nN]* ) echo "Skipping." ;;
+        [cC]* ) exit ;;
+        *) exit ;;
+    esac
+
+    read -p "Reload systemctl daemon and enable + start it now? (y)Yes/(n)No/(c)Cancel:- " choice
+    case $choice in
+        [yY]* ) sudo systemctl daemon-reload && sudo systemctl enable --now blackbox ;;
+        [nN]* ) echo "Skipping." ;;
+        [cC]* ) exit ;;
+        *) exit ;;
+    esac
+}
+
+# Commandline to install the Wi-Fi reconnect watchdog as a service (see bin/wifi-reconnect.sh)
+link_wifi_reconnect() {
+    echo "Installing the Wi-Fi reconnect watchdog service"
+
+    read -p "Link the Wi-Fi reconnect service to /etc/systemd/system/wifi-reconnect.service? (y)Yes/(n)No/(c)Cancel:- " choice
+    case $choice in
+        [yY]* ) sudo ln -sf ~/pitxu/config/system/wifi-reconnect.service /etc/systemd/system/wifi-reconnect.service ;;
+        [nN]* ) echo "Skipping." ;;
+        [cC]* ) exit ;;
+        *) exit ;;
+    esac
+
+    read -p "Reload systemctl daemon and enable + start it now? (y)Yes/(n)No/(c)Cancel:- " choice
+    case $choice in
+        [yY]* ) sudo systemctl daemon-reload && sudo systemctl enable --now wifi-reconnect ;;
+        [nN]* ) echo "Skipping." ;;
+        [cC]* ) exit ;;
+        *) exit ;;
+    esac
+}
+
+# Read what a service logged with its own journal tag. $1 the tag, $2 the command name, $3 the mode.
+#   previous (default): the end of the previous boot, to know what happened before a hard reset.
+#   current: the end of this boot. follow: live.
+tag_tail() {
+    case "$3" in
+        ""|"previous") sudo journalctl -b -1 -t "$1" -o short-iso | tail -80 ;;
+        "current") sudo journalctl -b 0 -t "$1" -o short-iso -n 100 ;;
+        "follow") sudo journalctl -t "$1" -o short-iso -n 20 -f ;;
+        *) echo "Usage: pitxu $2 [previous|current|follow]" ;;
+    esac
+}
+
+# Commandline to read what the blackbox recorded.
+blackbox_tail() {
+    tag_tail blackbox blackbox "$1"
+}
+
+# Commandline to read what the Wi-Fi reconnect watchdog did.
+wifi_reconnect_tail() {
+    tag_tail wifi-reconnect wifi_reconnect "$1"
+}
+
 # Commandline to clear the Pitxu screen
 clear_pitxu_screen() {
     cd "$DIR/.." && poetry run util -u clear_displays
@@ -162,6 +226,21 @@ utils() {
     cd "$DIR/.." && poetry run util -u "$2"
 }
 
+# Commandline to create the token of a client (shown only once, to copy into its .env)
+generate_client_token() {
+    cd "$DIR/.." && poetry run util -u generate_token -a "${@:2}"
+}
+
+# Commandline to list the clients that may use Main
+list_clients() {
+    cd "$DIR/.." && poetry run util -u clients
+}
+
+# Commandline to remove a client
+revoke_client_token() {
+    cd "$DIR/.." && poetry run util -u revoke_token -a "${@:2}"
+}
+
 add_anti_standby_ssd_crontab() {
     # Add a cron job to run the anti-standby script every 10 minutes
     # WAS: (crontab -l 2>/dev/null; echo "*/10 * * * * touch /home/xavier/keepalive ; sync") | crontab -
@@ -193,7 +272,14 @@ case "$1" in
     "system") system_status ;;
     "link_alsa") link_alsa ;;
     "link_service") link_service ;;
+    "link_blackbox") link_blackbox ;;
+    "blackbox") blackbox_tail "$2" ;;
+    "link_wifi_reconnect") link_wifi_reconnect ;;
+    "wifi_reconnect") wifi_reconnect_tail "$2" ;;
     "add_ssd_crontab") add_anti_standby_ssd_crontab ;;
+    "generate_token") generate_client_token "$@" ;;
+    "clients") list_clients ;;
+    "revoke_token") revoke_client_token "$@" ;;
     "dsi_backlight") 
         case "$2" in
             "on") dsi_backlight_on ;;
@@ -210,7 +296,7 @@ case "$1" in
         ;;
     "test") test_pitxu_foreground $@;;
     "util") utils $@;;
-    "help") echo "Usage: pitxu [start|stop|restart|status|help|clear|sounddevices|battery|system|link_alsa|link_service|cursor|dsi_backlight|test|util|add_ssd_crontab]" ;;
+    "help") echo "Usage: pitxu [start|stop|restart|status|help|clear|sounddevices|battery|system|link_alsa|link_service|link_blackbox|blackbox|link_wifi_reconnect|wifi_reconnect|cursor|dsi_backlight|test|util|add_ssd_crontab|generate_token|clients|revoke_token]" ;;
     *) echo "Command unknown" ;;
 esac
 

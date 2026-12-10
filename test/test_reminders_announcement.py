@@ -156,11 +156,13 @@ class FakeScheduler:
 
 
 def app(due_list, active=True, hold=0):
-    Holder = methods_of("pitxu/main.py", ["announce_due_reminders", "_announce_reminders",
-                                          "_check_waiting_reminders", "_safe_step", "_go_idle_now", "_announcement_layout",
-                                          "_hold_announcement_on_screen"],
+    Holder = methods_of(MAIN_FILES, ["announce_due_reminders", "_announce_reminders",
+                                     "_check_waiting_reminders", "_safe_step", "_go_idle_now", "_announcement_layout",
+                                     "_hold_announcement_on_screen", "_announcement_interrupted", "_remote_turn_active"],
                         {"full_stack": lambda: "", "time": FakeClock, "datetime": datetime_module.datetime, "timedelta": datetime_module.timedelta})
     a = Holder()
+    a._remote_turns = None
+    a._client_announcements = None
     a.calls = []
     a._xlog = Log()
     a._log_debug = lambda *x, **k: None
@@ -222,9 +224,11 @@ class InteractionBusyTests(unittest.TestCase):
                          ["chatbot", "speaker", "vad"])
 
     def test_02_the_memory_consolidation_waits_for_it_and_for_the_hold_time(self):
-        Holder = methods_of("pitxu/main.py", ["_is_idle_for_memory_consolidation", "get_seconds_since_last_interaction"],
+        Holder = methods_of(MAIN_FILES, ["_is_idle_for_memory_consolidation", "get_seconds_since_last_interaction",
+                                              "_remote_turn_active"],
                             {"datetime": datetime_module.datetime})
         app_ = Holder()
+        app_._remote_turns = None
         app_._seconds_to_hold_interaction_answer = 15
         app_._last_interaction_paused_seconds = 0
         app_._last_interaction_datetime = None
@@ -305,6 +309,22 @@ class WhenTests(unittest.TestCase):
         self.assertTrue(any("Error announcing the reminders" in line for line in a._xlog.lines))
         self.assertTrue(a._reminders_announcing.acquire(blocking=False))  # the lock was released
 
+    def test_07b_what_was_said_is_left_for_the_clients_to_say_too(self):
+        from pitxu.lib.core.client_announcements import ClientAnnouncements
+        a = app(ONE)
+        a._client_announcements = ClientAnnouncements()
+        a.announce_due_reminders()
+        pending = a._client_announcements.pending()
+        self.assertEqual([(p["spoken"], p["screen"], p["title"]) for p in pending], [("SPOKEN", "SCREEN", "TITLE")])
+
+    def test_07c_a_speech_that_failed_is_not_left_for_the_clients(self):
+        from pitxu.lib.core.client_announcements import ClientAnnouncements
+        a = app(ONE)
+        a._client_announcements = ClientAnnouncements()
+        a._interaction.say_fails = True
+        a.announce_due_reminders()
+        self.assertEqual(a._client_announcements.pending(), [])
+
     def test_08_only_one_announcement_at_a_time(self):
         a = app(ONE)
         a._reminders_announcing.acquire()
@@ -367,6 +387,21 @@ class WhenTests(unittest.TestCase):
         self.assertIn("flag down", names(a))
         a = app(ONE, hold=5)
         FakeClock.on_sleep = lambda now: setattr(a, "_is_pitxu_active", False)
+        a.announce_due_reminders()
+        self.assertNotIn("idle on", names(a))
+        self.assertIn("flag down", names(a))
+
+    def test_10f2_the_speaker_alone_is_not_somebody_waking_pitxu_up(self):
+        # A Client that announces the same reminder asks Main for its voice during the hold: the speaker is busy for a moment.
+        a = app(ONE, hold=5)
+        FakeClock.on_sleep = lambda now: a._interaction.busy.update(speaker=now < 3)
+        a.announce_due_reminders()
+        self.assertIn("idle on", names(a))
+        self.assertGreaterEqual(FakeClock.now, 5)  # the whole hold was waited
+
+    def test_10f3_a_turn_of_a_client_during_the_hold_keeps_the_screen_to_the_turn(self):
+        a = app(ONE, hold=5)
+        FakeClock.on_sleep = lambda now: setattr(a, "_remote_turns", Obj(has_turn=lambda: True))
         a.announce_due_reminders()
         self.assertNotIn("idle on", names(a))
         self.assertIn("flag down", names(a))
@@ -436,9 +471,11 @@ class WhenTests(unittest.TestCase):
                 self.assertTrue(r.build_announcement(items, now=NOW)["title"], language)
 
     def test_11_the_ticks_call_it(self):
-        source = read_file(os.path.join(REPO, "pitxu/main.py"))
-        self.assertIn("            self.announce_due_reminders()", source)
-        self.assertIn("            self._check_waiting_reminders()", source)
+        # The minute tick (the parent's) announces them, and Main's extras of the second tick check the waiting ones.
+        self.assertIn("            self.announce_due_reminders()", read_file(os.path.join(REPO, "pitxu/lib/core/base_main.py")))
+        main = read_file(os.path.join(REPO, "pitxu/main.py"))
+        self.assertIn("def announce_due_reminders(self):", main)
+        self.assertIn("        self._check_waiting_reminders()", main)
 
     def test_12_the_new_settings_and_messages_are_in_both_config_files(self):
         for file in ["config/main.yaml.dist", "config/main.yaml"]:

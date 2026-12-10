@@ -1,25 +1,25 @@
-from pyxavi import Config, Dictionary, Stopwatch, TerminalColor, full_stack
+from pyxavi import Dictionary, full_stack
 
 import signal
 
 from definitions import SHARED_WAKE_UP_BUTTON_PRESSED, SHARED_FIRST_AUDIO_TIMESTAMP
-from pitxu.lib.abstract.pyxavi import PyXavi
-from pitxu.lib.gpio.buttons import Buttons
+from pitxu.lib.core.base_main import BaseMain
+from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
+from pitxu.lib.core.remote_turns import RemoteTurnController
+from pitxu.lib.core.client_announcements import ClientAnnouncements
+from pitxu.lib.tooling.remote_tools import RemoteToolBroker
+from pitxu.lib.tooling.language_request import LanguageChangeRequest
+from pitxu.lib.tooling.pending_requests import PendingRequests
+from pitxu.lib.core.turn_lock import BusyReason, TurnLock
+from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.text import Text
 from pitxu.lib.utils.latency_timeline import LatencyTimeline
 from pitxu.lib.utils.emoji_stats import EmojiStats
-from pitxu.lib.hardware import SystemReader
-from pitxu.lib.utils.maintenance import Maintenance
-from pitxu.lib.core.shared_memory_manager import SharedMemoryManager
-from pitxu.lib.core.shared_memory_monitor import SharedMemoryMonitor
-from pitxu.lib.core.xprocess_pool import XprocessPool
-from pitxu.lib.core.doorbell_waiter import DoorbellWaiter
 from pitxu.lib.utils.reminders import Reminders
 from pitxu.lib.utils.lists import Lists
 from pitxu.lib.utils.fan_control import FanControl
-from pitxu.lib.chatbot import GeminiChatbot
+from pitxu.lib.chatbot.gemini_chatbot import GeminiChatbot
 from pitxu.lib.chatbot.chatbot_session_manager import ChatbotSessionManager
-from pitxu.lib.interaction.interaction import Interaction
 from pitxu.lib.interaction.reactions import Reactions
 from pitxu.lib.support_process.support import Support
 from pitxu.lib.speech_to_text.state_machine import SttStateMachine
@@ -27,39 +27,22 @@ from pitxu.lib.speech_to_text.speech_to_text import SpeechToTextException
 from pitxu.lib.speech_to_text.capture_handler import CaptureHandler
 from pitxu.lib.objects import ChatbotResponse
 from pitxu.lib.microservice.server import Server
-from pitxu.lib.utils.xtime import Xtime
 from pitxu.lib.utils.audio_parameters_loader import AudioParametersLoader
-from pitxu.lib.speech_to_text.input_stream import InputStream, MockedInputStream
 from pitxu.lib.utils.device_monitor import DeviceMonitor
-from pitxu.lib.utils.app_state import AppState
 
-from pitxu.lib.utils.string_similarity import StringSimilarity
 import sys
 import threading
 import time
 import logging
 import asyncio
 from datetime import datetime, timedelta
-from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 
-class Main(PyXavi):
+class Main(BaseMain):
 
-    _state: AppState = None
-    
-    _last_processed_minute: int = -1
-    _last_processed_second: int = -1
-    _last_processed_interaction_percentage: int = -1
-    _last_interaction_datetime: datetime = None
-    _last_interaction_paused_seconds: int = 0
-    _last_stt_processing_time: int = 0
-    _seconds_to_hold_interaction_answer: int = 15
-    _idle_minutes_to_show_status: int = 2
 
     _server: Server = None
     _fan_control_iterated_seconds: int = -1
     _fan_control_trigger_every_seconds: int = 5
-    _buttons: Buttons = None
 
     _audio_parameters: dict = None
 
@@ -69,81 +52,48 @@ class Main(PyXavi):
     _capture_handler: CaptureHandler = None
     _stt_state_machine: SttStateMachine = None
 
-    _is_pitxu_active: bool = True
     _current_start_timestamp: str = None
+    _server_params = None
 
     _chatbot_client_callbacks: dict[str, callable] = None
 
-    _input_stream: InputStream = None
-    _interaction: Interaction = None
     _reactions: Reactions = None
-    _shared_memory_monitor: SharedMemoryMonitor = None
+    # The turns of the clients (only in the public mode with the streaming speech-to-text). See docs/client_turns.md.
+    _remote_turns: RemoteTurnController = None
+    # What Main announced and the Clients have still to announce (only created with the server).
+    _client_announcements: ClientAnnouncements = None
+    _remote_turn_client: str = None
+    # The device that the model was last told it is speaking through ("" is Main). None: it was not told yet.
+    _told_device: str = None
     _device_monitor: DeviceMonitor = None
 
     _support: Support = None
 
-    _maintenance: Maintenance = None
     _reminders: Reminders = None
     _lists: Lists = None
     _fan_control: FanControl = None
-    _scheduler: BackgroundScheduler = None
 
-    _stopwatch: Stopwatch = None
     # True while the thinking effect was started when the speech ended, before the transcription is known.
     #   Whoever decides that the chatbot is not going to answer must cancel it. See _show_thinking_at_speech_end().
     _early_thinking: bool = False
     # The watchdog of the early thinking (see _show_thinking_at_speech_end()).
     _early_thinking_watchdog: asyncio.TimerHandle = None
-    _supported_languages: list[str] = []
-    _greeting_sentence: str = None
-    _goodbye_sentence: str = None
-    _trigger_answers: list[str] = []
-    # What Pitxu says (randomly one of them) when the chatbot understood that the user ends the conversation.
-    _end_of_conversation_answers: list[str] = []
     # The chatbot called its end of conversation tool in the answer that is being processed (see on_end_of_conversation_requested()).
     _end_of_conversation_requested: bool = False
     # Reminders are due but Pitxu was busy: the every-second tick announces them as soon as it is not.
     _reminders_waiting: bool = False
     # One announcement of reminders at a time (the minute tick and the waiting one could meet).
     _reminders_announcing = threading.Lock()
-    _exit_words: list[str] = []
-    _trigger_words: list[str] = []
-    _tokens_counter: int = 0
     # How many items of the (curated) chatbot history are not for the memory summary: the warm up at the start of
     #   the session, and whatever was already summarized. Only the items after it are summarized.
     _history_summarized_upto: int = 0
 
-    # Closing because of a signal: the handler only asks (`_exit_requested`) and the run loop closes, outside the handler.
-    #   Before the loop is running (start up) the handler closes by itself. A second signal while closing sets
-    #   `_skip_summary_wait`: do not wait for the summary any more (its copy is kept for the nightly consolidation).
-    _exit_requested: bool = False
-    _run_loop_active: bool = False
-    _skip_summary_wait: bool = False
-
     _dictate_count: int = 0
-    _answer_count: int = 0
-
-    ENGLISH: str = "en"
-    CATALAN: str = "ca"
-    GERMAN: str = "de"
-    SPANISH: str = "es"
 
     WAKE_UP_BUTTON_NAME: str = "WAKE_UP"
 
-    SCHEDULER_LIB_LOGLEVEL = logging.WARNING
-    TZLOCAL_LIB_LOGLEVEL = logging.INFO
 
-    VERBOSE_DEBUG: bool = True
 
-    def __init__(self, config: Config = None, params: Dictionary = None):
-
-        super(Main, self).init_pyxavi(config=config, params=params)
-
-        # Handle SIGTERM for graceful shutdown
-        signal.signal(signal.SIGTERM, self._handle_signal)
-        signal.signal(signal.SIGINT, self._handle_signal)
-
-        self._instantiate()
     
     async def run(self):
 
@@ -158,8 +108,6 @@ class Main(PyXavi):
             self._maintenance.clean_previous_generated_audio_spectrogram_plots()
             self._maintenance.clean_previous_generated_audio_fourier_transform_plots()
             self._maintenance.clean_stale_animation_cache()
-            # Settings that are not valid are reported and replaced by their defaults before anything reads them.
-            self._maintenance.validate_memory_config()
             # The database must be at its last version before anything opens it, and the preload needs it.
             self._maintenance.execute_db_migrations()
             # The reminders that were in a file before the database are moved into it (and the file is deleted).
@@ -198,7 +146,8 @@ class Main(PyXavi):
 
             # Initialize the microphone and defines the callback for the audio capture.
             self._interaction.show_init_phases(5, text="🎙️  Microphone")
-            self._instantiate_input_stream()
+            self._instantiate_input_stream(
+                audio_parameters=self._audio_parameters, callback=self._capture_handler.callback)
 
             # Initialise the Chatbot async context with all the tools from the session manager
             self._interaction.show_init_phases(6, text="🤖 Chatbot")
@@ -243,36 +192,16 @@ class Main(PyXavi):
             # At this point, all initialisations are done.
             # Because we work this callbacks, this is the last point before the signal.pause() stops and waits
             self._interaction.show_init_phases(12, text="✅ Ready")
+            if self._server_params is not None:
+                self._server_params.set("ready", True)
             self._xlog.info("✅ All initialisations done, entering idle state, waiting for interactions...")
 
             # HERE WAS THE MAIN LOOP.
             #   It has been moved to main_execution_on_vad_detected_finished() method,
             #   that is called by the VAD callback when the user finishes speaking.
 
-            # Wait indefinitely until a signal is received (like SIGTERM for graceful shutdown)
-            # Here it was a signal.pause() before, but it fails to hold the application when the APscheduler triggers and
-            #   executes any System.* function that uses a subprocess.run(). Feels like the subprocess.run() sends any SIGINT or SIGTERM or any other
-            #   and the signal.pause() gets it and releases the pause, and the app finishes.
-            # I've tried to catch all possible signals and no avail. I surrended to end up using a while-loop, but I really don't like it.
-            if self._xparams.get("execution_mode") not in ["test"]:
-                try:
-                    self._run_loop_active = True
-                    while not self._exit_requested:
-                        await asyncio.sleep(0.5)
-                    # A signal asked to close: it is done here and not inside the signal handler.
-                    self._xlog.info("🏁 Closing was requested by a signal.")
-                    self.close_nicely()
-                except (KeyboardInterrupt, SystemExit) as e:
-                    self._xlog.info("Pressed Control + C from Main.run() or received termination signal, exiting MainClientPTT run loop.")
-            
-                # Now that the pause has resumed, means that we are meant to close.
-                # Make sure we leave the state properly
-                self._xlog.debug("🏁 Exit signal detected.")
-                self._interaction.set_idle_mode_off()
-                self._interaction.wait_for_foreground_display_queue_to_empty()
-                self._interaction.wait_for_busy_foreground_display_to_idle()
-            else:
-                self._xlog.info("Running in TEST mode, skipping infinite wait and allowing the test to execute.")
+            # Wait until a signal asks to close, or until the test ends.
+            await self._wait_until_exit()
 
         except KeyboardInterrupt:
             self._xlog.info("Pressed Control + C from main")
@@ -308,6 +237,13 @@ class Main(PyXavi):
         # The answer that is on its way is replaced by an ending sentence, and the app goes idle after it (no countdown).
         self._end_of_conversation_requested = True
 
+        self._end_conversation_session()
+
+    def _end_conversation_session(self):
+        """
+        What the end of a conversation does to the session that every device shares: the conversation is summarized into the
+        memory (if configured) and a new chatbot session starts. Whoever the user talked from, it is done here.
+        """
         self._interaction.add_new_status_line("🏁 Conversation ended")
 
         if self._xconfig.get("memory.summarize_at_end_conversation", True):
@@ -319,6 +255,8 @@ class Main(PyXavi):
         # The new session is independent of the summarization.
         self._chatbot.reset_session()
         self._history_summarized_upto = 0
+        # The new session knows nothing about the device: the next question tells it.
+        self._told_device = None
         self._log_debug("Chatbot session reset after end of conversation request.")
         asyncio.run_coroutine_threadsafe(self._warmup_chatbot(), asyncio.get_event_loop())
 
@@ -596,6 +534,9 @@ class Main(PyXavi):
         triggered then, so if the thinking effect was started at the end of the speech, nobody else would take it back.
         The turn goes back to the user, like when the transcription arrives empty.
         """
+        if self._remote_turns is not None and self._remote_turns.on_transcription_empty():
+            return
+
         try:
             if self._cancel_early_thinking():
                 self._start_listening_phase("nothing recognised", reset_mark=False)
@@ -609,6 +550,10 @@ class Main(PyXavi):
         It is used to trigger the processing of the captured audio immediately, abandoning the main loop iteration approach.
         It is meant to be passed as a callback to the FasterWhisper Streaming Thread..
         """
+
+        # A client has the pipeline, or this is what was left of its turn: it is not for the local flow.
+        if self._remote_turns is not None and self._remote_turns.on_transcription_finished(final_transcription):
+            return
 
         self._xlog.info("Main execution triggered by user finishing speaking, via Transcription callback.")
         LatencyTimeline.mark("transcript")
@@ -728,6 +673,9 @@ class Main(PyXavi):
                 # -------------------------------
 
                 answer = await self.chatbot_request_for_answer(question)
+                if not self._is_pitxu_active:
+                    # Closed by a reaction (language change, restart...): the process is about to be stopped from outside.
+                    return
 
             # Anything else is ignored.
             else:
@@ -762,8 +710,7 @@ class Main(PyXavi):
                 self._end_of_conversation_requested = False
                 self._go_idle_now("Conversation ended")
             else:
-                self._start_listening_phase("answer delivered" if answer_was_delivered else "transcript ignored",
-                                            reset_mark=answer_was_delivered)
+                self._listen_again_after_outcome(answer_was_delivered)
 
             # Just to be sure, if reaching this point naturally, we are not in an error state, so we can reset the flag.
             we_are_in_error_state = False
@@ -869,9 +816,13 @@ class Main(PyXavi):
         self._interaction.wait_for_background_display_queue_to_empty()
         self._interaction.set_chatbot_busy()
         # Only this answer can end the conversation: whatever was left from before does not count.
+        # A language that an earlier question left pending does not belong to this answer.
+        PendingRequests.clear()
         self._end_of_conversation_requested = False
         LatencyTimeline.mark("llm_sent")
-        chat_response: ChatbotResponse = await self._chatbot.ask_async(question)
+        device_context = self._device_context(None)
+        chat_response: ChatbotResponse = await self._chatbot.ask_async(device_context + question)
+        self._device_told(None, device_context)
         LatencyTimeline.mark("llm_answer")
         self._tokens_counter += chat_response.metadata.total_token_count if chat_response.metadata and chat_response.metadata.total_token_count is not None else 0
         self._interaction.unset_chatbot_busy()
@@ -895,7 +846,13 @@ class Main(PyXavi):
             self._reactions.react_on_answer(chat_response=chat_response)
         except Exception as e:
             self._xlog.error("🛑 Error reacting to function call: " + str(e))
-        
+
+        # A reaction (language change, restart, reboot, shutdown...) closed the application: the displays, the speaker and their
+        #   queues are gone, so waiting for them or speaking would block until systemd kills the process.
+        if not self._is_pitxu_active:
+            self._xlog.info("🏁 The application was closed by a reaction: there is no answer to deliver.")
+            return ""
+
         # Finally, this is the answer string that moves on.
         answer = chat_response.text
 
@@ -947,560 +904,93 @@ class Main(PyXavi):
         except Exception as e:
             self._xlog.warning(f"Could not log the latency breakdown: {e}")
 
+    def _before_saying(self):
+        self._reset_first_audio_timestamp()
+
+    def _after_saying(self):
+        self._log_latency_breakdown()
+
     # ------------- Abstraction for the Outcome interaction -------------
-
-    def deliver_outcome(self, question:str, answer: str, exit_requested: bool = None) -> bool:
-        """
-        This method abstracts the Pipeline for the interaction for an outcome.
-        It was directly in the main_execution_on_vad_detected_finished() method, contained as an Output step
-
-        Args:
-            question (str): The question that was recognized from the user, that may be used for the interaction.
-            answer (str): The answer that was generated for the user, that may be used for the interaction.
-            exit_requested (bool): If the user asked to exit. The caller already analysed the text, so it tells.
-                None analyses the question here.
-
-        Returns:
-            bool: True if the interaction intends to end the interaction normaly, False otherwise (for example, a close_nicely() request).
-
-        """
-
-        # Do we actually have any answer?
-        if answer is not None and answer.strip() != "":
-
-            known_text_replacements = self._xconfig.get("language.text_replacements." + self._xparams.get("language"), {})
-        
-            # Clean the answer first, just in case
-            answer = Text.remove_emojis(answer)
-            # For the voice: no syntax, no line breaks, and the tables spoken as the config says
-            answer = Text.markdown_for_speech(answer, tables=self._xconfig.get("text-to-speech.tables", "rows"))
-            answer = Text.replace_known_text(answer, known_text_replacements)
-
-            # Answer
-            sw_answer = self._stopwatch.start(name="answer" + str(self._answer_count))
-
-            # Maybe the user said a looooong sentence, and the chatbot also has a looong answer.
-            # Just in case, update the last interaction time before saying, to avoid showing the idle mode during the TTS.
-            self.reset_last_interaction_event_mark()
-
-            self._reset_first_audio_timestamp()
-            self._interaction.say(answer)
-            self._log_latency_breakdown()
-            self._xlog.debug("⏱️  Answer " + str(self._answer_count) + ": " + str(self._stopwatch.stop(sw_answer)))
-            self._answer_count += 1
-
-            # If we were communicating an error, it's over and start new
-            if self._interaction.is_chatbot_error():
-                self._interaction.unset_chatbot_error()
-
-            # COMMENTED: Remembering this as the last interaction, and the rest of the hand-over to the user,
-            #   is now done by the caller via _start_listening_phase().
-            # self.reset_last_interaction_event_mark()
-
-        # The exit does not depend on having an answer to say.
-        if exit_requested if exit_requested is not None else self._text_has_exit_intention(question):
-            self._xlog.info("Exit intention detected in the recognized text, so now just finishing the app.")
-
-            # The conversation is summarized into the memory by close_nicely(), that the caller invokes.
-            # So whatever the way of closing is (this one, a signal, a shutdown...), it happens in one place.
-            return False
-
-        return True
-
 
     # ------------- End of the main method run() -------------
 
-    def get_seconds_since_last_interaction(self) -> int:
-        if self._last_interaction_datetime is None:
-            return None
-        
-        # This is:
-        #   Current time
-        #       minus last interaction time
-        #       minus the amount of seconds that VAD detection paused the counter.
-        #
-        # - The self._last_interaction_paused_seconds is maintained in the on_every_second_tasks(), 
-        #       in the block of the holding interaction time.
-        secs = (datetime.now() \
-                - self._last_interaction_datetime).total_seconds() \
-                - self._last_interaction_paused_seconds
-        return secs if secs >= 0 else 0
-    
-    def reset_last_interaction_event_mark(self):
-        self._last_interaction_datetime = datetime.now()
-        self._last_interaction_paused_seconds = 0
-
-    def _holding_percentage_for(self, seconds_since_last_interaction: float) -> int:
-        """ Percentage (100 -> 0) of the time left to hold the interaction. """
-        return int(100 - (seconds_since_last_interaction / self._seconds_to_hold_interaction_answer * 100))
-
-    def _wake_up(self, reason: str, reset_mark: bool = True):
-        """
-        Wakes the system up for an interaction that is certain: the screen leaves the idle mode and the
-          interaction is marked, so the hold time starts counting and the idle mode does not come back before it is done.
-        It does not touch the microphone: this is the part that a trigger can ask on its own (like the wake up button),
-          because the flow that follows takes care of muting and unmuting the microphone.
-        It is also the first part of _start_listening_phase().
-        Idempotent. Not for the wake up by voice before the transcription is known, as the VAD can be triggered by plain noise.
-
-        Args:
-            reason (str): Who asks, for the logs.
-            reset_mark (bool): False to keep the hold time counting, for example when nothing was recognised.
-        """
-        self._log_debug(f"☀️ Waking up [{reason}] (reset mark: {reset_mark}).")
-        self._interaction.set_idle_mode_off()
-        if reset_mark:
-            self.reset_last_interaction_event_mark()
-
-    def _start_listening_phase(self, reason: str, reset_mark: bool = True):
-        """
-        The single control point to hand the turn over to the user: leaves the system ready to listen.
-        Its counterpart is _end_listening_phase().
-
-        TRANSITION FIX (bugfix/transition-fails-when-user-interacts-too-quickly):
-        These steps used to be scattered (and the countdown bar was only drawn by the one-second tick), which meant
-          a delay of up to a second after the pipeline finished talking, and, if the user started to speak before
-          that first tick, the bar was never drawn: the top left area stayed blank during the whole turn.
-        Now everything that has to happen when the turn goes to the user happens here, in this order:
-          1. The system is awake (see _wake_up()): idle mode off and the hold time starts counting now
-             (reset_mark=False to keep counting, for example when nothing was recognised and the user is retrying
-             within the same hold time). Listening is never idle.
-          2. The microphone is unmuted.
-          3. The countdown bar is shown right away. The tick only keeps the countdown going afterwards.
-        All steps are idempotent, calling it twice does no harm. New features that need to prepare something for
-          the user's turn should hook here.
-
-        Not meant for the idle recovery of the every-minute task: that one unmutes the microphone but must NOT wake the screen up.
-        """
-        self._log_debug(f"👂 Starting listening phase [{reason}] (reset mark: {reset_mark}).")
-
-        # 1. Awake.
-        self._wake_up(reason, reset_mark=reset_mark)
-
-        # 2. Ready to hear.
-        self._interaction.unmute_microphone(input_stream=self._input_stream)
-
-        # 3. Show it.
-        self._show_holding_bar_now(reason)
-
-    def _end_listening_phase(self, reason: str, mute: bool = True, clear_bar: bool = False):
-        """
-        The single control point to take the turn away from the user. Counterpart of _start_listening_phase().
-
-        It is used when the user finished speaking (so the system does not listen to itself while it
-          processes and answers), when the system is about to speak by its own, and when the hold time is over.
-
-        Args:
-            reason (str): Who asks, for the logs.
-            mute (bool): Mute the microphone, stopping the input stream. The hold time over case decides it by the wake up mode.
-            clear_bar (bool): Take the countdown bar away and reset its counters. Only when the hold time is over,
-                otherwise the bar stays on screen until the thinking starts (the Visualizer takes it away then) or the
-                speaking effect takes its place, or until the next listening phase draws it again.
-        """
-        self._log_debug(f"🚥 Ending listening phase [{reason}] (mute: {mute}, clear bar: {clear_bar}).")
-
-        if clear_bar:
-            self._last_processed_interaction_percentage = -1
-            self._last_interaction_paused_seconds = 0
-            self._interaction.end_interaction_holding_percentage()
-
-        if mute:
-            self._interaction.mute_microphone(input_stream=self._input_stream)
-
-    def _go_idle_now(self, reason: str):
-        """
-        Nobody is expected to speak after what was just said (the conversation is over and the ending sentence was said,
-          or the reminders were announced): instead of handing the turn to the user with the hold time countdown,
-          the app goes idle right away.
-
-        The hold time is expired, so what comes next needs the trigger words (or the wake up button), as if the
-          countdown had ended by itself. Its counterpart, _start_listening_phase(), is what the next interaction uses.
-        """
-        self._log_debug(f"💤 {reason}: going idle without waiting for the hold time.")
-
-        # Expired hold time: the next text is not a continuation of this conversation (see _text_continues_ongoing_interaction()).
-        #   That check discounts the transcription time of the NEXT text, so the margin on top of the hold time is generous.
-        self._last_interaction_datetime = datetime.now() - timedelta(seconds=self._seconds_to_hold_interaction_answer + 30)
-        self._last_interaction_paused_seconds = 0
-
-        # Keeps listening for the trigger words, unless only the wake up button is wanted.
-        wake_up_button_only = self._interaction.is_wake_up_button_wanted_exclusively()
-        if not wake_up_button_only:
-            self._interaction.unmute_microphone(input_stream=self._input_stream)
-
-        # Same order as when the countdown ends: idle first, then the listening phase ends and the bar is cleared.
-        self._interaction.set_idle_mode_on()
-        self._end_listening_phase(reason.lower(), mute=wake_up_button_only, clear_bar=True)
-
-    def _show_holding_bar_now(self, reason: str):
-        """
-        Draws the countdown bar right now, without waiting for the next one-second tick.
-        Part of _start_listening_phase(). The Painter queues the paint, so it is safe to call it while the
-          previous background effect (speaking) is still finishing.
-
-        It draws nothing if the bar does not apply: no interaction yet, microphone muted, hold time over,
-          or the transcriber is already busy (the bar was drawn before and it stays on screen, frozen).
-        """
-        if self._last_interaction_datetime is None or self._interaction.is_microphone_muted():
-            self._log_debug(f"⏳ Listening phase [{reason}]: bar not shown, no interaction yet or the microphone is muted.")
-            return
-
-        if self._interaction.is_transcriber_busy():
-            self._log_debug(f"⏳ Listening phase [{reason}]: bar not shown, the transcriber is busy.")
-            return
-
-        seconds_since_last_interaction = self.get_seconds_since_last_interaction()
-        if seconds_since_last_interaction > self._seconds_to_hold_interaction_answer:
-            self._log_debug(f"⏳ Listening phase [{reason}]: bar not shown, the hold time is over.")
-            return
-
-        self._last_processed_interaction_percentage = self._holding_percentage_for(seconds_since_last_interaction)
-        self._log_debug(f"⏳ Listening phase [{reason}]: showing the holding bar at {self._last_processed_interaction_percentage}% right away.")
-        self._interaction.show_interaction_holding_percentage(self._last_processed_interaction_percentage)
-
-    @staticmethod
-    def _normalize_for_matching(text: str) -> str:
-        """ Lowercase, without accents nor punctuation, and with single spaces. For comparing what the STT heard. """
-        return " ".join(Text.remove_punctuation(Text.remove_accents(text.lower())).split())
-
-    def _text_has_exit_intention(self, text: str) -> bool:
-        """
-        Does the text mean to exit? The text and the exit words are compared normalized (see _normalize_for_matching()),
-          so "Adéu!" matches "adeu".
-
-        `app.exit_words_match`:
-          - "exact" (default): the whole text is an exit word.
-          - "edge": a short text (up to `app.exit_max_words` words) that starts or ends with an exit word, like "ok bye".
-        """
-        cleaned_text = self._normalize_for_matching(text)
-        if cleaned_text == "":
-            return False
-
-        if self._xconfig.get("app.exit_words_match", "exact") == "edge":
-            words = cleaned_text.split()
-            has_exit_intention = False
-            if len(words) <= int(self._xconfig.get("app.exit_max_words", 3)):
-                for exit_word in self._exit_words:
-                    exit_word_parts = exit_word.split()
-                    if words[:len(exit_word_parts)] == exit_word_parts or words[-len(exit_word_parts):] == exit_word_parts:
-                        has_exit_intention = True
-                        break
-        else:
-            has_exit_intention = cleaned_text in self._exit_words
-
-        self._log_debug(f"Checking if text has exit intention: '{text}' -> '{cleaned_text}': {has_exit_intention}")
-        return has_exit_intention
-    
-    def _text_continues_ongoing_interaction(self, question: str) -> bool:
-        # We may be in an ongoing interaction, so let's check the last interaction time
-        # We must take in account the time spent in stt and tts.
-        if self._last_interaction_datetime is not None and \
-            self.get_seconds_since_last_interaction() - self._last_stt_processing_time <= self._seconds_to_hold_interaction_answer:
-                return True
-        
-        # No ongoing interaction
-        return False
-    
-    def _text_initial_words_intend_to_trigger_interaction(self, question: str) -> bool:
-        # Let's consider that from what the user said, the first 5 words need to be one of the trigger words
-        # first_words = Text.remove_accents(" ".join(question.lower().strip().split(" ")[0:5]))
-        first_words = " ".join(self._normalize_name_mishearings(question).split(" ")[0:5])
-        for trigger_word in self._trigger_words:
-            if Text.remove_accents(trigger_word).replace(".", "").lower().strip() in first_words:
-                return True
-        
-        # No trigger word found
-        return False
-
-    def _normalize_name_mishearings(self, text: str, threshold: float = 0.8) -> str:
-        """Cleans the text and replaces words in the first 3 that sound like the chatbot name by the real name."""
-        name = self._xconfig.get("chatbot.name").lower()
-        names = {n.lower() for n in [self._xconfig.get("chatbot.name")] + (self._xconfig.get("chatbot.name_variations") or [])}
-        words = Text.remove_punctuation(Text.remove_accents(text.lower())).split()
-        return " ".join(
-            name if i < 3 and len(w) >= 4 and w not in names
-            and any(StringSimilarity.compareTwoStringsBySequence(w, n) >= threshold for n in names) else w
-            for i, w in enumerate(words))
-    
-    def _text_is_only_trigger_words(self, question: str) -> bool:
-        """
-        Everything what the user said i one or more trigger words, and nothing else.
-        """
-
-        # Clean minimally the user input
-        # all_user_input = Text.remove_accents(question)
-        # all_user_input = Text.remove_punctuation(all_user_input)
-        # all_user_input = all_user_input.lower().strip()
-        all_user_input = self._normalize_name_mishearings(question)
-        # Once cleaned, if there is nothing, there's nothing to analyze, so it may have been a transcription error.
-        if all_user_input == "":
-            return False
-        # Now check the trigger words we have
-        for trigger_word in self._trigger_words:
-            # Same cleaning for same comparison.
-            cleaned_trigger_word = Text.remove_accents(trigger_word)
-            cleaned_trigger_word = Text.remove_punctuation(cleaned_trigger_word)
-            cleaned_trigger_word = cleaned_trigger_word.lower().strip()
-            # If the cleaned trigger word is in the cleaned user input, we remove it from the user input and keep checking.
-            all_user_input = all_user_input.replace(cleaned_trigger_word, "")
-            # If after removing the trigger words we don't have any text, then the user only said trigger words.
-            if len(all_user_input.strip()) == 0:
-                return True
-        
-        # No trigger word found
-        return False
-    
     # ------------ Initializations and closings -------------
     
-    def _safe_step(self, name: str, step: callable):
+
+
+    def _before_closing_resources(self):
         """
-        Runs one step of a sequence (the closing, the night tasks), logging (not raising) any error, so the next steps still run.
+        The first thing that the Main does when it closes: the conversation is summarized into the memory.
+        Whatever the reason of closing is (exit words, signal, shutdown, reboot, restart, language change...), it happens
+        here, once, before anything it needs is closed. It waits for the Support worker, bounded by
+        `memory.summarization.close_timeout_seconds`.
         """
-        try:
-            return step()
-        except (Exception, RuntimeError) as e:
-            self._xlog.error(f"🛑 Error in [{name}]: {type(e).__name__}: {e}")
-            self._log_debug(full_stack())
-            return None
-
-    def _finish_processes_and_queues(self):
-        """
-        Finish all the sub processes and their queues.
-        Take in account that a Control + C may have killed some of the processes already,
-          so check somehow if any of them is still alive before sending a FINISH to a queue that does not exist anymore.
-        """
-        except_queue_names = []
-        for name in self._interaction.get_process_pool().list_of_processes():
-            process = self._interaction.get_process_pool().get_process(name)
-            if process is None or not process.is_alive():
-                self._xlog.warning(f"Process [{name}] is not alive (killed by Control+C ?). Skipping their Queue Finishing to avoid errors.")
-                except_queue_names.append(name)
-        self._interaction.get_process_pool().finish_processes_and_queues(except_queue_names=except_queue_names)
-
-    def close_nicely(self, avoid_final_exit=False):
-        """
-        Close the application nicely, cleaning up resources and saving state.
-
-        Args:
-            avoid_final_exit (bool): If True, avoids calling sys.exit() at the end. Useful when we want to shutdown or reboot after this method.
-        """
-
-        if not self._is_pitxu_active:
-            self._log_debug("Already closed nicely, skipping.")
-            return
-        
-        # Mark as not active anymore, so the rest of the app can see the state
-        self._is_pitxu_active = False
-
-        sw_closing = self._stopwatch.continue_or_start(name="closing")
-        self._log_debug("Closing nicely...")
-
-        # Every step is isolated: a failing one (typically a broken pipe against a process that is already gone)
-        #   must never prevent the next ones, and especially not the release of the shared memory at the end.
-        # ⚠️ Any new feature that needs to release something, needs to do it here, through `_safe_step`.
-
-        # First of all no scheduled job (nightly consolidation, deferred retries, reminders...) may start from now on.
-        if self._scheduler is not None:
-            self._safe_step("scheduler", self._scheduler.shutdown)
-
-        # Whatever the reason of closing is (exit words, signal, shutdown, reboot, restart, language change...),
-        #   the conversation is summarized into the memory here, once, before anything it needs is closed.
-        # It waits for the Support worker, bounded by `memory.summarization.close_timeout_seconds`.
         if self._xparams.get("execution_mode") not in ["test"] and self._xconfig.get("memory.summarize_on_close", True):
             self._safe_step("conversation summary", lambda: self._summarize_current_conversation(reason="closing", wait=True))
 
-        # The chatbot may be in "Thinking" mode, unset it anyways.
-        self._safe_step("chatbot busy flag", self._interaction.unset_chatbot_busy)
+    def _closing_steps(self) -> dict:
+        """ What the Main releases when it closes, besides what every application does. See BaseMain.CLOSING_SEQUENCE for the order. """
+        steps = self._common_closing_steps()
 
-        # Reactivate the microphone because it keeps the state on shutdowns / reboots.
-        # We never want it to be muted when starting.
-        self._safe_step("microphone mute state", self._interaction.unmute_microphone)
+        # The turn of a client that is on is over, and no other starts.
+        if self._remote_turns is not None:
+            steps["remote turns"] = self._remote_turns.close
 
-        # In case that the user was speaking, clear the flag to avoid waiting forever.
-        self._safe_step("VAD detected flag", self._interaction.unset_vad_detected)
+        # Release the pin that the device monitor may have claimed.
+        if self._device_monitor is not None:
+            steps["device monitor"] = self._device_monitor.close
 
-        try:
-            # Release the pin that the device monitor may have claimed.
-            if self._device_monitor is not None:
-                self._safe_step("device monitor", self._device_monitor.close)
+        # The connection to the database of the reminders
+        if self._reminders is not None:
+            steps["reminders database"] = self._reminders.close
 
-            # Close the Input Stream
-            if self._input_stream is not None:
-                self._safe_step("input stream", self._input_stream.close)
+        # And the one of the lists
+        if self._lists is not None:
+            steps["lists database"] = self._lists.close
 
-            # Persist state
-            self._safe_step("state persistence", self.persist_state)
+        # Stop the Chatbot Session Manager.
+        if self._chatbot_session_manager is not None:
+            steps["chatbot session manager"] = lambda: asyncio.run_coroutine_threadsafe(
+                self._close_chatbot_session_manager(), asyncio.get_event_loop())
 
-            # Save the emoji stats that are still in memory
-            self._safe_step("emoji stats", EmojiStats.flush)
+        # Close the server
+        if self._server is not None:
+            steps["server"] = self._server.close
 
-            # The connection to the database of the reminders
-            if self._reminders is not None:
-                self._safe_step("reminders database", self._reminders.close)
+        # Close the CaptureHandler, that also closes the VAD and the microphone stream.
+        if self._capture_handler is not None:
+            steps["capture handler"] = self._capture_handler.close
 
-            # And the one of the lists
-            if self._lists is not None:
-                self._safe_step("lists database", self._lists.close)
+        # Close STT
+        if self._dictate is not None:
+            steps["speech to text"] = self._dictate.close
 
-            # Stop Idle Mode if active
-            self._safe_step("idle mode", self._interaction.set_idle_mode_off)
+        # Close the Support class, after the processes are finished.
+        # Support is used by:
+        #   1. Main -> Support (main instance)
+        #   2. STT -> Support (main instance, passed via params)
+        #   3. STT -> STT Process -> Preprocessor -> Support (main instance, only the support queue is passed via params)
+        # How are they closed?
+        #   - All are closed in one shot here. CLOSE FIRST THE STT and DO NOT CLOSE SUPPORT THERE.
+        #   - The STT Process is already closed by the finish_processes_and_queues() method, so we don't have to worry about it.
+        if self._support is not None:
+            steps["support"] = self._support.close
 
-            # Clear the displays
-            # COMMENTED: ⚠️ It does nothing. Maybe we should simply access directly the display devices and clear them.
-            self._safe_step("displays clearing", self._interaction.clear_device)
-
-            # Stop the Chatbot Session Manager.
-            if self._chatbot_session_manager is not None:
-                self._safe_step("chatbot session manager", lambda: asyncio.run_coroutine_threadsafe(
-                    self._close_chatbot_session_manager(), asyncio.get_event_loop()))
-
-            # Close the server
-            if self._server is not None:
-                self._safe_step("server", self._server.close)
-
-            # Close the CaptureHandler, that also closes the VAD and the microphone stream.
-            if self._capture_handler is not None:
-                self._safe_step("capture handler", self._capture_handler.close)
-
-            # Close STT
-            if self._dictate is not None:
-                self._safe_step("speech to text", self._dictate.close)
-
-            # Finish all related multiprocess stuff
-            self._safe_step("processes and queues", self._finish_processes_and_queues)
-
-            # Close the Support class.
-            # Support is used by:
-            #   1. Main -> Support (main instance)
-            #   2. STT -> Support (main instance, passed via params)
-            #   3. STT -> STT Process -> Preprocessor -> Support (main instance, only the support queue is passed via params)
-            # How are they closed?
-            #   - All are closed in one shot here. CLOSE FIRST THE STT and DO NOT CLOSE SUPPORT THERE.
-            #   - The STT Process is already closed by the finish_processes_and_queues() method, so we don't have to worry about it.
-            if self._support is not None:
-                self._safe_step("support", self._support.close)
-
-        finally:
-            # These two must always run, whatever happened before: otherwise the shared memory stays
-            #   registered, and the Manager of the queues is never shut down.
-            # The monitor reads the shared memory in its own thread, so it must stop before the memory is closed.
-            if self._shared_memory_monitor is not None:
-                self._safe_step("shared memory monitor", self._shared_memory_monitor.close)
-
-            self._xlog.debug("Closing Shared Memory Manager")
-            self._safe_step("shared memory", lambda: self._interaction.get_process_pool().get_memory_manager().close())
-
-            # Finish interactions and related processes
-            self._safe_step("interaction", self._interaction.close)
-
-            # The waits of Main listen to the doorbell until here. From now on they poll, and the socket file goes away.
-            self._safe_step("doorbell waiter", DoorbellWaiter.close)
-
-        # ------ Final logs ------
-
-        self._xlog.debug("⏱️  Closed: " + str(self._stopwatch.stop(sw_closing)))
-
-        # Here comes anything that we want to do before leaving
-        try:
-            self._xlog.info("⏱️  Final Stopwatch report:\n" + self._stopwatch.stop_and_report())
-            self._xlog.info("💡  Memory used: " + str(SystemReader.process_rss(scale=SystemReader.MEGABYTES)) + " MB")
-            self._xlog.info("💰  Tokens used: " + str(self._tokens_counter))
-        except (Exception, RuntimeError) as e:
-            self._xlog.error("🛑 Error while logging final stats: " + str(e))
-
-        # If requested, avoid the final sys.exit()
-        if avoid_final_exit:
-            self._xlog.info("Exiting nicely avoided final sys.exit() as requested.")
-            return
-
-        # And now, simply exit
-        self._xlog.info("Exiting now. Goodbye!")
-        sys.exit(0)
+        return steps
     
-    def persist_state(self):
-
-        # The AppState writes the file by itself when something changes.
-        self._state.set("tokens_counter", int(self._state.get("tokens_counter", 0)) + self._tokens_counter)
-        self._xlog.debug("Persisted state to " + self._xconfig.get("storage.state_file"))
 
     def _instantiate(self):
         """
-        The initialization of the Main itself, what you would include in __init__()
+        The initialization of the Main itself, what you would include in __init__().
+        The state, the language, the maintenance and the stopwatch are the common ones (BaseMain).
         """
-        # Initialize State
-        self._state = AppState(config=self._xconfig, params=self._xparams)
-
-        # Initial Language. 1st from the state, then from the config, and last default to Catalan.
-        language = self._state.get("language", self._xconfig.get("app.default_language", self.CATALAN))
-        self._xparams.set("language", language)
-
-        # Initialize Maintenance utility
-        self._maintenance = Maintenance(config=self._xconfig, params=Dictionary({
-            "maintenance_logger_name": self._xconfig.get("json_logger.name", "system_log"),
-            "maintenance_logger_directory": self._xconfig.get("json_logger.path", "log"),
-            # The Memory preload that Maintenance executes needs it.
-            "api_key": self._xparams.get("api_key"),
-        }))
-
-        # Supported Languages
-        self._supported_languages = self._xconfig.get("app.supported_languages")
-
-        # Initialize some timings.
-        self._idle_minutes_to_show_status = self._xconfig.get("timings.idle_minutes", 2)
-
-        # Check and complain if the initial language is not supported
-        if self._xparams.get("language") not in self._supported_languages:
-            self._xlog.error(f"🛑 Initial language [{self._xparams.get('language')}] is not in the supported languages list: {self._supported_languages}")
-            self._xlog.error("🛑 Please change the initial language in the state file or the default language in the config file to one of the supported languages.")
-            self._xlog.error("🛑 Supported languages are: " + ", ".join(self._supported_languages))
-            self._xlog.error("🛑 Exiting now.")
-            sys.exit(1)
-        
-        self.log_summary("Application Init", [
-            ("Execution Mode", self._xparams.get("execution_mode")),
-            ("Initial Language", self._xparams.get("language")),
-            ("state file", self._xconfig.get("storage.state_file")),
-            ("OS:", "linux" if SystemReader.is_linux() else "mac" if SystemReader.is_macos() else "windows" if SystemReader.is_windows() else "other"),
-        ])
+        super()._instantiate()
 
         # The Reminders functionality
         self._reminders = Reminders(config=self._xconfig, params=self._xparams)
         # The Lists, shared with the chatbot tools
         self._lists = Lists(config=self._xconfig, params=self._xparams)
-
-        # Stopwatch to measure times
-        self._stopwatch = Stopwatch()
     
-    def _handle_signal(self, sig, frame):
-        """
-        Handle signals for graceful shutdown.
-        This is set to handle SIGTERM, that is the signal sent by systemctl stop and reboot commands.
-
-        This allows the service to stop gracefully when receiving a termination signal,
-        that happens with systemctl stop or reboot commands.
-        """
-
-        signal_name = signal.Signals(sig).name if sig in signal.Signals.__members__.values() else str(sig)
-
-        if not self._is_pitxu_active:
-            # Already closing: a new signal means "stop waiting for the summary". Its raw copy is kept.
-            self._skip_summary_wait = True
-            self._xlog.warning(f"🔪 Signal [{signal_name}] received while closing: not waiting for the conversation summary any more.")
-            return
-
-        if self._run_loop_active:
-            # The run loop closes, so the closing does not run inside the signal handler.
-            self._exit_requested = True
-            self._xlog.warning(f"🔪 Signal [{signal_name}] received in Main, the run loop closes nicely now...")
-            return
-
-        self._xlog.warning(f"🔪 Signal [{signal_name}] received in Main, closing nicely now...")
-        try:
-            self.close_nicely()
-        except (Exception, RuntimeError) as e:
-            # An exception escaping from here would end up in the event loop, and the process would leave without finishing.
-            self._xlog.error(f"🛑 Error while closing nicely after the signal [{signal_name}]: {type(e).__name__}: {e}")
-            sys.exit(1)
     
     def _load_statics_params_and_support(self):
         """
@@ -1676,67 +1166,6 @@ class Main(PyXavi):
             "lists": self._lists,
         }))
 
-    def _load_language_statics(self):
-
-        # Load the greeting sentence
-        self._xlog.debug("Load Greeting with language [" + self._xparams.get("language") + "]")
-        self._greeting_sentence = self._xconfig.get("language.greeting." + self._xparams.get("language"))
-
-        # Load the goodbye sentence
-        self._xlog.debug("Load Goodbye with language [" + self._xparams.get("language") + "]")
-        self._goodbye_sentence = self._xconfig.get("language.goodbye." + self._xparams.get("language"))
-
-        # Load the sentences to say when the conversation ends. The goodbye is the fallback.
-        self._end_of_conversation_answers = self._xconfig.get("language.end_of_conversation_answers." + self._xparams.get("language"), [])
-        if not self._end_of_conversation_answers:
-            self._xlog.warning("🟠 No language.end_of_conversation_answers for [" + self._xparams.get("language") + "] in the config, using the goodbye sentence.")
-            self._end_of_conversation_answers = [self._goodbye_sentence]
-
-        # Load trigger words
-        self._xlog.debug("Load Trigger words with language [" + self._xparams.get("language") + "] with chatbot name [" + self._xconfig.get("chatbot.name") + "]")
-        self._trigger_words = [trigger_words % self._xconfig.get("chatbot.name") for trigger_words in self._xconfig.get("language.trigger_words." + self._xparams.get("language"))]
-
-        # Add more trigger words based on the name variations, if specified in the config.
-        if self._xconfig.get("chatbot.name_variations"):
-            name_variations = self._xconfig.get("chatbot.name_variations", [])
-            self._xlog.debug("Adding trigger words based on name variations: " + ", ".join(name_variations))
-            for name_variation in name_variations:
-                for trigger_words in self._xconfig.get("language.trigger_words." + self._xparams.get("language")):
-                    new_trigger_word = trigger_words % name_variation
-                    if new_trigger_word not in self._trigger_words:
-                        self._trigger_words.append(new_trigger_word)
-        self._xlog.debug("Added trigger words based on name variations: " + ", ".join(self._trigger_words))
-
-        # Load trigger answers
-        self._xlog.debug("Load Trigger answers with language [" + self._xparams.get("language") + "]")
-        self._trigger_answers = self._xconfig.get("language.trigger_answers." + self._xparams.get("language"))
-
-        # Compile exit words
-        all_possible_exit_words = []
-        for language, exit_words in dict(self._xconfig.get("language.exit_words")).items():
-            for word in exit_words:
-                # Normalized once here, because the text is normalized the same way when compared.
-                normalized_word = self._normalize_for_matching(word)
-                if normalized_word != "" and normalized_word not in all_possible_exit_words:
-                    all_possible_exit_words.append(normalized_word)
-        self._xlog.debug("Load ALL possible exit words " + ", ".join(all_possible_exit_words))
-        self._exit_words = all_possible_exit_words
-
-        # Idle mode after some minutes of inactivity
-        self._idle_minutes_to_show_status = self._xconfig.get("maintenance.idle_minutes", self._idle_minutes_to_show_status)
-    
-    def _instantiate_input_stream(self):
-        """
-        Initialization of the Input Stream for the microphone, that feeds the Speech-to-Text engine with audio chunks.
-        """
-
-        if self._xparams.get("execution_mode") not in ["test"]:
-            self._input_stream = InputStream(config=self._xconfig, params=Dictionary({
-                "audio_parameters": self._audio_parameters,
-                "capture_handler_callback": self._capture_handler.callback,
-            }))
-        else:
-            self._input_stream = MockedInputStream(config=self._xconfig, params=Dictionary())
     
     async def _initialize_chatbot(self):
         """
@@ -1784,6 +1213,10 @@ class Main(PyXavi):
         self._xlog.info("Initialising Chatbot Session Manager")
         
         self._chatbot_session_manager = self._chatbot.get_session_manager()
+        # The tools that act on this device (volume, power, screen...) do not run while a Client has the turn.
+        self._chatbot_session_manager.set_remote_turn_guard(self._remote_turn_active)
+        # The tools listed in `remote.device_tools` run on the device that has the turn (none by default).
+        self._chatbot_session_manager.set_tool_broker(self._get_tool_broker())
         await self._chatbot_session_manager.start_session()
     
     async def _close_chatbot_session_manager(self) -> bool:
@@ -1799,125 +1232,37 @@ class Main(PyXavi):
         
         return True
     
-    def _initialize_schedulers(self):
-        """
-        Initialisation of the schedulers for the tasks that need to be executed by time, like the reminders.
-        """
+    def _flags_to_control(self) -> list:
+        """ What Main reacts to besides the common flags. The wake up button goes first (see BaseMain._flags_to_control). """
+        return [
+            # Callback for when the wake up button is pressed (released, actually).
+            # It goes first because it is the cause of the idle OFF, so it has to be shown before.
+            ("wake up button pressed", SHARED_WAKE_UP_BUTTON_PRESSED, True, self._on_wake_up_button_pressed_flag, False),
+        ] + super()._flags_to_control()
 
-        if self._xparams.get("execution_mode") not in ["test"]:
-        
-            self._xlog.info("Initialising Schedulers")
-
-            self._log_debug(f"Setting 'apscheduler' library log level to {self.SCHEDULER_LIB_LOGLEVEL}")
-            logging.getLogger("apscheduler").setLevel(self.SCHEDULER_LIB_LOGLEVEL)
-            self._log_debug(f"Setting 'tzlocal' library log level to {self.TZLOCAL_LIB_LOGLEVEL}")
-            logging.getLogger("tzlocal").setLevel(self.TZLOCAL_LIB_LOGLEVEL)
-
-            def job_listener(event):
-                if event.exception:
-                    self._xlog.error("🛑 Error in scheduled job: " + str(event.exception))
-
-            self._scheduler = BackgroundScheduler(
-                job_defaults={
-                    "coalesce": True
-                }
-            )
-            self._scheduler.add_listener(job_listener, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
-
-            # EVERY MINUTE
-            self._scheduler.add_job(self.do_every_minute_tasks, 'interval', seconds=60, kwargs={
-                "input_stream": self._input_stream})
-
-            # EVERY SECOND
-            self._scheduler.add_job(self.do_every_second_tasks, 'interval', seconds=1)
-
-            # EVERY NIGHT, at the time of `night_tasks` in the config (3:00 by default). All the night tasks are in one job.
-            self._scheduler.add_job(
-                self.do_at_night_tasks, 'cron',
-                hour=int(self._xconfig.get("night_tasks.hour", 3)),
-                minute=int(self._xconfig.get("night_tasks.minute", 0)))
-
-            # The Raspberry may be off at night: some minutes after the start, check if the consolidation is overdue.
-            if self._xconfig.get("memory.consolidation.enabled", True):
-                if self._xconfig.get("memory.consolidation.startup_catchup", True):
-                    self._scheduler.add_job(
-                        self.request_memory_consolidation_if_overdue, 'date',
-                        run_date=datetime.now() + timedelta(seconds=float(self._xconfig.get("memory.consolidation.startup_delay_seconds", 300))))
-            else:
-                self._xlog.info("The memory consolidation is disabled by config.")
-
-            # EVERY HOUR: the emoji stats, so a power loss does not take the whole day with it.
-            self._scheduler.add_job(EmojiStats.flush, 'interval', hours=1)
-            self._scheduler.start()
-        
-        else:
-            self._xlog.info("Execution mode is 'test', skipping schedulers initialization.")
-    
-    def _initialize_core(self):
-        """
-        Initialisation of the Core classes, that manages all base functionalities.
-        This mostly for Shared Memory, Xprocess Pool and Interactions.
-        """
-
-        # Start the Shared Memory Manager, that manages the shared memory between processes and threads.
-        # It may be promoted to a class attribute, if we need the same instance in other parts of the app.
-        # At the moment it can instantiate separately and load existing flags.
-        shared_memory_manager = SharedMemoryManager(config=self._xconfig, params=Dictionary({
-            "language": self._xparams.get("language"),
-        }))
-        shared_memory_manager.initialize_new_shared_memory_flags()
-        shared_memory_manager.initialize_new_shared_memory_values()
-
-        # Start the Xprocess Pool, that manages the processes and queues for the different components of the app.
-        # Needs the Shared Memory Manager to be passed.
-        process_pool = XprocessPool(config=self._xconfig, params=Dictionary({
-            "language": self._xparams.get("language"),
-            "shared_memory_manager": shared_memory_manager,
-        }))
-
-        self._interaction = Interaction(config=self._xconfig, params=Dictionary({
-            "app_version": self._xparams.get("app_version"),
-            "execution_mode": self._xparams.get("execution_mode"),
-            "language": self._xparams.get("language"),
-            "process_pool": process_pool,
-        }))
-
-        # And now let's start monitoring the shared flags changes at app level.
-        # Remember that by now there's another almost exact functionality at Painter level,
-        #   that we want to merge eventually in one.
-        from definitions import SHARED_SPEAKER_BUSY, SHARED_NETWORK_BUSY, SHARED_VAD_DETECTED, \
-                                SHARED_MICROPHONE_MUTED, SHARED_CHATBOT_BUSY, SHARED_CHATBOT_ANSWER_IS_ERROR, SHARED_MATRIX_BUSY, SHARED_DSI_LCD_BUSY,\
-                                SHARED_DSI_LCD_IDLE_MODE, SHARED_SUPPORT_BUSY, SHARED_STT_BUSY, SHARED_TRANSCRIBER_BUSY
-
-        self._shared_memory_monitor = SharedMemoryMonitor(config=self._xconfig, params=Dictionary({
-            "shared_memory": shared_memory_manager,
-            "shared_memory_list_to_control": [
-                # Transcriber and chatbot busy states are not listed here: the status buttons show them.
-                # ⚠️ The order matters: when several flags change within the same monitor iteration, the callbacks run in this order.
-                # Callback for when the wake up button is pressed (released, actually).
-                # It goes first because it is the cause of the idle OFF, so it has to be shown before.
-                ("wake up button pressed", SHARED_WAKE_UP_BUTTON_PRESSED, True, self._on_wake_up_button_pressed_flag, False),
-                # Callback for when the app goes idle
-                ("idle mode ON", SHARED_DSI_LCD_IDLE_MODE, True , lambda: self._interaction.add_new_status_line("💤 Idle mode"), False),
-                # Callback for when the app goes out of idle
-                # Dependant: the monitor considers that a flag already at the activation value "just changed" the first
-                #   time it sees it, so without this the app would announce "out of idle" at boot, without ever being in idle.
-                ("idle mode OFF", SHARED_DSI_LCD_IDLE_MODE, False, lambda: self._interaction.add_new_status_line("💤 Out of idle mode"), True),
-                # The first time the user speaks, the startup screen ("Ready") leaves the status area.
-                # It does nothing if a status line already replaced it, or after the first time.
-                ("vad detected ON", SHARED_VAD_DETECTED, True, lambda: self._interaction.clear_status_startup_screen(), False)
-            ]
-        }))
-
+    def _after_core_initialized(self):
         # Load the wake up button support in case that is wanted by the configuration.
         # It will be used to wake up the app from idle mode, and to cut the speech while it is being said.
         if self._interaction.is_wake_up_button_wanted() or self._interaction.is_speech_interrupt_by_button_wanted():
             self.initialize_wake_up_button()
 
-        # We start with the microphone muted.
-        # At this point we don't have the Input Stream yet, just making sure that we start muted.
-        self._interaction.mute_microphone()
-    
+    def _schedule_jobs(self):
+        """ The jobs that only Main has (see BaseMain._initialize_schedulers). """
+        # The Raspberry may be off at night: some minutes after the start, check if the consolidation is overdue.
+        if self._xconfig.get("memory.consolidation.enabled", True):
+            if self._xconfig.get("memory.consolidation.startup_catchup", True):
+                self._scheduler.add_job(
+                    self.request_memory_consolidation_if_overdue, 'date',
+                    run_date=datetime.now() + timedelta(seconds=float(self._xconfig.get("memory.consolidation.startup_delay_seconds", 300))))
+        else:
+            self._xlog.info("The memory consolidation is disabled by config.")
+
+    def _reactions_params(self) -> dict:
+        return {
+            "end_of_conversation_callback": self.on_end_of_conversation_requested,
+            "remember_conversation_callback": self.on_remember_conversation_requested,
+        }
+
     def _on_wake_up_button_pressed_flag(self):
         """
         The monitor saw the wake up button flag going up: it shows it, and consumes the flag.
@@ -1936,13 +1281,7 @@ class Main(PyXavi):
 
             # Initialises the buttons defined in the config.
             # Hold the name of them, it's how you refer to them.
-            self._buttons = Buttons(config=self._xconfig, params=self._xparams)
-            self._buttons.initialize_buttons()
-
-            # A press that gpiozero did not report and the poll fallback had to cover: show it, to notice how often it happens.
-            self._buttons.set_fallback_notifier(
-                lambda count, button_name, event: self._interaction.add_new_status_line(
-                    f"🕹️ Button event missed (#{count}), poll covered it", color="red"))
+            self._initialize_buttons()
 
             # If the Wake Up button is defined (by name), set the callback to wake up the app from idle mode.
             wake_up_button_name = self.WAKE_UP_BUTTON_NAME
@@ -2013,29 +1352,12 @@ class Main(PyXavi):
             else:
                 self._xlog.warning("No buttons defined, cannot initialize the buttons.")
     
-    def _initialize_reactions(self, input_stream: InputStream = None):
-        """
-        Initialisation of the Reactions class, that manages the reactions to the Chatbot answers and tool calls.
-        """
-
-        self._xlog.info("Initialising Reactions class")
-
-        params: Dictionary = Dictionary({
-            "interaction": self._interaction,
-            "client_callbacks": self._chatbot_client_callbacks,
-            "close_nicely_callback": self.close_nicely,
-            "end_of_conversation_callback": self.on_end_of_conversation_requested,
-            "remember_conversation_callback": self.on_remember_conversation_requested,
-            "input_stream": input_stream,
-            "language": self._xparams.get("language"),
-            "state": self._state,
-        })
-        self._reactions = Reactions(config=self._xconfig, params=params)
-    
     def _initialize_server(self):
         """
         Initializes the Server that accepts requests to the defined endpoints
         """
+
+        self._initialize_remote_turns()
 
         if self._xconfig.get("server.enabled", False) and self._xconfig.get("app.execution_mode", "") in ["public", "server", "local_status"]:
             self._xlog.info("Initializing Server as it is enabled by configuration.")
@@ -2044,6 +1366,9 @@ class Main(PyXavi):
             params.set("app_version", self._xparams.get("app_version"))
             params.set("current_start_timestamp", self._current_start_timestamp)
             params.set("language", self._xparams.get("language"))
+            # False until the whole initialisation is done: a Client that waits for a restart polls /status for it.
+            params.set("ready", False)
+            self._server_params = params
             # Needed for the Server (includes chatbot, STT and TTS, and whatever for local_status).
             params.set("samplerate", self._audio_parameters.get("server_samplerate")) # Also needed in Vosk.
             params.set("output_interaction", self._interaction)
@@ -2052,6 +1377,13 @@ class Main(PyXavi):
             params.set("support", self._support) # Also needed in Vosk & Preprocessor
             # Needed for the Vosk class initialised inside the Server.
             params.set("audio_parameters", self._audio_parameters) # Also needed by the Preprocessor
+            # The turns of the clients, if they are available (public mode).
+            params.set("remote_turns", self._remote_turns)
+            # What Main announces and the clients announce too (the reminders).
+            self._client_announcements = ClientAnnouncements(
+                max_age_seconds=float(self._xconfig.get("reminders.client_max_age_hours", 24)) * 3600)
+            params.set("client_announcements", self._client_announcements)
+            params.set("main_event_loop", asyncio.get_running_loop())
 
             self._server = Server(config=self._xconfig, params=params)
             self._server.initialize()
@@ -2100,7 +1432,7 @@ class Main(PyXavi):
                 self._reminders_waiting = False
                 return
 
-            if self._interaction.is_interaction_busy():
+            if self._interaction.is_interaction_busy() or self._remote_turn_active():
                 if not self._reminders_waiting:
                     self._xlog.info(f"📝 {len(due)} reminder(s) due, waiting for Pitxu to be idle to announce them "
                                     f"(busy: {', '.join(self._interaction.get_busy_interaction_flags())}).")
@@ -2157,6 +1489,10 @@ class Main(PyXavi):
 
             # 4. Said: Pitxu remembers it, also if the user does not say anything afterwards.
             self._record_announcement(announcement)
+
+            # The Client(s) say it too, the next time they ask.
+            if self._client_announcements is not None:
+                self._client_announcements.add(announcement)
         except Exception as e:
             self._xlog.error(f"🛑 Error announcing the reminders {announced_ids}: {e}")
         finally:
@@ -2178,39 +1514,6 @@ class Main(PyXavi):
             #   Unless someone woke Pitxu up while the reminders were on screen: then it is theirs.
             if not interrupted:
                 self._safe_step("idle after reminders", lambda: self._go_idle_now("Reminders announced"))
-
-    def _announcement_layout(self, announcement: dict) -> dict:
-        """
-        How the reminders look on the foreground: a list has its title and reads from the top left, a single
-        reminder is big and centered.
-        """
-        if announcement["count"] > 1:
-            return {"icon": "📝", "header": announcement["title"], "font_header_size": self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG,
-                    "text": announcement["screen"], "align": "left", "valign": "top"}
-        return {"icon": "📝", "text": announcement["screen"],
-                "font_size": self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG}
-
-    def _hold_announcement_on_screen(self) -> bool:
-        """
-        After the reminders were said, waits `reminders.screen_hold_seconds` (0 for not waiting) while they stay on the
-        screen: the announcement flag is still up, the caller lowers it afterwards.
-
-        Returns:
-            bool: True if someone woke Pitxu up meanwhile (the button, the trigger words...) or the application is closing,
-                so the caller must not go idle.
-        """
-        seconds = float(self._xconfig.get("reminders.screen_hold_seconds", 5))
-        if seconds <= 0:
-            return False
-        # Whoever wakes Pitxu up marks a new interaction.
-        mark = self._last_interaction_datetime
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            if not self._is_pitxu_active or self._last_interaction_datetime != mark or self._interaction.is_interaction_busy():
-                self._log_debug("📝 Reminders held on screen, but something started: not going idle.")
-                return True
-            time.sleep(0.25)
-        return False
 
     def _record_announcement(self, announcement: dict):
         """
@@ -2244,240 +1547,292 @@ class Main(PyXavi):
         Part of the every-second tick: if reminders were waiting for Pitxu to be idle and it is now, announce them.
         The announcement takes seconds, so it goes to its own job and the tick (the countdown, the fans...) goes on.
         """
-        if not self._reminders_waiting or self._interaction.is_interaction_busy() or self._scheduler is None:
+        if not self._reminders_waiting or self._interaction.is_interaction_busy() or self._remote_turn_active() or self._scheduler is None:
             return
         self._scheduler.add_job(self.announce_due_reminders)
 
     # ------- Stuff to do every minute -------
 
-    def do_every_minute_tasks(self, input_stream: InputStream = None):
-        current_minute = time.localtime().tm_min
-        if current_minute != self._last_processed_minute:
-            self._last_processed_minute = current_minute
-            self._log_debug("🕐 New minute detected: " + str(current_minute) + ".")
+    # ------- What Main adds to the ticks of the parent -------
 
-            # Import something for the FasterWhisperStream.
-            # TODO: Should be in a more generic way, look at this when we refactor STT to be really multimodel.
-            # COMMENTED: Idea unfinished.
-            # from pitxu.lib.speech_to_text.faster_whisper_stream import TrascriptionState
+    def _every_second_extras(self):
+        """ What Main does every second besides the countdown (see BaseMain.do_every_second_tasks). """
+        # The turn of a client that went silent is over.
+        if self._remote_turns is not None:
+            self._remote_turns.tick()
 
-            # The reminders whose time has come. It includes the ones that should have been announced before.
-            self.announce_due_reminders()
-            
-            # Every minute, log a bunch of metrics defined internally.
-            # It also accepts a dict, that will be merged with the internal metrics.
-            self._maintenance.log_metrics()
+        # A client asked for another language: Main restarts when the client is done with its voice.
+        try:
+            self._check_language_restart()
+        except Exception as e:
+            self._xlog.error(f"🛑 Error checking the language restart: {e}")
 
-            # Have we been inactive for more than the idle minutes? Also, if we never interacted, asume we are.
-            inactive_long_enough = self._last_interaction_datetime == None or \
-                Xtime.now_minus_seconds_as_milliseconds(seconds=self._idle_minutes_to_show_status * 60) > self._last_interaction_datetime.timestamp() * 1000
+        # Reminders that were due while Pitxu was busy are announced as soon as it is not.
+        self._check_waiting_reminders()
 
-            # If so, start the idle mode (if the countdown ending didn't do it already, which is the usual way).
-            if self._last_interaction_datetime == None or \
-                (inactive_long_enough and not self._interaction.is_chatbot_busy() and not self._interaction.is_speaker_busy()):
+        # Gather the device readings (power cable, fans, temperature, volumes, battery) into the shared memory.
+        #   It decides by itself how often it reads each one.
+        if self._device_monitor is not None:
+            self._device_monitor.tick()
 
-                if not self._interaction.is_idle_mode_on():
-                    self._log_debug(f"User has been inactive for more than {self._idle_minutes_to_show_status} minutes (or was never active), starting idle mode.")
-                    self._interaction.set_idle_mode_on()
+        # Control the fans according to the temperature, every some seconds is good enough for that.
+        if self._fan_control_iterated_seconds < 0:
+            self._fan_control.toggle_all_fans_by_temperature()
+            self._fan_control_iterated_seconds += 1
+        elif self._fan_control_iterated_seconds >= self._fan_control_trigger_every_seconds - 1:
+            self._fan_control_iterated_seconds = -1
+        else:
+            self._fan_control_iterated_seconds += 1
 
-            # In idle mode the display is blank. After the idle minutes, show some basic status information in the screen, every minute.
-            # ⚠️ The idle mode starts when the countdown ends, so being idle is not enough: it also needs to be inactive long enough.
-            if self._interaction.is_idle_mode_on() and inactive_long_enough:
+    def _reset_transcription_context(self):
+        """ The microphone is open again after the idle recovery: the streaming transcription starts clean. """
+        if self._xconfig.get("speech-to-text.engine", "vosk") == "faster_whisper_streaming":
+            self._dictate.reset_context()
 
-                self._log_debug(f"User is in idle mode, showing status information.")
+    def _ongoing_transcription(self) -> str:
+        return self._dictate.get_ongoing_transcription()
 
-                try:
-                    wifi = self._maintenance.get_last_gathered_metrics().get("network", {}).get("wifi_ssid", "SSID: Not connected")
-                    network = self._maintenance.get_last_gathered_metrics().get("network", {}).get("ip", "IP: Not connected")
-                    text = wifi.replace("N/A", "SSID: Not connected") + "\n" + \
-                        network.replace("N/A", "IP: Not connected")
-                    if self._xconfig.get("app.execution_mode", "") in ["client"]:
-                        server_status = self._maintenance.get_last_gathered_metrics().get("pitxu_server_alive", "unreachable")
-                        text = text + "\n" + ("✅ Connected" if server_status == "alive" else f"❌ Not Connected:\n{server_status}")
-                    
-                    self._interaction.show_arbitrary_text_on_foreground_while_idle(
-                        icon="💤",
-                        text=text,
-                        font_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_SMALL,
-                        header="Idle",
-                        font_header_size=self._interaction.get_canvas_from_foreground_display().FONT_SIZE_BIG,
-                        show_for_seconds=15)
-                
-                    # If we're in a state of waiting for a transcription to happen,
-                    #   - Mic is off
-                    # then put the Mic on, and reset the transcription (if streaming), so at leat the user can try
-                    #   to trigger the interaction again.
-                    # ⚠️ Still... it shouldn't happen!
-                    if self._interaction.is_microphone_muted() and not self._interaction.is_wake_up_button_wanted_exclusively():
-                        self._log_debug("Microphone is muted while in idle mode, unmuting it to allow the user to trigger an interaction.")
-                        self._interaction.unmute_microphone(input_stream=input_stream)
-                        if self._xconfig.get("speech-to-text.engine", "vosk") == "faster_whisper_streaming":
-                            self._dictate.reset_context()
+    # ------- The turns of the clients (docs/client_turns.md) -------
 
-                except (Exception, RuntimeError) as e:
-                    self._xlog.error("🛑 Error while showing idle status information: " + str(e))
-                    self._xlog.debug(full_stack())
-            
-            # COMMENTED: Idea unfinished.
-            # # If we're in idle mode and the dictation is in a weird state, force a reset.
-            # if self._interaction.is_idle_mode_on() and not self._interaction.is_transcriber_busy():
-            #     self._log_debug("Dictation is in progress while in idle mode, resetting it to avoid being stuck in a weird state.")
-            #     self._dictate.reset_context()
-
-                
-
-            # Pollute the logs with VAD stats every minute, as they are interesting to check from time to time.
-            # COMMENTED: Not that interesting... Unless we're debugging the VAD.
-            # if self._xconfig.get("speech-to-text.vad.enabled", False):
-            #     vad_stats = self._capture_handler.get_vad_handler().get_stats()
-            #     self.log_summary("VAD stats", [(key.replace("_", " ").title(), value) for key, value in vad_stats.items()])
-    
-    # ------- Stuff to do every second -------
-
-    def do_every_second_tasks(self):
-
-        current_second = int(time.time())
-        if current_second > self._last_processed_second:
-            self._last_processed_second = current_second
-            # COMMENTING: This log is too much verbose, as it happens every second.
-            # self._log_debug("🕐 New second detected: " + str(time.localtime(current_second).tm_sec) + f".")
-
-            # Reminders that were due while Pitxu was busy are announced as soon as it is not.
-            self._check_waiting_reminders()
-
-            # Gather the device readings (power cable, fans, temperature, volumes, battery) into the shared memory.
-            #   It decides by itself how often it reads each one.
-            if self._device_monitor is not None:
-                self._device_monitor.tick()
-
-            # Control the fans according to the temperature, every some seconds is good enough for that.
-            if self._fan_control_iterated_seconds < 0:
-                self._fan_control.toggle_all_fans_by_temperature()
-                self._fan_control_iterated_seconds += 1
-            elif self._fan_control_iterated_seconds >= self._fan_control_trigger_every_seconds - 1:
-                self._fan_control_iterated_seconds = -1
-            else:
-                self._fan_control_iterated_seconds += 1
-
-
-            # The countdown of the hold time of the interaction (and its cleanup when it is over).
-            self._tick_interaction_countdown()
-
-    def _tick_interaction_countdown(self):
+    def _initialize_remote_turns(self):
         """
-        Every second: the countdown of the hold time of the interaction (the time that the user has to go on talking
-        after an answer), and its cleanup when it is over. See _start_listening_phase() and _end_listening_phase().
+        Creates what lets a client have a turn: only in the public mode, with the streaming speech-to-text (the only one that
+        takes a START marker in its queue) and when the server is enabled.
         """
-        # Show the interaction holding percentage if we're expecting an interaction
-        if self._last_interaction_datetime is not None and not self._interaction.is_microphone_muted():
-            
-            # Calculate how much left in percentages the time to hold the interaction
-            seconds_since_last_interaction = self.get_seconds_since_last_interaction()
-            # dd(f"since last interaction: {seconds_since_last_interaction}, secs to hold: {self._seconds_to_hold_interaction_answer}")
-        
-            if seconds_since_last_interaction <= self._seconds_to_hold_interaction_answer:
-                # We are meant to show the holding percentage.
+        if self._xconfig.get("app.execution_mode", "") != "public" or not self._xconfig.get("server.enabled", False):
+            return
+        if self._xconfig.get("speech-to-text.engine", "vosk") != "faster_whisper_streaming" or self._capture_handler is None:
+            self._xlog.warning("🟠 The turns of the clients need the engine [faster_whisper_streaming]: they are not available.")
+            return
 
-                # The is_vad_detected should manage the *non-streaming* Faster Whisper
-                # The is_transcriber_busy should manage the *streaming* Faster Whisper
-                if self._interaction.is_transcriber_busy() or self._interaction.is_vad_detected():
-                    # The transcriber still didn't finish inferring the speech.
-                    self._xlog.debug("🎤 Speech-to-Text is processing, pausing interaction holding time counter.")
-                    self._last_interaction_paused_seconds += 1
-                else:
-                    # No transcription is happening or VAD did not detect anything, and we're in the time window to show the holding percentage
-                    # Calculate it.
-                    self._last_processed_interaction_percentage = self._holding_percentage_for(seconds_since_last_interaction)
-                
-                if not self._interaction.is_transcriber_busy():
-                    # Display it.
-                    if not self._interaction.is_background_display_busy() and self._last_processed_interaction_percentage >= 0:
-                        self._xlog.debug(f"⏳ Waiting for an user interaction. {self._last_processed_interaction_percentage}% (paused {self._last_interaction_paused_seconds}s) time left.")
-                        self._interaction.show_interaction_holding_percentage(self._last_processed_interaction_percentage)
-                    else:
-                        self._xlog.debug("🤖 Background display is busy, not showing interaction holding percentage.")
-                else:
-                    # If the transcriber is busy, we don't show the percentage, show something else.
-                    current_partial = self._dictate.get_ongoing_transcription()
-                    self._xlog.debug(f"🎤 STT processing: ongoing transcription: {TerminalColor.ORANGE}{current_partial}{TerminalColor.END}")
-                    # dd(current_partial)
-                    # most likely this is not the way of showing it...
-                    # the *_while_* is meant to be called once and stay until the flag is over...
-                    # Here we're calling it for every second, which it's not designed for it.
-                    # TODO: Here we have to think how to do so.
-                    # self._interaction.show_arbitrary_icon_on_foreground_while_user_speaking(
-                    #     icon="🎙️", 
-                    #     text="", 
-                    #     color=self._interaction.get_canvas_from_foreground_display().COLOR_GREEN,
-                    # )
+        with_timestamps = self._capture_handler.add_timestamps_to_chunks
 
-            elif self._last_processed_interaction_percentage > 0 and \
-                    (self._interaction.is_transcriber_busy() or self._interaction.is_vad_detected()):
-                # (Only while the countdown has not shown its 0% yet: once it did (0), or it was cleaned (-1), the app is idle,
-                #   and speech heard in idle mode must not bring an expired countdown back, nor keep it on screen during
-                #   the whole transcription. It needs the trigger words, like any other idle speech.)
-                # The hold time ran out, but the user started to speak before the 0% (the countdown was in its last second).
-                #   Ending now would mute the microphone in the middle of the sentence: the speech would
-                #   be cut, and the transcription context would stay open for ever, as no more audio arrives to close it.
-                # So it keeps pausing, exactly like it does inside the hold time, until the transcription is over.
-                self._xlog.debug("🎤 Hold time is over, but the user is speaking or the transcription is running: pausing the end of the countdown.")
-                self._last_interaction_paused_seconds += 1
+        def make_item(data):
+            return (Xtime.now_as_milliseconds(), data) if with_timestamps else data
 
-            elif self._last_processed_interaction_percentage > 0:
-                # The hold time is over but the bar still shows its last LED(s).
-                # Make the 0% explicit first, so the bar visibly empties. The cleanup comes in the next tick.
-                self._last_processed_interaction_percentage = 0
-                if not self._interaction.is_background_display_busy():
-                    self._xlog.debug("⏳ Waiting for an user interaction. 0% time left (hold time is over).")
-                    self._interaction.show_interaction_holding_percentage(0)
+        transcription_timeout = float(self._xconfig.get("speech-to-text.faster_whisper_streaming.transcription_timeout", 20.0))
+        lock = TurnLock(
+            lease_seconds=float(self._xconfig.get("remote.turn_lease_seconds", 20)),
+            local_busy_reasons=self._local_busy_reasons)
+        self._remote_turns = RemoteTurnController(
+            lock=lock,
+            stt_queue=self._dictate.get_queue(),
+            host=self,
+            audio_format={
+                "format": "pcm_s16le",
+                "sample_rate": self._audio_parameters.get("resample_target_samplerate"),
+                "channels": 1,
+                "chunk_bytes": int(self._xconfig.get("remote.chunk_bytes", 4000)),
+            },
+            make_item=make_item,
+            transcription_timeout=transcription_timeout + 5,
+            answer_timeout=float(self._xconfig.get("remote.answer_timeout_seconds", 60)),
+            discard_seconds=transcription_timeout + 5,
+            logger=self._xlog,
+            broker=self._get_tool_broker())
+        self._xlog.info("📡 The turns of the clients are available.")
 
-                # If only the wake up button is wanted, the microphone is not needed anymore: it stops right now, not in
-                #   the next tick, so a sound in between can not start a transcription that nobody is waiting for.
-                #   (Nobody is speaking at this point: that case is the branch above.) The voice modes keep it open
-                #   for the trigger words.
-                # ⚠️ Known small gap: speech that starts in the few milliseconds between the busy check above and this
-                #   mute would be cut in the middle of the sentence, and the transcription context could stay open
-                #   (no more audio arrives to close it). Closing it needs a lock around the check and the mute. If it is
-                #   ever seen (a transcription that never ends right after the 0%), this is the place.
-                if self._interaction.is_wake_up_button_wanted_exclusively():
-                    self._interaction.mute_microphone(input_stream=self._input_stream)
+    def _get_tool_broker(self) -> RemoteToolBroker:
+        """ The one broker between the chatbot tools and the devices that run them. Created the first time it is needed. """
+        if getattr(self, "_tool_broker", None) is None:
+            self._tool_broker = RemoteToolBroker(
+                timeout_seconds=float(self._xconfig.get("remote.tool_timeout_seconds", 8)),
+                max_result_chars=int(self._xconfig.get("remote.tool_result_max_chars", 2000)),
+                logger=self._xlog)
+        return self._tool_broker
 
-            elif self._last_processed_interaction_percentage == 0:
-                # We are meant to clean the display.
-                self._finish_interaction_countdown()
+    def _remote_turn_active(self) -> bool:
+        return self._remote_turns is not None and self._remote_turns.has_turn()
 
-        elif self._last_interaction_datetime is not None and self._last_processed_interaction_percentage == 0 and \
-                self.get_seconds_since_last_interaction() > self._seconds_to_hold_interaction_answer:
-            # The microphone was stopped by the 0% (only the wake up button is wanted), so the countdown above does not run
-            #   anymore, but its cleanup is still pending. (If the hold time is not over, somebody woke Pitxu up
-            #   meanwhile: the flow of that interaction takes care.)
-            self._finish_interaction_countdown()
-
-    def _finish_interaction_countdown(self):
+    def _local_busy_reasons(self) -> set:
         """
-        The time to hold the interaction is over and the 0% was shown: the display goes blank, and this is where the idle mode starts.
+        Why a client cannot have the turn now: what Main is doing itself. Asked by the TurnLock each time somebody asks.
+        The speech that goes on, or a transcription that is not over, count as speech: the pipeline must be free and quiet.
         """
-        # The idle screen shows only after some minutes of inactivity (see do_every_minute_tasks()), but the
-        #   app is idle from the moment that nothing is being shown.
-        # ⚠️ It goes BEFORE ending the listening phase, which is what asks to end the countdown: in idle mode
-        #   the painter blanks the screen when the countdown paint is removed, instead of drawing the layout again.
-        if not self._interaction.is_chatbot_busy() and not self._interaction.is_speaker_busy():
-            self._interaction.set_idle_mode_on()
+        reasons = set()
+        if not self._is_pitxu_active:
+            reasons.add(BusyReason.CLOSING)
+        if self._interaction.is_announcement_busy() or self._reminders_announcing.locked():
+            reasons.add(BusyReason.ANNOUNCING)
+        if self._interaction.is_speaker_busy():
+            reasons.add(BusyReason.SPEAKING)
+        if self._interaction.is_chatbot_busy():
+            reasons.add(BusyReason.CHATBOT_BUSY)
+        speech_state_is_free = self._stt_state_machine is None or self._stt_state_machine.is_expected_current_state("IDLE")
+        if self._interaction.is_vad_detected() or self._interaction.is_transcriber_busy() or not speech_state_is_free:
+            reasons.add(BusyReason.LOCAL_SPEECH)
+        return reasons
 
-        # The listening phase ends: we clear the background display and reset the counters.
-        # If the Wake up button is wanted exclusively, the microphone is muted (the 0% did it already, unless this
-        #   is a new start of the app), as the user is not speaking and we don't want to react to anything else.
-        self._end_listening_phase(
-            "hold time over",
-            mute=self._interaction.is_wake_up_button_wanted_exclusively() and not self._interaction.is_microphone_muted(),
-            clear_bar=True)
+    def begin_remote_turn(self, turn):
+        """ A client has the turn: Main does not listen to itself, nor counts a hold time. It does not wake up: it stays as it was. """
+        self._xlog.info(f"📡 Remote turn [{turn.turn_id}] of [{turn.client_id}] starts.")
+        self._remote_turn_client = turn.client_id
+        self._end_listening_phase("remote turn", mute=True, clear_bar=True)
+        # Nobody is in front of this screen: the status lines of the turn (this one, the tools, the end) do not wake it up.
+        self._interaction.set_status_lines_wake_screen(False)
+        self._interaction.add_new_status_line("📡 Remote use via Client", color="light_blue")
 
+    def end_remote_turn(self, turn, outcome: str):
+        """ The turn is over: Main is idle again, with the hold time over (and its microphone for the trigger words, if it is wanted). """
+        self._xlog.info(f"📡 Remote turn [{turn.turn_id}] of [{turn.client_id}] ends: {outcome}.")
+        self._remote_turn_client = None
+        try:
+            self._interaction.add_new_status_line(f"📡 Remote turn finished ({outcome})", color="light_blue")
+            if self._is_pitxu_active:
+                self._go_idle_now("Remote turn ended")
+        finally:
+            # Back to normal: the lines of Main's own use wake the screen as ever.
+            self._interaction.set_status_lines_wake_screen(True)
+
+    def partial_transcription(self) -> str:
+        return getattr(self._dictate, "ongoing_transcription", "") or ""
+
+    async def ask_chatbot(self, question: str, client_id: str) -> dict:
+        """
+        The answer of the shared chatbot for what a client said. Everything is as in a local turn except what is local: it does
+        not show thinking, does not speak and does not react (the reactions are for the device that has the screen: they
+        go to the client). The conversation and the memory are the same as ever.
+        """
+        self._interaction.set_chatbot_busy()
+        # A language that an earlier question left pending does not belong to this answer.
+        PendingRequests.clear()
+        try:
+            device_context = self._device_context(client_id)
+            chat_response: ChatbotResponse = await self._chatbot.ask_async(device_context + question)
+            self._device_told(client_id, device_context)
+        finally:
+            self._interaction.unset_chatbot_busy()
+        self._tokens_counter += chat_response.metadata.total_token_count if chat_response.metadata and chat_response.metadata.total_token_count is not None else 0
+
+        history = chat_response.function_call_history
+        end_of_conversation = history is not None and history.get_last().matches(
+            SystemConversationFlow.END_OF_CONVERSATION_TOOL_NAME, SystemConversationFlow.END_OF_CONVERSATION_RESULT)
+        if end_of_conversation:
+            self._end_conversation_session()
+        elif history is not None and history.get_last().function_name == "remember_this_conversation":
+            self.on_remember_conversation_requested()
+
+        answer_text = chat_response.text
+        new_language = self._language_change_requested()
+        restart_info = {}
+        if new_language is not None:
+            # The Client waits for Main to come back: it knows the process is a new one when running_since changes.
+            restart_info = {"restarting": True, "running_since": self._current_start_timestamp}
+            self._schedule_language_restart(new_language)
+            # The chatbot answers in the new language, but the voice (Main's) still is the old one until the restart: the fixed
+            #   notice, in the current language, is what is said (as in a turn of Main itself).
+            notice = self._xconfig.get(f"language.power_notice.language.{self._xparams.get('language')}", None)
+            if notice:
+                answer_text = notice
+
+        return {
+            "text": answer_text,
+            "emotion": chat_response.emotion,
+            "function_calls": history.to_dict() if history is not None else [],
+            "end_of_conversation": bool(end_of_conversation),
+            "language": self._xparams.get("language"),
+            **restart_info,
+        }
+
+    def current_language(self) -> str:
+        """ The language of Main. The clients are told it, and follow it (see docs/client_turns.md). """
+        return self._xparams.get("language")
+
+    # ------------- A language change asked through a Client -------------
+    #
+    # A Client's turn has no reactions on Main: the tool ran here and only returned the new code. Main applies it by itself, the same
+    # way a local turn does (state and restart), but not at once: the Client still has to fetch the audio of the answer from here.
+
+    # Not before this many seconds after the answer, so the Client has time to ask for the audio.
+    LANGUAGE_RESTART_MIN_SECONDS = 3.0
+    # And not while the audio of a client was generated this recently (the next sentence may be on its way).
+    LANGUAGE_RESTART_QUIET_SECONDS = 3.0
+    # Whatever happens, no later than this.
+    LANGUAGE_RESTART_MAX_SECONDS = 30.0
+
+    _language_restart: dict | None = None
+    _language_restart_started: bool = False
+
+    def _language_change_requested(self) -> str | None:
+        """
+        The new language that the tool accepted during this answer (and it is another one), else None. It is not read from the
+        history of calls: it only keeps the last call, and the chatbot often calls another tool (memory) after this one.
+        """
+        result = LanguageChangeRequest.take()
+        if isinstance(result, str) and result in (self._supported_languages or []) and result != self._xparams.get("language"):
+            return result
+        return None
+
+    def _schedule_language_restart(self, language: str) -> None:
+        self._xlog.info(f"🌐 A client asked for the language [{language}]: Main restarts once the client has heard the answer.")
+        self._language_restart = {"language": language, "since": time.monotonic()}
+
+    def _check_language_restart(self) -> None:
+        """ Every second: restarts Main for the language that a client asked for, when the client is done with Main's voice. """
+        pending = self._language_restart
+        if pending is None or self._language_restart_started or not self._is_pitxu_active:
+            return
+        waited = time.monotonic() - pending["since"]
+        if waited < self.LANGUAGE_RESTART_MIN_SECONDS:
+            return
+        if waited < self.LANGUAGE_RESTART_MAX_SECONDS:
+            quiet = self._interaction.seconds_since_last_speech_synthesis()
+            if self._remote_turn_active() or self._interaction.is_speaker_busy() \
+                    or (quiet is not None and quiet < self.LANGUAGE_RESTART_QUIET_SECONDS):
+                return
+        self._language_restart_started = True
+        # In its own thread: closing stops the scheduler that runs this tick, and a job cannot wait for itself.
+        threading.Thread(target=self._restart_for_language, args=(pending["language"],), name="LanguageRestart", daemon=True).start()
+
+    def _restart_for_language(self, language: str) -> None:
+        try:
+            self._xlog.info(f"🌐 Restarting the application to apply the language [{language}].")
+            self._state.set("language", language)
+            self.close_nicely(avoid_final_exit=True)
+            from subprocess import call
+            call("sudo nohup systemctl restart pitxu", shell=True)
+        except Exception as e:
+            self._xlog.error(f"🛑 Could not restart for the new language: {e}")
+
+    # ------------- Which device the user speaks through -------------
+
+    def _device_context(self, client_id: str | None) -> str:
+        """
+        A line for the start of the question that tells the model which device the user is speaking through (`client_id`; None
+        is Main itself), so it understands the context of the conversation (what "here" or "the battery" means). It is only
+        added when the device is not the one that the model was told about last, so a conversation costs it once. Without the
+        turns of clients (nobody else can speak) or with `remote.device_context: false` it is empty and nothing changes.
+        It is plain text in the question: no provider is involved.
+        """
+        if self._remote_turns is None or not self._xconfig.get("remote.device_context", True):
+            return ""
+        label = self._device_label(client_id)
+        if getattr(self, "_told_device", None) == label:
+            return ""
+        if client_id is None:
+            return "[Context: the user is now speaking directly to the main device, the one that runs the assistant.]\n"
+        return (f"[Context: the user is now speaking through the separate device \"{label}\", not the main one. "
+                f"What the tools read or change on it is that device, when they are available there.]\n")
+
+    def _device_label(self, client_id: str | None) -> str:
+        """ How the model calls the device: the name that the client gave to it (`client.name`), or its id. "" is Main. """
+        if client_id is None:
+            return ""
+        return self._remote_turns.name_of(client_id) or client_id
+
+    def _device_told(self, client_id: str | None, context: str) -> None:
+        """
+        The model got the context: it is not repeated until the device, or its name, changes.
+        (A failed question leaves it to be told again.)
+        """
+        if context:
+            self._told_device = self._device_label(client_id)
 
     # ------------- Memory consolidation -------------
 
     def _is_idle_for_memory_consolidation(self) -> bool:
         """ Nobody is talking to Pitxu nor about to: nothing is running, and the hold time of the last interaction is over. """
-        if self._interaction.is_interaction_busy():
+        if self._interaction.is_interaction_busy() or self._remote_turn_active():
             return False
         if self._last_interaction_datetime is not None and \
                 self.get_seconds_since_last_interaction() <= self._seconds_to_hold_interaction_answer:
@@ -2507,7 +1862,7 @@ class Main(PyXavi):
             return
 
         self._support.consolidate_memory(reason)
-        self._interaction.add_new_status_line("🌙 Memory Consolidation (nightly) requested", color="blue")
+        self._interaction.add_new_status_line("🌙 Memory Consolidation (nightly) requested", color="light_blue")
 
     def request_memory_consolidation_if_overdue(self):
         """
@@ -2537,7 +1892,7 @@ class Main(PyXavi):
             self._xlog.info("🌙 The memory was never consolidated: doing it now.")
 
         self.request_memory_consolidation(reason="overdue")
-        self._interaction.add_new_status_line("🌙 Memory Consolidation (overdue) requested", color="blue")
+        self._interaction.add_new_status_line("🌙 Memory Consolidation (overdue) requested", color="light_blue")
 
     # ------------- Stuff to do daily -------------
 

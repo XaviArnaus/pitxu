@@ -49,6 +49,7 @@ class XprocAction:
     # An announcement (see SHARED_ANNOUNCEMENT_BUSY): its text on the foreground and its animation, each to its display.
     SHOW_ARBITRARY_TEXT_FOREGROUND_ANNOUNCING: str = "SHOW_ARBITRARY_TEXT_FOREGROUND_ANNOUNCING"
     SHOW_ANIMATION_WHILE_ANNOUNCING: str = "SHOW_ANIMATION_WHILE_ANNOUNCING"
+    SHOW_ANIMATION_FOR_SECONDS: str = "SHOW_ANIMATION_FOR_SECONDS"
 
     # Common between eInk and LED
     CLEAR: str = "CLEAR"
@@ -61,6 +62,9 @@ class XprocAction:
     SHOW_IMAGE_LED: str = "SHOW_IMAGE_LED"  # This is not used.
     INTERACTION_HOLDING_PERCENTAGE: str = "INTERACTION_HOLDING_PERCENTAGE"
     INTERACTION_HOLDING_PERCENTAGE_END: str = "INTERACTION_HOLDING_PERCENTAGE_END"
+    # The microphone is open for the user (the listening animation), and the turn ended without anything taking its place.
+    LISTENING_STARTED: str = "LISTENING_STARTED"
+    LISTENING_ENDED: str = "LISTENING_ENDED"
 
     # Status specific
     STATUS_LINE: str = "STATUS_LINE"
