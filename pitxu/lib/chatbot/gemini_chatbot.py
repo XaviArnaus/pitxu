@@ -26,17 +26,6 @@ class GeminiChatbot(PyXavi):
 
     https://ai.google.dev/gemini-api/docs/rate-limits
     
-    * Gemini 2.0 Flash.
-
-    - 15 requests per minute
-    - 1000000 tokens per minute
-    - 1500 requests per day
-
-    * Gemini 2.5 Flash:
-
-    - 10 requests per minute
-    - 250000 tokens per minute
-    - 250 requests per day
     """
 
     # Check the available models here:
@@ -48,7 +37,10 @@ class GeminiChatbot(PyXavi):
     #   This means that using gemini-2.5-flash-preview-09-2025 and
     #   gemini-2.5-flash will consume the same quota.
     # That's why it's commented here.
-    MODELS = [
+    # The list lives in the config now: `chatbot.models`, in order of preference. The first one is the main model, the
+    #   next ones are the fallback when the quota of the current one is exhausted. These are only used when the config
+    #   has no `chatbot.models` (an old config file), with `chatbot.model` as the main one.
+    DEFAULT_MODELS = [
         # 'gemini-2.5-flash-preview-09-2025',
         # 'gemini-2.5-pro',
         'gemini-3.1-flash-lite',
@@ -57,11 +49,11 @@ class GeminiChatbot(PyXavi):
         "gemma-3-27b-it",
         # 'gemini-2.0-flash',
     ]
-    # We define the Priority model.
-    # MODEL_MAIN = 'gemini-2.5-pro'
-    MODEL_MAIN = 'gemini-2.5-flash'
-    # MODEL_MAIN = 'gemini-3.1-flash-lite'
-    # MODEL_MAIN = "gemma-3-27b-it"
+    DEFAULT_MODEL_MAIN = 'gemini-2.5-flash'
+
+    # Filled from the config in `initialize()`.
+    MODELS = DEFAULT_MODELS
+    MODEL_MAIN = DEFAULT_MODEL_MAIN
 
     _used_models = []
 
@@ -105,9 +97,31 @@ class GeminiChatbot(PyXavi):
         self.GENAI_LIB_LOG_LEVEL = self._xconfig.get("libs_logger.gemini_chatbot.loglevel", self.GENAI_LIB_LOG_LEVEL)
         self.HTTPCORE_LIB_LOG_LEVEL = self._xconfig.get("libs_logger.httpcore.loglevel", self.HTTPCORE_LIB_LOG_LEVEL)
 
-        # define which is the main model (the one initially preferred, if available, and the one we want to use the most)
-        self.MODEL_MAIN = self._xconfig.get("chatbot.model", self.MODEL_MAIN)
-    
+        # The models to use, in order: the first one is the main model (the one initially preferred, and the one we want
+        #   to use the most), and the following ones are where to move when the quota of the current one is exhausted.
+        self.MODELS = self._load_models()
+        self.MODEL_MAIN = self.MODELS[0]
+        self._xlog.info("🧠 Models, in order of preference: " + ", ".join(self.MODELS))
+
+    def _load_models(self) -> list[str]:
+        """
+        The models to use, in order of preference, from `chatbot.models`. Names that repeat are used once.
+
+        Without `chatbot.models` (an old config file) it is the built-in list, with `chatbot.model` (if there is one) as the first.
+        """
+        configured = self._xconfig.get("chatbot.models", None)
+        if isinstance(configured, str):
+            configured = [configured]
+        if configured:
+            models = [str(model).strip() for model in configured if model is not None and str(model).strip() != ""]
+        else:
+            main = self._xconfig.get("chatbot.model", self.DEFAULT_MODEL_MAIN)
+            models = [main] + [model for model in self.DEFAULT_MODELS if model != main]
+        models = list(dict.fromkeys(models))
+        if not models:
+            raise RuntimeError("`chatbot.models` is empty: at least one model is needed")
+        return models
+
     def close(self):
         self._xlog.info("Closing GeminiChatbot")
 
@@ -391,8 +405,10 @@ class GeminiChatbot(PyXavi):
                                         function_response=FunctionResponse(
                                             name="error",
                                             response={"result": message_short})))
-                                # And now, as we have exhausted the quota, let's try to move to the secondary model if possible
-                                if self.MODEL == self.MODEL_MAIN:
+                                # And now, as we have exhausted the quota, let's move to the next model of the list, if there is another one.
+                                # Whatever model runs out moves on, not only the main one: a fallback that also runs out goes to the next.
+                                # After the last one it starts again from the main one (see pick_new_model()).
+                                if len(self.MODELS) > 1:
                                     self._xlog.info("🧠 Switching to another model.")
                                     self.discard_current_model()
                                     await self.initialize_async(tools=self.get_session_manager().tools)
