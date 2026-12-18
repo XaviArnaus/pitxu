@@ -1708,11 +1708,14 @@ class Main(BaseMain):
         self._tokens_counter += chat_response.metadata.total_token_count if chat_response.metadata and chat_response.metadata.total_token_count is not None else 0
 
         history = chat_response.function_call_history
-        end_of_conversation = history is not None and history.get_last().matches(
+        # The call that wins among all the calls of the turn (the same decision as the Reactions of Main), not the last one: the chatbot
+        #   often calls another tool after this one (it saves a memory entry). The end of the conversation beats remembering it.
+        winner = history.get_winner(self._chatbot_tool_roles or {}) if history is not None else None
+        end_of_conversation = winner is not None and winner.matches(
             SystemConversationFlow.END_OF_CONVERSATION_TOOL_NAME, SystemConversationFlow.END_OF_CONVERSATION_RESULT)
         if end_of_conversation:
             self._end_conversation_session()
-        elif history is not None and history.get_last().function_name == "remember_this_conversation":
+        elif winner is not None and winner.function_name == "remember_this_conversation":
             self.on_remember_conversation_requested()
 
         answer_text = chat_response.text

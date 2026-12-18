@@ -186,6 +186,22 @@ class FunctionCallHistory:
         # Still here? No valid pair found, it will return empty
         return FunctionCallPair.from_empty()
     
+    def get_winner(self, roles: dict | None = None) -> FunctionCallPair:
+        """
+        Gets the call of the turn that takes the screen and decides the effect on the session (end of the conversation, remember it),
+        looking at all the calls and the role that their tools declare (see `ToolRole`), not only at the last one.
+
+        Args:
+            roles (dict): The role of the tools that are not primary, by function name.
+
+        Returns:
+            The winner pair, or an empty pair if there is none (no calls, or only background ones).
+        """
+        # Imported here: the roles module only needs this one for its type hints.
+        from pitxu.lib.tooling.tool_roles import plan_tool_calls
+        winner = plan_tool_calls(self.history, roles).presentation
+        return winner if winner is not None else FunctionCallPair.from_empty()
+
     def get_names(self) -> list[str]:
         """
         Gets the names of all function calls in the history.

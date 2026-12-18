@@ -13,20 +13,23 @@ class ToolRole:
 
     A tool class declares it for each of its functions (`Command.get_tool_roles()`). What it does not declare is PRIMARY.
 
-    - PRIORITY:   it takes precedence over anything: the calls that act on the application itself (shut down, change the language, end
-                  the conversation...).
+    - CRITICAL:   it takes precedence over anything, PRIORITY included. Ending the conversation: it also summarizes it, so it makes
+                  "remember this conversation" in the same turn unnecessary.
+    - PRIORITY:   it takes precedence over the rest: the calls that act on the application itself (shut down, change the language,
+                  remember the conversation...). Only the effects have it: they never compete with the tools that are shown.
     - PRIMARY:    what the user asked for (a reminder, a search, the weather, a list...). The default.
     - LOOKUP:     a helper that is also what the user asks for when it is alone (the time, the date, the coordinates). Shown only if
                   the answer used no PRIMARY tool: "what time is it?" shows the time, "remind me in 2 hours" shows the reminder.
     - BACKGROUND: bookkeeping (the memory). It never takes the screen: its callback still runs (a small notice, if it has one).
     """
+    CRITICAL = "critical"
     PRIORITY = "priority"
     PRIMARY = "primary"
     LOOKUP = "lookup"
     BACKGROUND = "background"
 
     # Higher wins. At the same rank, the last call wins.
-    RANK = {BACKGROUND: 0, LOOKUP: 1, PRIMARY: 2, PRIORITY: 3}
+    RANK = {BACKGROUND: 0, LOOKUP: 1, PRIMARY: 2, PRIORITY: 3, CRITICAL: 4}
 
     @staticmethod
     def of(function_name: str | None, roles: dict | None) -> str:

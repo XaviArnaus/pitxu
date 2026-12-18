@@ -76,6 +76,7 @@ def app(**flags):
     holder._remote_turns = None
     holder._remote_turn_client = None
     holder._tokens_counter = 0
+    holder._chatbot_tool_roles = {}
     holder._dictate = Obj(ongoing_transcription="what ti")
     holder._end_listening_phase = lambda reason, mute=True, clear_bar=False: holder.calls.append(("end listening", reason, mute, clear_bar))
     holder._go_idle_now = lambda reason: holder.calls.append(("idle", reason))
@@ -170,12 +171,14 @@ class TurnStartAndEndTests(unittest.TestCase):
 
 
 class Response:
-    def __init__(self, text="It is ten.", emotion="calm", calls=None, last=None, tokens=7):
+    def __init__(self, text="It is ten.", emotion="calm", calls=None, last=None, tokens=7, history=None):
         self.text, self.emotion = text, emotion
         self.metadata = Obj(total_token_count=tokens)
         pairs = calls or []
-        self.function_call_history = Obj(
-            to_dict=lambda: pairs, get_last=lambda: last or Obj(matches=lambda n, r: False, function_name=None))
+        nothing = Obj(matches=lambda n, r: False, function_name=None)
+        # `last` stands for the call that wins; `history` is a real one, for the cases that depend on how the calls rank.
+        self.function_call_history = history or Obj(
+            to_dict=lambda: pairs, get_last=lambda: last or nothing, get_winner=lambda roles=None: last or nothing)
 
 
 class AskTests(unittest.IsolatedAsyncioTestCase):
@@ -220,6 +223,38 @@ class AskTests(unittest.IsolatedAsyncioTestCase):
         holder = self.holder_with(Response(last=last))
         await holder.ask_chatbot("remember this", "zero-1")
         self.assertIn("remember", holder.calls)
+
+    @staticmethod
+    def _history(*names):
+        from pitxu.lib.objects.function_call import FunctionCall, FunctionCallHistory, FunctionCallPair, FunctionResponse
+        return FunctionCallHistory([
+            FunctionCallPair(FunctionCall(name=name, arguments={}), FunctionResponse(name=name, response={"result": RESULT if name == TOOL else True}))
+            for name in names])
+
+    def _holder_with_roles(self, *names):
+        from pitxu.lib.tooling.tool_roles import ToolRole
+        holder = self.holder_with(Response(history=self._history(*names)))
+        holder._chatbot_tool_roles = {TOOL: ToolRole.CRITICAL, "remember_this_conversation": ToolRole.PRIORITY,
+                                      "create_memory_entry": ToolRole.BACKGROUND}
+        return holder
+
+    async def test_the_end_of_the_conversation_wins_even_if_a_memory_write_comes_after(self):
+        holder = self._holder_with_roles(TOOL, "create_memory_entry")
+        await holder.ask_chatbot("goodbye", "zero-1")
+        self.assertIn("end session", holder.calls)
+
+    async def test_the_end_of_the_conversation_makes_remembering_it_unnecessary_in_any_order(self):
+        for names in [("remember_this_conversation", TOOL), (TOOL, "remember_this_conversation")]:
+            holder = self._holder_with_roles(*names)
+            await holder.ask_chatbot("remember this and goodbye", "zero-1")
+            self.assertIn("end session", holder.calls, names)
+            self.assertNotIn("remember", holder.calls, names)
+
+    async def test_remember_wins_over_a_normal_tool_called_after_it(self):
+        holder = self._holder_with_roles("remember_this_conversation", "get_weather_forecast_for_today")
+        await holder.ask_chatbot("remember this", "zero-1")
+        self.assertIn("remember", holder.calls)
+        self.assertNotIn("end session", holder.calls)
 
     async def test_without_history_there_are_no_function_calls(self):
         response = Response()

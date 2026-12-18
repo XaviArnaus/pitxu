@@ -40,10 +40,10 @@ class SystemConversationFlow(PyXavi, Command):
     
     def get_tool_roles(self) -> dict[str, str]:
         """
-        Ending the conversation acts on the application: it takes precedence over anything.
+        Ending the conversation acts on the application and summarizes it: it takes precedence over anything, "remember this conversation" included.
         """
         return {
-            "user_intends_to_end_conversation": ToolRole.PRIORITY,
+            "user_intends_to_end_conversation": ToolRole.CRITICAL,
         }
 
     def get_callback_by_given_function_name(self, function_name: str) -> callable:

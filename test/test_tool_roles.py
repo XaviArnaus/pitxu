@@ -21,7 +21,8 @@ ROLES = {
     "get_local_system_clock_time": ToolRole.LOOKUP,
     "get_memory_entries_by_summary": ToolRole.BACKGROUND,
     "create_memory_entry": ToolRole.BACKGROUND,
-    "user_intends_to_end_conversation": ToolRole.PRIORITY,
+    "user_intends_to_end_conversation": ToolRole.CRITICAL,
+    "remember_this_conversation": ToolRole.PRIORITY,
 }
 
 
@@ -58,6 +59,22 @@ class PlanTests(unittest.TestCase):
 
     def test_a_priority_call_beats_the_other_primary_calls(self):
         self.assertEqual(winner("user_intends_to_end_conversation", "get_weather_forecast_for_today"), "user_intends_to_end_conversation")
+
+    def test_the_end_of_the_conversation_beats_remembering_it_in_any_order(self):
+        self.assertEqual(winner("remember_this_conversation", "user_intends_to_end_conversation"), "user_intends_to_end_conversation")
+        self.assertEqual(winner("user_intends_to_end_conversation", "remember_this_conversation"), "user_intends_to_end_conversation")
+
+    def test_remembering_the_conversation_beats_a_primary_call_made_after_it(self):
+        self.assertEqual(winner("remember_this_conversation", "get_weather_forecast_for_today"), "remember_this_conversation")
+
+    def test_the_end_of_the_conversation_beats_a_memory_write_made_after_it(self):
+        self.assertEqual(winner("user_intends_to_end_conversation", "create_memory_entry"), "user_intends_to_end_conversation")
+
+    def test_the_history_gives_its_winner(self):
+        history = FunctionCallHistory([pair("remember_this_conversation"), pair("get_weather_forecast_for_today")])
+        self.assertEqual(history.get_winner(ROLES).function_name, "remember_this_conversation")
+        self.assertIsNone(FunctionCallHistory([pair("create_memory_entry")]).get_winner(ROLES).function_name)
+        self.assertIsNone(FunctionCallHistory().get_winner(ROLES).function_name)
 
     def test_without_roles_everything_is_primary_and_the_last_wins(self):
         self.assertEqual(winner("get_local_system_clock_time", "create_memory_entry", roles={}), "create_memory_entry")
@@ -205,7 +222,8 @@ class ReactionsTests(unittest.TestCase):
                 ("pitxu/lib/command/system/date.py", '"get_local_system_date": ToolRole.LOOKUP'),
                 ("pitxu/lib/command/stateful/memory.py", '"get_memory_entries_by_summary": ToolRole.BACKGROUND'),
                 ("pitxu/lib/command/stateful/memory.py", '"create_memory_entry": ToolRole.BACKGROUND'),
-                ("pitxu/lib/command/system/conversation_flow.py", '"user_intends_to_end_conversation": ToolRole.PRIORITY')]:
+                ("pitxu/lib/command/system/conversation_flow.py", '"user_intends_to_end_conversation": ToolRole.CRITICAL'),
+                ("pitxu/lib/command/stateful/memory.py", '"remember_this_conversation": ToolRole.PRIORITY')]:
             self.assertIn(expected, read_file(os.path.join(REPO, path)), path)
         # The memory reads present nothing any more.
         self.assertNotIn("callback_show_entry_on_foreground", read_file(os.path.join(REPO, "pitxu/lib/command/stateful/memory.py")))
