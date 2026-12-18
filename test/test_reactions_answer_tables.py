@@ -7,13 +7,15 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
+from pitxu.lib.tooling.tool_roles import plan_tool_calls
+
 from pitxu.lib.objects.chatbot_response import ChatbotResponse
 from pitxu.lib.utils.text import Text
 from pitxu.lib.tooling.language_request import LanguageChangeRequest
 from pitxu.lib.tooling.pending_requests import PendingRequests
 
 Base = methods_of("pitxu/lib/interaction/reactions.py", ["react_on_answer", "_react_on_power_request", "_show_answer_tables"],
-                  {"ChatbotResponse": ChatbotResponse, "Text": Text, "full_stack": lambda: "",
+                  {"plan_tool_calls": plan_tool_calls, "ChatbotResponse": ChatbotResponse, "Text": Text, "full_stack": lambda: "",
                    "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests})
 
 TABLE = "| Aspect | A | B |\n| :--- | :--- | :--- |\n| Body | SUV | Sedan |\n| Focus | Practicality | Luxury |"

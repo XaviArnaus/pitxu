@@ -4,6 +4,7 @@ from pitxu.lib.utils.api_request import ApiRequest
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.abstract.command import Command
 from pitxu.lib.interaction.shortcuts.status import Status
+from pitxu.lib.tooling.tool_roles import ToolRole
 
 class WorldPosition(PyXavi, Command):
 
@@ -146,6 +147,16 @@ class WorldPosition(PyXavi, Command):
         return [self.get_latitude_and_longitude_from_location,
                 self.get_latitude_and_longitude_from_current_location,
                 self.get_latitude_and_longitude_from_address]
+
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        The coordinates are a helper of the weather or the maps: they never take the screen from the tool that uses them.
+        """
+        return {
+            "get_latitude_and_longitude_from_location": ToolRole.LOOKUP,
+            "get_latitude_and_longitude_from_current_location": ToolRole.LOOKUP,
+            "get_latitude_and_longitude_from_address": ToolRole.LOOKUP,
+        }
 
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """

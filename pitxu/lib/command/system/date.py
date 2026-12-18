@@ -7,6 +7,7 @@ from pitxu.lib.interaction.shortcuts.status import Status
 from pitxu.lib.utils.xtime import Xtime
 
 import logging
+from pitxu.lib.tooling.tool_roles import ToolRole
 
 
 class SystemDate(PyXavi, Command):
@@ -81,6 +82,14 @@ class SystemDate(PyXavi, Command):
         It is used by ChatbotSessionManager to register the tools and link functions with callbacks.
         """
         return [self.get_local_system_date]
+
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        The date is what the user asks for when it is alone, and a helper (to compute a reminder, for example) when it is not.
+        """
+        return {
+            "get_local_system_date": ToolRole.LOOKUP,
+        }
 
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """

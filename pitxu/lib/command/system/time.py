@@ -6,6 +6,7 @@ from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.abstract.command import Command
 from pitxu.lib.interaction.interaction import Interaction
 from pitxu.lib.interaction.shortcuts.status import Status
+from pitxu.lib.tooling.tool_roles import ToolRole
 
 
 class SystemTime(PyXavi, Command):
@@ -71,6 +72,14 @@ class SystemTime(PyXavi, Command):
         """
         return [self.get_local_system_clock_time]
     
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        The time is what the user asks for when it is alone, and a helper (to compute a reminder, for example) when it is not.
+        """
+        return {
+            "get_local_system_clock_time": ToolRole.LOOKUP,
+        }
+
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """
         Gets the callback function for a given function name.

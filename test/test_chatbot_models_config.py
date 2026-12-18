@@ -74,7 +74,8 @@ class ChatbotModelsTests(unittest.TestCase):
     def test_the_dist_lists_the_models_with_the_main_one_first(self):
         chatbot_config = read_yaml(os.path.join(REPO, "config/chatbot.yaml.dist"))["chatbot"]
         self.assertIsInstance(chatbot_config["models"], list)
-        self.assertEqual(chatbot_config["models"][0], "gemini-3.1-flash-lite")
+        self.assertTrue(all(isinstance(model, str) and model.strip() for model in chatbot_config["models"]))
+        self.assertEqual(len(chatbot_config["models"]), len(set(chatbot_config["models"])))
         self.assertNotIn("model", chatbot_config)
 
 

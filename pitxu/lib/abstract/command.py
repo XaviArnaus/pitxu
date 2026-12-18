@@ -28,6 +28,18 @@ class Command:
         """
         return [func.__name__ for func in self.get_tool_definition()]
 
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        What each function of this command means in an answer that uses several tools (see `ToolRole`), by function name:
+        `ToolRole.PRIORITY`, `ToolRole.LOOKUP` or `ToolRole.BACKGROUND`. The functions that are not here are `ToolRole.PRIMARY`.
+
+        It decides which tool call takes the screen: the command knows if its tools are what the user asked for or just a helper.
+
+        Returns:
+            A dict with the role of the functions that are not primary.
+        """
+        return {}
+
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """
         Gets the callback function for a given function name.

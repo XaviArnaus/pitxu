@@ -253,7 +253,20 @@ class ChatbotSessionManager(PyXavi):
                         # Get the related callable for the given function name
                         clients_by_function_name[function_name] = client.get_callback_by_given_function_name(function_name)
         return clients_by_function_name
-    
+
+    def get_tool_roles_by_function_name(self) -> dict[str, str]:
+        """
+        The role of the tools that are not primary (see `ToolRole`), by function name, as their commands declare it.
+        It decides which tool call takes the screen when an answer uses several.
+        """
+        roles = {}
+        for clients in [self.clients, self.mcp_clients]:
+            for name, client in dict(clients).items():
+                if isinstance(client, Command):
+                    for function_name, role in client.get_tool_roles().items():
+                        roles[function_name] = role
+        return roles
+
     def close(self):
         self._xlog.debug("ChatbotSessionManager: Closing clients.")
         for client_name, client in self.clients.items():

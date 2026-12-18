@@ -82,11 +82,10 @@ class CentralizedDefinitionTests(unittest.TestCase):
             for lang in ["ca", "es", "en", "de"]:
                 self.assertTrue(len(data[lang]) >= 2, f"{file} {lang}")
 
-    def test_03_every_prompt_tells_to_answer_minimal(self):
-        for file in ["config/chatbot.yaml.dist", "config/chatbot.yaml"]:
-            source = read_file(os.path.join(REPO, file))
-            self.assertEqual(source.count("to save tokens") + source.count("per estalviar tokens")
-                             + source.count("para ahorrar tokens") + source.count("um Tokens zu sparen"), 4, file)
+    def test_03_the_tool_tells_to_answer_minimal(self):
+        # The rule lives in the description of the tool (it is sent with it), not repeated in every language of the system prompt.
+        source = read_file(os.path.join(REPO, "pitxu/lib/command/system/conversation_flow.py"))
+        self.assertIn("answer with a single word and nothing else", source)
 
 
 class GoIdleTests(unittest.TestCase):

@@ -44,6 +44,8 @@ class MainClient(BaseMain):
     _execution_mode: str = "client"
 
     _chatbot_client_callbacks: dict[str, callable] = None
+    # The role of the tools that are not primary, by function name: decides which tool call takes the screen.
+    _chatbot_tool_roles: dict[str, str] = None
     _tool_host: ClientToolHost = None
 
     _reactions: Reactions = None
@@ -954,6 +956,7 @@ class MainClient(BaseMain):
         }))
         await chatbot_session_manager.initialize()
         self._chatbot_client_callbacks = chatbot_session_manager.get_client_callbacks_by_function_name()
+        self._chatbot_tool_roles = chatbot_session_manager.get_tool_roles_by_function_name()
         # The tools of this device that Main's chatbot may ask for (`client.tools`, none by default). The commands are the ones
         #   created above, with this device's own monitors: what they read or change is this device.
         self._tool_host = ClientToolHost(

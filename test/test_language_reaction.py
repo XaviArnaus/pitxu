@@ -8,6 +8,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
+from pitxu.lib.tooling.tool_roles import plan_tool_calls
+
 SOURCE = "pitxu/lib/interaction/reactions.py"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -80,8 +82,8 @@ class PendingRequestTests(unittest.TestCase):
         if requested is not None:
             LanguageChangeRequest.set(requested)
         from pitxu.lib.utils.text import Text
-        holder = methods_of(SOURCE, ["react_on_answer", "_react_on_power_request"], {
-            "ChatbotResponse": ChatbotResponse, "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests, "Text": Text,
+        holder = methods_of(SOURCE, ["react_on_answer", "_react_on_power_request", "_show_answer_tables"], {
+            "plan_tool_calls": plan_tool_calls, "ChatbotResponse": ChatbotResponse, "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests, "Text": Text,
             "full_stack": lambda: ""})()
         holder.applied, holder.reacted = [], []
         holder._xlog = Log()

@@ -6,6 +6,7 @@ from pitxu.lib.utils.lists import Lists
 from pitxu.lib.interaction.interaction import Interaction
 
 import logging
+from pitxu.lib.tooling.tool_roles import ToolRole
 
 
 class StatefulLists(PyXavi, Command):
@@ -466,6 +467,14 @@ class StatefulLists(PyXavi, Command):
             self._show_text(log, interaction, text, icon="🗑")
         except Exception as e:
             log.error(f"🛑 Error showing the deleted list on the foreground display: {e}")
+
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        Reading the lists is usually a step to change one of them: it only takes the screen when it is alone.
+        """
+        return {
+            "get_lists": ToolRole.LOOKUP,
+        }
 
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """

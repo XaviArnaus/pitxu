@@ -12,6 +12,7 @@ from pitxu.lib.command.system.conversation_flow import SystemConversationFlow
 from pitxu.lib.utils.emoji_stats import EmojiStats
 from pitxu.lib.tooling.language_request import LanguageChangeRequest
 from pitxu.lib.tooling.pending_requests import PendingRequests
+from pitxu.lib.tooling.tool_roles import plan_tool_calls
 
 from functools import partial
 from subprocess import call
@@ -24,6 +25,9 @@ class Reactions(PyXavi):
 
     # Link to the Tool callback functions, so we can trigger them.
     client_callbacks: dict = {}
+
+    # The role of the tools that are not primary (see ToolRole), by function name. It decides which tool call takes the screen.
+    tool_roles: dict = {}
 
     # Link to the close nicely function, so we can trigger it from a reaction if needed.
     close_nicely_callback: callable = None
@@ -52,6 +56,10 @@ class Reactions(PyXavi):
         if not params.key_exists("client_callbacks") or not isinstance(params.get("client_callbacks"), dict):
             raise Exception("Reactions class needs a dict with the client callbacks passed in the params with key 'client_callbacks'")
         self.client_callbacks = params.get("client_callbacks")
+
+        # Optional: without roles every tool is primary, as before.
+        if params.key_exists("tool_roles") and isinstance(params.get("tool_roles"), dict):
+            self.tool_roles = params.get("tool_roles")
 
         if not params.key_exists("close_nicely_callback") or not callable(params.get("close_nicely_callback")):
             raise Exception("Reactions class needs a callable with the close nicely function passed in the params with key 'close_nicely_callback'")
@@ -139,9 +147,17 @@ class Reactions(PyXavi):
         # 2nd. handle the answer as an usual reaction.
         else:
 
-            function_call_pair = chat_response.function_call_history.get_last()
+            # The tool calls of the whole turn, not only the last one: the last one is often a helper of what the user asked for
+            #   (the memory, the time to compute a reminder). The tools say what they are (see ToolRole), and ONE call takes the screen.
+            plan = plan_tool_calls(chat_response.function_call_history.history, getattr(self, "tool_roles", {}))
+            # The background calls never take the screen, but their callbacks still run (the small notice of a memory write).
+            for background_pair in plan.background:
+                self._xlog.debug("⚡️ Background tool call: " + str(background_pair.function_name))
+                self.react_on_function_call(background_pair, text=chat_response.text)
+
+            function_call_pair = plan.presentation
             callback_was_handled = False
-            if function_call_pair.has_response():
+            if function_call_pair is not None and function_call_pair.has_response():
                 callback_was_handled = self.react_on_function_call(function_call_pair, text=chat_response.text)
 
             if not callback_was_handled and not self._xconfig.get("displays.show_answer_text", True):

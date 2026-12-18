@@ -10,6 +10,7 @@ from pitxu.lib.hardware import DisplayControl
 import logging
 
 import math
+from pitxu.lib.tooling.tool_roles import ToolRole
 
 class SystemPowerManagement(PyXavi, Command):
     """
@@ -362,6 +363,16 @@ class SystemPowerManagement(PyXavi, Command):
                 self.is_screen_on,
                 self.turn_off_screen,
                 self.turn_on_screen]
+
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        Shutting down, rebooting or restarting acts on the machine: it takes precedence over anything.
+        """
+        return {
+            "shutdown_local_machine": ToolRole.PRIORITY,
+            "reboot_local_machine": ToolRole.PRIORITY,
+            "restart_system": ToolRole.PRIORITY,
+        }
 
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """

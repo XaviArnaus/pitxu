@@ -38,58 +38,14 @@ class FunctionCallHistory:
         if FunctionCallHistory.DEBUG:
             dd(response.automatic_function_calling_history)
         try:
-            # temporary storage for pairing function call and response
-            temporary_pair = FunctionCallPair.from_empty()
-
-            # Iterate through the automatic function calling history, asuming it's chronological.
-            # This is done every time we get a response from the model, so it's a costly loop.
-            # We actually do not need all the history, just the last operation path.
-            # Just in case, we let a parameter to do a full parse if needed.
+            # The automatic function calling history is chronological.
+            # By default we only parse the current turn. Just in case, we let a parameter to do a full parse if needed.
             if full_parse:
                 function_call_pairs = FunctionCallHistory()._parse_full_history(response)
             else:
-                # We loop in reverse order and we'll break it when we have our first valid pair (that will be the last one chronologically)
-                for i in range(len(response.automatic_function_calling_history) - 1, 0, -1):
-                    content = response.automatic_function_calling_history[i]
-                    # Having a `parts` as list means that we can have more than one part, even never seen more than 1.
-                    # This implies that in the future we may have issues if we extend functionality.
-                    # For now we just assume there is only one part.
-                    part = content.parts[0] if content.parts and len(content.parts) > 0 else None
-
-                    # Because is reverse order, we first check for the response.
-                    # All status checks are done reversed from a normal full parse
-                    if content.role == "user" \
-                        and part is not None \
-                        and part.function_response:
-
-                        if temporary_pair.has_response():
-                            print(f"⚠️ Detected a new function response [{part.function_response.name}] before having a call for the previous one [{temporary_pair.function_response.name}]. Discarding the previous incomplete pair.")
-                            dd(response.automatic_function_calling_history)
-
-                        temporary_pair.set_response(FunctionResponse(
-                            name=part.function_response.name,
-                            response=part.function_response.response))
-                        
-                    elif content.role == "model" \
-                        and part is not None \
-                        and part.function_call \
-                        and temporary_pair is not None:
-
-                        if not temporary_pair.has_response():
-                            print(f"⚠️ Detected a function call [{part.function_call.name}] without a previous function response. Discarding the call.")
-                            temporary_pair = FunctionCallPair.from_empty()
-                            continue
-
-                        temporary_pair.set_call(FunctionCall(
-                                name=part.function_call.name,
-                                arguments=part.function_call.args))
-                        
-                        # So we're done, we have a valid pair
-                        # Assign it to the list and break the loop
-                        if FunctionCallHistory.DEBUG:
-                            dd(temporary_pair)
-                        function_call_pairs.append(temporary_pair)
-                        break
+                # All the calls of THIS turn: from the last message of the user to the end. The history that the SDK gives also has the
+                #   previous turns of the conversation, that must not be reacted to again.
+                function_call_pairs = FunctionCallHistory._parse_current_turn(response)
 
             return FunctionCallHistory(history=function_call_pairs)
 
@@ -119,6 +75,48 @@ class FunctionCallHistory:
         """
         history = [FunctionCallPair.from_dict(pair_data) for pair_data in data]
         return FunctionCallHistory(history=history)
+
+    @staticmethod
+    def _parse_current_turn(response: GenerateContentResponse) -> list[FunctionCallPair]:
+        """
+        Parses the function calls of the current turn: the ones after the last message of the user (a content of the user that has
+        text, as the ones that carry a function response do not count), in chronological order.
+
+        The chatbot may call several tools in one answer, and the model may ask for more than one in the same content (parallel
+        calls): all the parts are read, and every response is paired with the oldest call of the same name that waits for one.
+
+        Args:
+            response (GenerateContentResponse): The response to parse.
+        Returns:
+            A list of FunctionCallPair objects, the last one is the last call that the chatbot made.
+        """
+        contents = response.automatic_function_calling_history or []
+
+        # Where the turn starts: after the last content of the user with text.
+        start = 0
+        for index in range(len(contents) - 1, -1, -1):
+            content = contents[index]
+            if content.role == "user" and any(
+                    getattr(part, "text", None) and not getattr(part, "function_response", None) for part in (content.parts or [])):
+                start = index + 1
+                break
+
+        pairs: list[FunctionCallPair] = []
+        waiting: list[FunctionCall] = []
+        for content in contents[start:]:
+            for part in (content.parts or []):
+                if content.role == "model" and getattr(part, "function_call", None):
+                    waiting.append(FunctionCall(name=part.function_call.name, arguments=part.function_call.args))
+                elif content.role == "user" and getattr(part, "function_response", None):
+                    call = next((candidate for candidate in waiting if candidate.name == part.function_response.name), None)
+                    if call is None:
+                        print(f"⚠️ Detected a function response [{part.function_response.name}] without a previous function call. Discarding the response.")
+                        continue
+                    waiting.remove(call)
+                    pairs.append(FunctionCallPair(
+                        function_call=call,
+                        function_response=FunctionResponse(name=part.function_response.name, response=part.function_response.response)))
+        return pairs
 
     def _parse_full_history(self, response: GenerateContentResponse) -> list[FunctionCallPair]:
         """

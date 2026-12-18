@@ -56,6 +56,8 @@ class Main(BaseMain):
     _server_params = None
 
     _chatbot_client_callbacks: dict[str, callable] = None
+    # The role of the tools that are not primary, by function name: decides which tool call takes the screen.
+    _chatbot_tool_roles: dict[str, str] = None
 
     _reactions: Reactions = None
     # The turns of the clients (only in the public mode with the streaming speech-to-text). See docs/client_turns.md.
@@ -1178,6 +1180,7 @@ class Main(BaseMain):
         # Initialise the Chatbot async context with all the tools from the session manager
         await self._chatbot.initialize_async(tools=self._chatbot_session_manager.tools)
         self._chatbot_client_callbacks = self._chatbot.get_session_manager().get_client_callbacks_by_function_name()
+        self._chatbot_tool_roles = self._chatbot.get_session_manager().get_tool_roles_by_function_name()
     
     async def _warmup_chatbot(self):
         """

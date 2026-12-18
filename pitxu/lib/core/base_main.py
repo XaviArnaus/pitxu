@@ -1167,6 +1167,7 @@ class BaseMain(PyXavi):
         params: Dictionary = Dictionary({
             "interaction": self._interaction,
             "client_callbacks": self._chatbot_client_callbacks,
+            "tool_roles": getattr(self, "_chatbot_tool_roles", None) or {},
             "close_nicely_callback": self.close_nicely,
             "input_stream": input_stream,
             "language": self._xparams.get("language"),

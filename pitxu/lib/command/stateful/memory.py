@@ -8,6 +8,7 @@ from pitxu.lib.interaction.shortcuts.status import Status
 
 import logging
 from functools import partial
+from pitxu.lib.tooling.tool_roles import ToolRole
 
 
 class StatefulMemory(PyXavi, Command):
@@ -279,48 +280,6 @@ class StatefulMemory(PyXavi, Command):
         #   as it is the one that has the chatbot history.
         return True
 
-    def callback_show_entry_on_foreground(self, log: logging, interaction: Interaction, value: any, args: dict = None) -> None:
-        """
-        Callback for functions that return entries, such as `get_memory_entry_by_summary` or `get_memory_entry_by_date`, that gets called AFTER chatbot from `main`.
-
-        Args:
-            main_instance: The `main` application instance.
-            value: The value returned from the Chatbot AFTER it ran `get_memory_entry_by_summary` or `get_memory_entry_by_date`.
-
-        """
-        try:
-            summary = ""
-            if isinstance(value, dict) and "summary" in value:
-                summary = value["summary"]
-            elif isinstance(value, list) and len(value) > 0:
-                summary_pieces = []
-                counter = 1
-                for entry in value:
-                    if isinstance(entry, dict) and "summary" in entry and "created_at" in entry:
-                        date = entry.get("created_at", "").split("T")[0]  # Get only the date part
-                        summary_pieces.append(f"{counter}. [{date}] {entry.get('summary', '')}")
-                        counter += 1
-                summary = "\n".join(summary_pieces)
-            elif isinstance(value, str):
-                log.error(f"🟠 Memory entry retrieval result is a string: {value}")
-                interaction.show_error(text=value)
-                return
-            elif value is None:
-                log.error(f"🟠 Memory entry retrieval result is None.")
-                interaction.show_error(text="Memory entry not found")
-                return
-            else:
-                dd(value)
-                log.error(f"🛑 Memory entry retrieval result does not contain 'summary' to show on the Foreground.")
-                interaction.show_error(text=value if isinstance(value, str) else "Unknown error")
-                return
-
-            interaction.show_text_block_on_foreground_while_speaking(text=summary)
-            
-        except Exception as e:
-            log.error(f"🛑 Error showing the retrieved memory entry: {e}")
-            log.error(full_stack())
-
     def callback_notify_memory_write(self, log: logging, interaction: Interaction, value: any, args: dict = None,
                                      function_name: str = None) -> None:
         """
@@ -376,6 +335,23 @@ class StatefulMemory(PyXavi, Command):
                 self.forget_memory_entry,
                 self.remember_this_conversation]
 
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        The memory is the chatbot's own: it never takes the screen (a write only shows its small notice). Remembering the conversation
+        acts on the application, so it takes precedence.
+        """
+        return {
+            "create_memory_entry": ToolRole.BACKGROUND,
+            "get_memory_entries_by_summary": ToolRole.BACKGROUND,
+            "get_memory_entries_by_date": ToolRole.BACKGROUND,
+            "get_memory_entry_by_id": ToolRole.BACKGROUND,
+            "get_last_five_memory_entries": ToolRole.BACKGROUND,
+            "update_last_memory_entry": ToolRole.BACKGROUND,
+            "update_memory_entry_by_id": ToolRole.BACKGROUND,
+            "forget_memory_entry": ToolRole.BACKGROUND,
+            "remember_this_conversation": ToolRole.PRIORITY,
+        }
+
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """
         Gets the callback function for a given function name.
@@ -387,6 +363,5 @@ class StatefulMemory(PyXavi, Command):
         """
         if function_name in ["create_memory_entry", "update_last_memory_entry", "update_memory_entry_by_id", "forget_memory_entry"]:
             return partial(self.callback_notify_memory_write, function_name=function_name)
-        if function_name in ["get_memory_entries_by_summary", "get_memory_entries_by_date", "get_memory_entry_by_id", "get_last_five_memory_entries"]:
-            return self.callback_show_entry_on_foreground
+        # The reads present nothing: the memory is silent, the chatbot uses it and tells what it found in its own answer.
         return self.default_empty_callback

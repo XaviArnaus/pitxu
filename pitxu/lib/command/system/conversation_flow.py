@@ -2,6 +2,7 @@ from pyxavi import Config, Dictionary
 
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.abstract.command import Command
+from pitxu.lib.tooling.tool_roles import ToolRole
 
 
 class SystemConversationFlow(PyXavi, Command):
@@ -37,6 +38,14 @@ class SystemConversationFlow(PyXavi, Command):
         """
         return [self.user_intends_to_end_conversation]
     
+    def get_tool_roles(self) -> dict[str, str]:
+        """
+        Ending the conversation acts on the application: it takes precedence over anything.
+        """
+        return {
+            "user_intends_to_end_conversation": ToolRole.PRIORITY,
+        }
+
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """
         Get the callback function for a given function name.
