@@ -12,6 +12,14 @@ class GoogleSearch(PyXavi, Command):
     model_name: str = None
     status_shortcuts: Status = None
 
+    # The instruction of the search call, when `chatbot.search_instruction.<language>` is not in the config.
+    DEFAULT_INSTRUCTIONS = {
+        "ca": "Usa Google Search per obtenir la resposta. Sigues curt i precís.",
+        "es": "Usa Google Search para obtener la respuesta. Sé breve y preciso.",
+        "en": "Use Google Search to obtain the answer. Be brief and precise.",
+        "de": "Verwenden Sie Google Search, um die Antwort zu erhalten. Seien Sie kurz und präzise.",
+    }
+
     def __init__(self, config: Config = None, params: Dictionary = None):
         super().init_pyxavi(config=config, params=params)
 
@@ -21,6 +29,15 @@ class GoogleSearch(PyXavi, Command):
             self.status_shortcuts = self._xparams.get("status_shortcuts")
         else:
             raise ValueError("Missing 'status_shortcuts' parameter in GoogleSearch initialization.")
+
+    def _get_instruction(self) -> str:
+        """
+        The system instruction of the search call, for the current language: the one in `chatbot.search_instruction`
+        or, if the config has none for it, the default one. What the call answers is shown on the screen as it is.
+        """
+        language = self._xparams.get("language")
+        configured = self._xconfig.get("chatbot.search_instruction." + str(language), None)
+        return str(configured).strip() if configured else self.DEFAULT_INSTRUCTIONS[language]
 
     def get_google_search_response_to_a_prompt(self, prompt: str) -> str:
         '''
@@ -46,13 +63,6 @@ class GoogleSearch(PyXavi, Command):
         #     self._xlog.warning("Language set to 'en-us', which is not expected. Defaulting to 'en'.")
         #     self._xparams.set('language', 'en')
 
-        instructions = {
-            "ca": f"Usa Google Search per obtenir la resposta. Sigues curt i precís.",
-            "es": f"Usa Google Search para obtener la respuesta. Sé breve y preciso.",
-            "en": f"Use Google Search to obtain the answer. Be brief and precise.",
-            "de": f"Verwenden Sie Google Search, um die Antwort zu erhalten. Seien Sie kurz und präzise.",
-        }
-
         tools = [
             # Grounding so it can use Google Search
             types.Tool(google_search=types.GoogleSearch())
@@ -62,7 +72,7 @@ class GoogleSearch(PyXavi, Command):
             model=self.model_name,
             contents=prompt,
             config=types.GenerateContentConfig(
-                system_instruction=instructions[self._xparams.get('language')],
+                system_instruction=self._get_instruction(),
                 tools=tools
             )
         )

@@ -11,6 +11,18 @@ class GoogleMaps(PyXavi, Command):
     model_name: str = None
     status_shortcuts: Status = None
 
+    # The instruction of the maps call, when `chatbot.maps_instruction.<language>` is not in the config.
+    DEFAULT_INSTRUCTIONS = {
+        "ca": "Usa Google Maps per obtenir la resposta sobre distàncies, rutes i localitzacions en el mapa. "
+                "Sigues curt i precís. Si necessites rebre una ubicació, demana les coordenades geogràfiques al usuari.",
+        "es": "Usa Google Maps para obtener la respuesta sobre distancias, rutas y localizaciones en el mapa. "
+                "Sé breve y preciso. Si necesitas recibir una ubicación, pide las coordenadas geográficas al usuario.",
+        "en": "Use Google Maps to obtain the answer about distances, routes, and locations on the map. "
+                "Be brief and precise. If you need to receive a location, ask the user for the geographic coordinates.",
+        "de": "Verwenden Sie Google Maps, um die Antwort zu Entfernungen, Routen und Standorten auf der Karte zu erhalten. "
+                "Seien Sie kurz und präzise. Wenn Sie einen Standort erhalten müssen, fragen Sie den Benutzer nach den geografischen Koordinaten.",
+    }
+
     def __init__(self, config: Config = None, params: Dictionary = None):
         super(GoogleMaps, self).init_pyxavi(config=config, params=params)
 
@@ -20,6 +32,15 @@ class GoogleMaps(PyXavi, Command):
             self.status_shortcuts = self._xparams.get("status_shortcuts")
         else:
             raise ValueError("Missing 'status_shortcuts' parameter in GoogleMaps initialization.")
+
+    def _get_instruction(self) -> str:
+        """
+        The system instruction of the maps call, for the current language: the one in `chatbot.maps_instruction`
+        or, if the config has none for it, the default one. What the call answers is shown on the screen as it is.
+        """
+        language = self._xparams.get("language")
+        configured = self._xconfig.get("chatbot.maps_instruction." + str(language), None)
+        return str(configured).strip() if configured else self.DEFAULT_INSTRUCTIONS[language]
 
     def get_google_maps_response_to_a_prompt(self, prompt: str) -> str:
         '''
@@ -40,17 +61,6 @@ class GoogleMaps(PyXavi, Command):
         self._xlog.debug(f"Getting Google Maps response for prompt: [{prompt}] using model [{self.model_name}] andlanguage [{self._xparams.get('language')}]")
         self.status_shortcuts.add_new_status_line(f"🔧 Google Maps: prompt: [{prompt}] using [{self.model_name}]")
 
-        instructions = {
-            "ca": "Usa Google Maps per obtenir la resposta sobre distàncies, rutes i localitzacions en el mapa."
-                    "Sigues curt i precís. Si necessites rebre una ubicació, demana les coordenades geogràfiques al usuari.",
-            "es": "Usa Google Maps para obtener la respuesta sobre distancias, rutas y localizaciones en el mapa."
-                    "Sé breve y preciso. Si necesitas recibir una ubicación, pide las coordenadas geográficas al usuario.",
-            "en": "Use Google Maps to obtain the answer about distances, routes, and locations on the map."
-                    "Be brief and precise. If you need to receive a location, ask the user for the geographic coordinates.",
-            "de": "Verwenden Sie Google Maps, um die Antwort zu Entfernungen, Routen und Standorten auf der Karte zu erhalten."
-                    "Seien Sie kurz und präzise. Wenn Sie einen Standort erhalten müssen, fragen Sie den Benutzer nach den geografischen Koordinaten.",
-        }
-
         tools = [
             # Grounding so it can use Google Maps
             types.Tool(google_maps=types.GoogleMaps())
@@ -60,7 +70,7 @@ class GoogleMaps(PyXavi, Command):
             model=self.model_name,
             contents=prompt,
             config=types.GenerateContentConfig(
-                system_instruction=instructions[self._xparams.get('language')],
+                system_instruction=self._get_instruction(),
                 tools=tools
             )
         )
