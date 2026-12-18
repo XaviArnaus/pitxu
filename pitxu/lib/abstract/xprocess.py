@@ -97,38 +97,28 @@ class Xprocess(PyXavi, Process, XprocessProtocol):
                     self.set_busy()
 
                 try:
-                    # Run the context-aware run_with_context() first
-                    self.run_with_context(self._xconfig, self._xlog, action, param)
-                except NotImplementedError as e:
-                    self._xlog.warning(f"🟠 NotImplementedError in Xprocess {self._PROCESS_NAME} run(). Will discard: {e}")
+                    self._handle_item(action, param)
+                except Exception as e:
+                    # An action that fails is that action's problem: the process goes on with the next one. If it died, its busy flag
+                    #   would stay up and Main, that waits for it to be idle, would wait for ever.
+                    self._xlog.error(f"🛑 The action [{action}] failed in Xprocess {self._PROCESS_NAME}, it goes on with the next one: "
+                                     f"{type(e).__name__}: {e}")
+                    self._xlog.error(full_stack())
+                    try:
+                        self._shared_memory.report_error_event()
+                    except Exception:
+                        pass
+                finally:
+                    # Removing the current action
+                    self._current_action = None
 
-                # Executes the own do() passing the context.
-                if action == XprocAction.DO:
-                    self.do(self._xconfig, self._xlog, param)
-                
-                # Initializes the model from within the Process.
-                # This is the only way to avoid Model Session issues
-                if action == XprocAction.INITIALIZE:
-                    self._log_debug("Performing the initialize() for process [" + self._PROCESS_NAME + "] from the SubProcess")
-                    self.initialize()
+                    # Finally, we mark this task as done
+                    self.mark_input_queue_task_as_done()
 
-                # We don't need to finish the subprocess from main explicitly, it will end when the job
-                #   is done or when we call join() from main.
-                # Still, we leave it so we have the tool for whatever other reason.
-                if action == XprocAction.FINISH:
-                    self._log_debug("Performing the finish() for process [" + self._PROCESS_NAME + "] from the SubProcess")
-                    self.finish()
-                
-                # Removing the current action
-                self._current_action = None
-                
-                # Finally, we mark this task as done
-                self.mark_input_queue_task_as_done()
-
-                # We're not busy anymore
-                # The initialization of the class should not be considered as busy.
-                if action != XprocAction.INITIALIZE:
-                    self.unset_busy()
+                    # We're not busy anymore
+                    # The initialization of the class should not be considered as busy.
+                    if action != XprocAction.INITIALIZE:
+                        self.unset_busy()
 
                 # FINISH is the last action of a process: leave the loop so the process ends by itself.
                 # Otherwise it would sit waiting on the queue until it gets terminated (or killed).
@@ -145,6 +135,31 @@ class Xprocess(PyXavi, Process, XprocessProtocol):
             self._xlog.error("🛑 Unexpected Error in Xprocess " + self._PROCESS_NAME + " run(): " + str(e))
             self._xlog.debug(full_stack())
     
+    def _handle_item(self, action: XprocAction, param: any):
+        """ What the process does for one item of its queue. """
+        try:
+            # Run the context-aware run_with_context() first
+            self.run_with_context(self._xconfig, self._xlog, action, param)
+        except NotImplementedError as e:
+            self._xlog.warning(f"🟠 NotImplementedError in Xprocess {self._PROCESS_NAME} run(). Will discard: {e}")
+
+        # Executes the own do() passing the context.
+        if action == XprocAction.DO:
+            self.do(self._xconfig, self._xlog, param)
+
+        # Initializes the model from within the Process.
+        # This is the only way to avoid Model Session issues
+        if action == XprocAction.INITIALIZE:
+            self._log_debug("Performing the initialize() for process [" + self._PROCESS_NAME + "] from the SubProcess")
+            self.initialize()
+
+        # We don't need to finish the subprocess from main explicitly, it will end when the job
+        #   is done or when we call join() from main.
+        # Still, we leave it so we have the tool for whatever other reason.
+        if action == XprocAction.FINISH:
+            self._log_debug("Performing the finish() for process [" + self._PROCESS_NAME + "] from the SubProcess")
+            self.finish()
+
     def mark_input_queue_task_as_done(self):
         try:
             self._queue.task_done()

@@ -1,0 +1,79 @@
+#!/bin/bash
+# Paints the RGB LED of the Client with `pinctrl`, for what happens when the application is not there to do it:
+#   while it starts (its imports take seconds on the Zero) and after it stops. The pins keep the state after this script ends.
+#   While the application runs, it owns the LED (StatusLed, gpio.leds in config/gpio.yaml); it takes over from this.
+#
+# Called by config/system/pitxu.service:
+#   ExecStartPre=-+/home/xavier/pitxu/bin/pitxu-led boot
+#   ExecStopPost=-+/home/xavier/pitxu/bin/pitxu-led stop
+#
+#   pitxu-led boot    the service is starting                      PITXU_LED_BOOT_COLOR (default: magenta)
+#   pitxu-led off     everything off
+#   pitxu-led error   red, still
+#   pitxu-led stop    the service stopped: off if it was a normal stop (a restart, a language change, a shutdown), red if not
+#                     (a crash, a signal, a timeout). Reads $SERVICE_RESULT, that systemd gives to ExecStopPost.
+#   pitxu-led red|green|blue|yellow|cyan|magenta|white   a colour, for trying
+#
+# The pins are the BCM numbers of the Whisplay HAT: red P22 = GPIO 25, green P18 = GPIO 24, blue P16 = GPIO 23. They have to be the
+#   ones of `gpio.leds.pins`. The LED is active-low: `dl` (drive low) lights a channel, `dh` (drive high) turns it off.
+#   Check it with `bin/led_test --pinctrl`.
+#
+# It never fails: a LED that cannot be painted is no reason to stop (or not to start) the service. It needs root to reach the pins
+#   (systemd runs it as root with the `+` of the lines above); by hand it asks for sudo.
+
+RED_PIN="${PITXU_LED_RED_PIN:-25}"
+GREEN_PIN="${PITXU_LED_GREEN_PIN:-24}"
+BLUE_PIN="${PITXU_LED_BLUE_PIN:-23}"
+BOOT_COLOR="${PITXU_LED_BOOT_COLOR:-magenta}"
+
+SUDO=""
+[ "$(id -u)" -ne 0 ] && SUDO="sudo"
+
+if ! command -v pinctrl >/dev/null 2>&1; then
+    echo "pitxu-led: pinctrl is not installed, the LED is not painted." >&2
+    exit 0
+fi
+
+# paint RED GREEN BLUE (1 = lit)
+paint() {
+    local pin value
+    for pin_and_value in "$RED_PIN:$1" "$GREEN_PIN:$2" "$BLUE_PIN:$3"; do
+        pin="${pin_and_value%%:*}"
+        value="${pin_and_value##*:}"
+        if [ "$value" = "1" ]; then
+            $SUDO pinctrl set "$pin" op dl 2>/dev/null
+        else
+            $SUDO pinctrl set "$pin" op dh 2>/dev/null
+        fi
+    done
+}
+
+colour() {
+    case "$1" in
+        red)     paint 1 0 0 ;;
+        green)   paint 0 1 0 ;;
+        blue)    paint 0 0 1 ;;
+        yellow)  paint 1 1 0 ;;
+        cyan)    paint 0 1 1 ;;
+        magenta) paint 1 0 1 ;;
+        white)   paint 1 1 1 ;;
+        *) echo "pitxu-led: [$1] is not a colour." >&2 ;;
+    esac
+}
+
+case "$1" in
+    boot)  colour "$BOOT_COLOR" ;;
+    off)   paint 0 0 0 ;;
+    error) paint 1 0 0 ;;
+    stop)
+        # Without the result (a manual call) it is a normal stop.
+        if [ -z "$SERVICE_RESULT" ] || [ "$SERVICE_RESULT" = "success" ]; then
+            paint 0 0 0
+        else
+            paint 1 0 0
+        fi
+        ;;
+    red|green|blue|yellow|cyan|magenta|white) colour "$1" ;;
+    *) echo "Usage: pitxu-led boot|off|error|stop|red|green|blue|yellow|cyan|magenta|white" >&2 ;;
+esac
+exit 0

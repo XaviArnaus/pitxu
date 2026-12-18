@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pitxu.lib.objects.function_call import FunctionCallHistory, FunctionCallPair
-from google.genai.chats import GenerateContentResponse
-from google.genai.types import FinishReason, GenerateContentResponseUsageMetadata
+
+# Only for the type hints: the library is heavy and the Client does not need it.
+if TYPE_CHECKING:
+    from google.genai.chats import GenerateContentResponse
+    from google.genai.types import FinishReason, GenerateContentResponseUsageMetadata
 
 from pitxu.lib.objects.communication import ChatbotAnswer
 from pitxu.lib.utils.text import Code, Text

@@ -1,4 +1,4 @@
-from pyxavi import Config, Dictionary, full_stack, dd
+from pyxavi import Config, Dictionary, full_stack
 
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.microservice.microservice_base import MicroserviceBase
@@ -8,10 +8,13 @@ from pitxu.lib.speech_to_text.speech_to_text import SpeechToTextException
 from pitxu.lib.hardware import NetworkReader, PowerReader, SystemReader
 
 from flask import Flask, request, current_app
+import asyncio
 import base64
 import sys, logging
 
 from pitxu.lib.utils.xtime import Xtime
+from pitxu.lib.microservice.turn_endpoints import TurnEndpoints
+from pitxu.lib.core.client_registry import ClientRegistry
 
 class Server(PyXavi, MicroserviceBase):
 
@@ -27,6 +30,10 @@ class Server(PyXavi, MicroserviceBase):
     support = None
 
     stt_samplerate: int = None
+
+    # The turns of the clients (public mode): the controller of Main and the event loop where it works.
+    remote_turns = None
+    main_event_loop = None
 
     VERBOSE_DEBUG: bool = False
     FLASK_LIB_LOG_LEVEL: int = logging.INFO
@@ -69,6 +76,11 @@ class Server(PyXavi, MicroserviceBase):
             else:
                 self._xlog.debug("Server: No STT samplerate provided in params or config, using default gathered from microphone input.")
         
+        # The turns of the clients. Only the public mode has them, and Main only gives them if it can.
+        if self._xconfig.get("app.execution_mode", "") == "public":
+            self.remote_turns = params.get("remote_turns") if params.key_exists("remote_turns") else None
+            self.main_event_loop = params.get("main_event_loop") if params.key_exists("main_event_loop") else None
+
         # Set the log levels for the Piper libraries based on the configuration
         self.FLASK_LIB_LOG_LEVEL = self._xconfig.get("libs_logger.flask.loglevel", self.FLASK_LIB_LOG_LEVEL)
         self._log_debug("Setting Server log level to: " + str(self.FLASK_LIB_LOG_LEVEL))
@@ -105,6 +117,25 @@ class Server(PyXavi, MicroserviceBase):
                 self.server.config['stt'] = Vosk(config=self._xconfig, params=self._xparams)
                 self.server.config['output_interaction'] = self.output_interaction
                 self.server.config['support'] = self.support
+
+        # The endpoints of the turns, with the token of every client. Without the registry nobody gets in.
+        if self._xconfig.get("app.execution_mode", "") == "public":
+            registry = ClientRegistry(self._xconfig.get("server.clients_file", "storage/clients.yaml"))
+            self.server.config['client_registry'] = registry
+            if self.remote_turns is not None and self.main_event_loop is not None:
+                loop = self.main_event_loop
+                self.server.config['turn_endpoints'] = TurnEndpoints(
+                    controller=self.remote_turns,
+                    registry=registry,
+                    run_in_loop=lambda coroutine, timeout: asyncio.run_coroutine_threadsafe(coroutine, loop).result(timeout),
+                    logger=self._xlog,
+                    announcements=self._xparams.get("client_announcements") if self._xparams.key_exists("client_announcements") else None)
+                self.server.config['remote_turns'] = self.remote_turns
+                if self._xparams.key_exists("client_announcements"):
+                    self.server.config['client_announcements'] = self._xparams.get("client_announcements")
+                if registry.is_empty():
+                    self._xlog.warning("🟠 The turns of the clients are available, but no client is registered: " +
+                                       "create one with `bin/pitxu generate_token <client_id>`.")
 
         # Start the server
         self.start_server()
@@ -186,6 +217,8 @@ class Server(PyXavi, MicroserviceBase):
                 "execution_mode": config.get("app.execution_mode", "?"),
                 "chatbot_name": config.get("chatbot.name", "?"),
                 "running_since": params.get("current_start_timestamp", "?"),
+                # False while Main is still initialising (a restarting Main answers /status before it is fully ready).
+                "ready": bool(params.get("ready", True)),
                 "uptime": Xtime.get_human_format_from_seconds(
                     Xtime.get_seconds_since(
                         params.get("current_start_timestamp", Xtime.current_time_str()))) \
@@ -222,7 +255,14 @@ class Server(PyXavi, MicroserviceBase):
             },
             "reports": {
                 "power_throttle": power_throttle if power_throttle is not None else "N/A"
-            }
+            },
+            # Who has the speech pipeline (only in the public mode): the client can tell why before asking for a turn.
+            "turn": current_app.config['remote_turns'].snapshot() if current_app.config.get('remote_turns') is not None else None,
+            # How many announcements of Main wait for a client (only the number: the text is behind the token, see /announcements).
+            "announcements": {
+                "pending": len(current_app.config['client_announcements'].pending())
+                           if current_app.config.get('client_announcements') is not None else 0
+            },
         }
     
     # Endpoint to receive an audio byte array to make it through the pipeline
@@ -244,7 +284,6 @@ class Server(PyXavi, MicroserviceBase):
 
         audio_data = request.json.get("data_bytes", None)
         audio_data_length = 0
-        dd(audio_data)
         if audio_data is not None:
             audio_data = base64.b64decode(audio_data)
             # audio_data = np.frombuffer(audio_data, dtype=np.int16)
@@ -428,6 +467,73 @@ class Server(PyXavi, MicroserviceBase):
                 "error": error
             }
         
+    # ------- The turns of the clients (public mode). See docs/client_turns.md. -------
+
+    @staticmethod
+    def _turn_response(result: tuple):
+        status, body = result
+        return body, status
+
+    @staticmethod
+    def _turn_endpoints() -> TurnEndpoints | None:
+        return current_app.config.get('turn_endpoints')
+
+    @server.route('/turn/start', methods=['POST'])
+    def turn_start():
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.start(request.headers, request.get_json(silent=True)))
+
+    @server.route('/turn/<turn_id>/audio', methods=['POST'])
+    def turn_audio(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.audio(request.headers, turn_id, request.get_json(silent=True)))
+
+    @server.route('/turn/<turn_id>/end', methods=['POST'])
+    def turn_end(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.end(request.headers, turn_id, request.get_json(silent=True)))
+
+    @server.route('/turn/<turn_id>/answer', methods=['GET'])
+    def turn_answer(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.answer(request.headers, turn_id))
+
+    @server.route('/turn/<turn_id>/tool_result', methods=['POST'])
+    def turn_tool_result(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.tool_result(request.headers, turn_id, request.get_json(silent=True)))
+
+    @server.route('/turn/<turn_id>/cancel', methods=['POST'])
+    def turn_cancel(turn_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.cancel(request.headers, turn_id))
+
+    @server.route('/announcements', methods=['GET'])
+    def announcements():
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.announcements(request.headers))
+
+    @server.route('/announcements/<announcement_id>/done', methods=['POST'])
+    def announcement_done(announcement_id):
+        endpoints = Server._turn_endpoints()
+        if endpoints is None:
+            return {"status": "error", "error": "turns_unavailable"}, 503
+        return Server._turn_response(endpoints.announcement_done(request.headers, announcement_id))
+
     @server.route('/synthesize', methods=['POST'])
     def synthesize():
         """
@@ -445,6 +551,14 @@ class Server(PyXavi, MicroserviceBase):
                 "status": "ko",
                 "error": "Local status mode. Limited functionality."
             }
+
+        # In the public mode the audio is only for the clients that have a token (the `server` mode is as it was).
+        if config.get("app.execution_mode", "") == "public":
+            registry = current_app.config.get('client_registry')
+            token = ClientRegistry.token_from_header(request.headers.get("Authorization"))
+            if registry is None or registry.verify(token) is None:
+                logger.warning("🟠 A /synthesize request with a missing or wrong token.")
+                return {"status": "error", "error": "unauthorized"}, 401
 
         from pitxu.lib.interaction.interaction import Interaction
 

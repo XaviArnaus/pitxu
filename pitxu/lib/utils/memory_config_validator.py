@@ -1,5 +1,6 @@
 from pyxavi import Config
 
+import copy
 import logging
 import numbers
 
@@ -8,11 +9,15 @@ class MemoryConfigValidator:
     """
     Checks the values of the memory (and database) settings.
 
-    A value that is not valid is reported in the log and replaced, in the config of this process, by its default:
-    a typo in a YAML file must not stop the application nor fail at the worst moment (the nightly consolidation).
+    A value that is not valid is reported in the log and replaced by its default: a typo in a YAML file must not
+    stop the application nor fail at the worst moment (the nightly consolidation).
     A setting that is not in the config is not an error: the code has its own default for it.
 
-    Every process has its own copy of the config, so every process runs this (`Memory` does it once per config).
+    A Config is never changed once it exists. So:
+      - `validate()` only reports.
+      - `sanitized()` reports and gives the Config to use: the same one when everything is valid, or a new one with the
+        defaults in place of what was not. It is called once, at load time (`runner.initialize()`), before any
+        other class gets the Config. Every process has its own copy of it, and takes it from there.
     """
 
     @staticmethod
@@ -78,7 +83,7 @@ class MemoryConfigValidator:
             ("reminders.screen_hold_seconds", 5, "a number of seconds, 0 or more", lambda v: number(v) and v >= 0),
             ("reminders.late_after_minutes", 2, "a number of minutes, 0 or more", lambda v: number(v) and v >= 0),
             ("reminders.very_old_after_hours", 24, "a number of hours above 0", lambda v: number(v) and v > 0),
-            ("chatbot.memory_autonomy", True, "True or False", boolean),
+            ("reminders.client_max_age_hours", 24, "a number of hours above 0", lambda v: number(v) and v > 0),            ("chatbot.memory_autonomy", True, "True or False", boolean),
             ("database.sqlite.auto_migrate", True, "True or False", boolean),
             ("database.sqlite.backups_keep", 5, "an integer, 1 or more", lambda v: integer(v) and v >= 1),
             ("database.sqlite.wal", True, "True or False", boolean),
@@ -91,9 +96,36 @@ class MemoryConfigValidator:
     @classmethod
     def validate(cls, config: Config, logger: logging.Logger = None) -> list[str]:
         """
-        Replaces what is not valid by the default, and returns the messages (also logged as warnings).
+        Checks the settings and returns the messages (also logged as warnings). The Config is not changed.
         """
+        return cls._inspect(config, logger)[0]
+
+    @classmethod
+    def sanitized(cls, config: Config, logger: logging.Logger = None) -> Config:
+        """
+        The Config to use: the given one if all is valid, otherwise a new one where what was not valid has its default.
+        The messages are logged as warnings. The given Config is not changed.
+        """
+        _, replacements = cls._inspect(config, logger)
+        if not replacements:
+            return config
+        content = copy.deepcopy(config.get_all())
+        for key, value in replacements.items():
+            node, parts = content, key.split(".")
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = value
+        return Config(params=content)
+
+    @classmethod
+    def _inspect(cls, config: Config, logger: logging.Logger = None) -> tuple[list[str], dict]:
+        """ (messages, replacements): what is wrong, and the values (by dotted key) that would replace what can be replaced. """
         messages = []
+        replacements = {}
+
+        def effective(key: str):
+            """ What the setting is once the replacements are in. """
+            return replacements[key] if key in replacements else config.get(key)
 
         def report(message: str):
             messages.append(message)
@@ -105,14 +137,14 @@ class MemoryConfigValidator:
             if value is None or is_valid(value):
                 continue
             report(f"[{key}] is {value!r}, it must be {description}. Using the default: {default!r}.")
-            config.set(key, default)
+            replacements[key] = default
 
         supported = config.get("app.supported_languages") or []
         fallback_language = "en" if "en" in supported or not supported else supported[0]
         legacy = config.get("memory.legacy_entries_language")
         if legacy is not None and supported and legacy not in supported:
             report(f"[memory.legacy_entries_language] is {legacy!r}, it must be one of {supported}. Using {fallback_language!r}.")
-            config.set("memory.legacy_entries_language", fallback_language)
+            replacements["memory.legacy_entries_language"] = fallback_language
 
         # Settings that moved: the old ones are not read any more.
         for old_key, new_key in (("memory.consolidation.hour", "night_tasks.hour"),
@@ -128,16 +160,16 @@ class MemoryConfigValidator:
                 report(f"[{key}] must be a text with a %s where the data goes. It will not work until it is fixed.")
 
         # The reminders: "very old" must come after "late", otherwise nothing is just late.
-        late = config.get("reminders.late_after_minutes")
-        very_old = config.get("reminders.very_old_after_hours")
+        late = effective("reminders.late_after_minutes")
+        very_old = effective("reminders.very_old_after_hours")
         if cls._is_number(late) and cls._is_number(very_old) and late >= very_old * 60:
             report(f"[reminders.late_after_minutes] is {late} and [reminders.very_old_after_hours] is {very_old}: "
                    "a reminder is very old before it is late, so the late wording is never used.")
 
-        close_timeout = config.get("memory.summarization.close_timeout_seconds")
+        close_timeout = effective("memory.summarization.close_timeout_seconds")
         if close_timeout is not None and cls._is_number(close_timeout) and close_timeout > cls.SYSTEMD_STOP_TIMEOUT_SECONDS - 20:
             report(f"[memory.summarization.close_timeout_seconds] is {close_timeout}: it leaves less than 20 seconds of the "
                    f"{cls.SYSTEMD_STOP_TIMEOUT_SECONDS} that systemd gives to stop. The summary may be cut, "
                    "and then it is kept for the nightly consolidation.")
 
-        return messages
+        return messages, replacements

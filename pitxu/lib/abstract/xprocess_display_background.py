@@ -35,13 +35,22 @@ class XprocessDisplayBackground(Xprocess):
         
         # Show the networking effect. Every display decides what it is.
         if action == XprocAction.NETWORKING:
-            self.show_networking()
+            if isinstance(param, dict) and param.get("with_animation", True) is False:
+                self.show_networking(with_animation=False)
+            else:
+                self.show_networking()
         
         if action == XprocAction.INTERACTION_HOLDING_PERCENTAGE and param != "":
             self.interaction_holding_percentage(int(param))
 
         if action == XprocAction.INTERACTION_HOLDING_PERCENTAGE_END:
             self.interaction_holding_percentage_end()
+
+        if action == XprocAction.LISTENING_STARTED:
+            self.listening_started()
+
+        if action == XprocAction.LISTENING_ENDED:
+            self.listening_ended()
         
         # Clears the background screen only
         if action == XprocAction.BACKGROUND_CLEAR or action == XprocAction.SOFT_CLEAR:
@@ -84,7 +93,7 @@ class XprocessDisplayBackground(Xprocess):
     def show_speaking(self):
         raise NotImplementedError("show_speaking() must be implemented in Display Background subclasses.")
     
-    def show_networking(self):
+    def show_networking(self, with_animation: bool = True):
         raise NotImplementedError("show_networking() must be implemented in Display Background subclasses.")
 
     def show(self, text: str):
@@ -98,6 +107,13 @@ class XprocessDisplayBackground(Xprocess):
 
     def interaction_holding_percentage_end(self):
         # Let's not affect the other displays currently implemented.
+        pass
+
+    def listening_started(self):
+        # Only the displays that have a listening state show it.
+        pass
+
+    def listening_ended(self):
         pass
 
     # ------- Communication with Flags ---------

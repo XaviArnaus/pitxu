@@ -45,6 +45,13 @@ class SystemNetwork(PyXavi, Command):
 
         try:
             log.info(f"⚙️ Showing local network IP on Foreground Display: {value}")
+            if not isinstance(value, str) or not value or value.startswith("Error"):
+                # No address (no connection): never show the error text as if it were an address.
+                interaction.show_arbitrary_text_on_foreground_while_speaking(
+                    icon="❓",
+                    text="Unknown",
+                    font_size=interaction.get_canvas_from_foreground_display().FONT_SIZE_HUGE)
+                return
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="🌐",
                 text=value,

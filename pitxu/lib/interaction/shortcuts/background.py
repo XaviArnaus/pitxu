@@ -19,16 +19,20 @@ class Background(ShortcutBase):
     
     # --------- (Proxy) Functions to trigger interactions ---------
     
-    def show_networking(self):
+    def show_networking(self, with_animation: bool = True):
         """
         Triggers a "networking" interaction on the background display.
 
         This needs the SHARED_NETWORK_BUSY flag to be set by the Communication/Main process.
+        `with_animation` False asks for the effect alone, without the animation that goes with it (the thinking emoji).
         """
 
         self._log_debug("🤖 Triggering networking interaction on background display.")
 
-        self.process_pool.send(self.get_queue(), XprocAction.NETWORKING)
+        if with_animation:
+            self.process_pool.send(self.get_queue(), XprocAction.NETWORKING)
+        else:
+            self.process_pool.send(self.get_queue(), XprocAction.NETWORKING, {"with_animation": False})
     
     def show_interaction_holding_percentage(self, percentage: int):
         """
@@ -43,6 +47,16 @@ class Background(ShortcutBase):
     def end_interaction_holding_percentage(self):
         self._log_debug("🚥 Ending interaction holding percentage on background display")
         self.process_pool.send(self.get_queue(), XprocAction.INTERACTION_HOLDING_PERCENTAGE_END)
+
+    def show_listening(self):
+        """ The microphone is open for the user: the display shows that Pitxu listens (the displays that have nothing for it ignore it). """
+        self._log_debug("👂 Showing the listening state on background display")
+        self.process_pool.send(self.get_queue(), XprocAction.LISTENING_STARTED)
+
+    def end_listening(self):
+        """ The turn ended without the thinking state taking the place of the listening one. """
+        self._log_debug("👂 Ending the listening state on background display")
+        self.process_pool.send(self.get_queue(), XprocAction.LISTENING_ENDED)
 
 
     # --------- (Proxy) Functions to clear screens ---------

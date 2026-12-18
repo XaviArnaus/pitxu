@@ -42,8 +42,31 @@ class SpeakerLevelMeter:
         self._cond = threading.Condition()
         self._closed = False
         self._thread: threading.Thread = None
+        self._failing = False
+
+    def _failed(self, what: str, error: Exception):
+        """ The mouth is a decoration: its failures are said (once per streak) and never reach the speech or kill the thread. """
+        if not self._failing and self._log is not None:
+            try:
+                self._log(f"SpeakerLevelMeter could not {what} ({type(error).__name__}: {error}), the mouth may not follow the audio.")
+            except Exception:
+                pass
+        self._failing = True
+
+    def _safe_publish(self, level: float):
+        try:
+            self._publish(level)
+            self._failing = False
+        except Exception as e:
+            self._failed("publish the level", e)
 
     def feed(self, samples: np.ndarray, sample_rate: int):
+        try:
+            self._feed(samples, sample_rate)
+        except Exception as e:
+            self._failed("measure the audio", e)
+
+    def _feed(self, samples: np.ndarray, sample_rate: int):
         n = max(1, int(sample_rate * self._slice))
         usable = len(samples) // n * n
         if usable == 0:
@@ -92,7 +115,7 @@ class SpeakerLevelMeter:
             self._schedule.clear()
             self._scheduled_until = 0.0
             self._smoothed = 0.0
-        self._publish(0.0)
+        self._safe_publish(0.0)
 
     def close(self):
         with self._cond:
@@ -116,4 +139,4 @@ class SpeakerLevelMeter:
                 level = self._schedule.popleft()[1]
                 while self._schedule and self._schedule[0][0] <= time.monotonic():
                     level = self._schedule.popleft()[1]
-            self._publish(level)
+            self._safe_publish(level)

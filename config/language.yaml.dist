@@ -63,6 +63,29 @@ language:
     es: "Hasta la próxima! Adiós"
     en: "See you next time! Goodbye!"
     de: "Bis zum nächsten Mal! Auf Wiedersehen!"
+  # What is said right before the device shuts down, reboots or restarts the application (nothing is said without a sentence)
+  power_notice:
+    shutdown:
+      ca: "M'aturo. Fins aviat!"
+      es: "Me apago. ¡Hasta pronto!"
+      en: "Shutting down. See you soon!"
+      de: "Ich fahre herunter. Bis bald!"
+    reboot:
+      ca: "Reinicio el dispositiu. Torno de seguida."
+      es: "Reinicio el dispositivo. Vuelvo enseguida."
+      en: "Rebooting the device. Back in a moment."
+      de: "Ich starte das Gerät neu. Gleich bin ich wieder da."
+    restart:
+      ca: "Reinicio l'aplicació. Torno de seguida."
+      es: "Reinicio la aplicación. Vuelvo enseguida."
+      en: "Restarting the application. Back in a moment."
+      de: "Ich starte die Anwendung neu. Gleich bin ich wieder da."
+    # Said (in the language that is still the current one) before the application restarts to apply a new language.
+    language:
+      ca: "Canvio l'idioma. Torno de seguida."
+      es: "Cambio el idioma. Vuelvo enseguida."
+      en: "Changing the language. Back in a moment."
+      de: "Ich wechsle die Sprache. Gleich bin ich wieder da."
   general_error:
     ca: "Ho sento, ha hagut un error inesperat."
     es: "Lo siento, ha habido un error inesperado."
@@ -113,6 +136,38 @@ language:
     es: "No puedo conectar con el servidor."
     en: "I can't connect to the server."
     de: "Ich kann keine Verbindung zum Server herstellen."
+  # What the Client tells when a turn with the server goes wrong. Every language needs every key.
+  client_turn:
+    busy:
+      ca: "Ara estic ocupat. Torna-ho a provar d'aquí un moment."
+      es: "Ahora estoy ocupado. Inténtalo de nuevo en un momento."
+      en: "I'm busy right now. Try again in a moment."
+      de: "Ich bin gerade beschäftigt. Versuche es gleich noch einmal."
+    another_client:
+      ca: "Un altre dispositiu està parlant amb mi."
+      es: "Otro dispositivo está hablando conmigo."
+      en: "Another device is talking to me."
+      de: "Ein anderes Gerät spricht gerade mit mir."
+    unauthorized:
+      ca: "El servidor no accepta aquest dispositiu."
+      es: "El servidor no acepta este dispositivo."
+      en: "The server does not accept this device."
+      de: "Der Server akzeptiert dieses Gerät nicht."
+    no_credentials:
+      ca: "Falta el testimoni d'aquest dispositiu."
+      es: "Falta el token de este dispositivo."
+      en: "This device has no token."
+      de: "Diesem Gerät fehlt das Token."
+    network_slow:
+      ca: "La xarxa és massa lenta."
+      es: "La red es demasiado lenta."
+      en: "The network is too slow."
+      de: "Das Netzwerk ist zu langsam."
+    failed:
+      ca: "Alguna cosa ha anat malament."
+      es: "Algo ha salido mal."
+      en: "Something went wrong."
+      de: "Etwas ist schiefgelaufen."
   languages_per_language:
     ca:
       en: "anglès"

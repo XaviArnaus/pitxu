@@ -97,7 +97,7 @@ class PlumbingTests(unittest.TestCase):
         animations = read_file(os.path.join(REPO, "pitxu/lib/abstract/xprocess_display_animations.py"))
         self.assertIn("self.show_animation_while_announcing(param)", animations)
         self.assertIn("Ignoring it", animations[animations.index("def show_animation_while_announcing"):][:300])
-        lcd = read_file(os.path.join(REPO, "pitxu/lib/dsi_lcd/dsi_lcd.py"))
+        lcd = read_file(os.path.join(REPO, "pitxu/lib/abstract/base_lcd.py"))
         self.assertIn("self.visualizer.arbitrary_text_while_announcing(param)", lcd)
         self.assertIn("self.visualizer.animation_while_announcing(param)", lcd)
 

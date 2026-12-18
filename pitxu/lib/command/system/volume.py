@@ -32,6 +32,23 @@ class SystemVolume(PyXavi, Command):
             self._xlog.warning("SystemVolume did not receive the shared DeviceMonitor, creating its own.")
             self._monitor = DeviceMonitor(config=self._xconfig, params=self._xparams)
 
+    @staticmethod
+    def _is_unknown(value) -> bool:
+        """ The device could not read it: no value, "unknown" or the -1 of the tools. Never shown as a number. """
+        if value is None or value == "unknown":
+            return True
+        try:
+            return float(value) < 0
+        except (TypeError, ValueError):
+            return False
+
+    def _show_unknown(self, log: logging, interaction: Interaction, icon_of: str) -> None:
+        log.info(f"❓ {icon_of} is unknown on this device: showing it as such.")
+        interaction.show_arbitrary_text_on_foreground_while_speaking(
+            icon="❓",
+            text="Unknown",
+            font_size=interaction.get_canvas_from_foreground_display().FONT_SIZE_HUGE)
+
     def get_local_system_speaker_volume_level(self) -> int:
         '''
         Get the local system speaker volume level.
@@ -95,6 +112,8 @@ class SystemVolume(PyXavi, Command):
         try:
             # New approach, using the existing display instance via main
             log.info(f"🔊 Showing speaker volume level on Foreground display: [{value}]")
+            if self._is_unknown(value):
+                return self._show_unknown(log, interaction, "The speaker volume")
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="🔊",
                 text=f"{value} %",
@@ -115,6 +134,8 @@ class SystemVolume(PyXavi, Command):
 
             # New approach, using the existing display instance via main
             log.info(f"🔊 Showing speaker mute status on Foreground display: [{value}]")
+            if self._is_unknown(value):
+                return self._show_unknown(log, interaction, "The speaker mute status")
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="🔇" if value == self.MUTED or value == True else "🔈",
                 font_size=interaction.get_canvas_from_foreground_display().FONT_SIZE_HUGE)
@@ -136,9 +157,10 @@ class SystemVolume(PyXavi, Command):
         Get the local system microphone mute status.
 
         Returns:
-            bool: True if the local system microphone is muted, False otherwise
+            bool | int: True if the local system microphone is muted, False otherwise, -1 if unknown
         '''
-        return self._monitor.get_mic_muted() is True
+        muted = self._monitor.get_mic_muted()
+        return self.UNKNOWN if muted is None else muted
 
     def set_local_system_microphone_volume_level(self, volume: int) -> int:
         '''
@@ -160,8 +182,15 @@ class SystemVolume(PyXavi, Command):
             mute (bool): True to mute the system, False to unmute
         Returns:
             str: "muted" if the system is muted, "unmuted" otherwise
+        Returns -1 if the operation could not be performed.
         '''
-        return self.MUTED if self._monitor.set_mic_muted(mute) is True else self.UNMUTED
+        muted = self._monitor.set_mic_muted(mute)
+        if muted is True:
+            return self.MUTED
+        if muted is False:
+            return self.UNMUTED
+        self._xlog.warning("The microphone could not be muted or unmuted.")
+        return self.UNKNOWN
 
     def callback_microphone_volume_level(self, log: logging, interaction: Interaction, value: any, args: dict = None) -> None:
         """
@@ -175,6 +204,8 @@ class SystemVolume(PyXavi, Command):
         try:
             # New approach, using the existing display instance via main
             log.info(f"🎤 Showing microphone volume level on Foreground display: [{value}]")
+            if self._is_unknown(value):
+                return self._show_unknown(log, interaction, "The microphone volume")
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="🎤",
                 text=f"{value} %",
@@ -195,6 +226,8 @@ class SystemVolume(PyXavi, Command):
 
             # New approach, using the existing display instance via main
             log.info(f"🎤 Showing microphone mute status on Foreground display: [{value}]")
+            if self._is_unknown(value):
+                return self._show_unknown(log, interaction, "The microphone mute status")
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="❌" if value == self.MUTED or value == True else "🎤",
                 text="Muted" if value == self.MUTED or value == True else "Unmuted",

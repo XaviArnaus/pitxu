@@ -7,6 +7,15 @@ gpio:
   buttons:
     # [Bool] Ignores GPIO hardware and uses Pyinput module to simulate button presses from the keyboard.
     mock: True
+    # [Bool] Real buttons only. Default for every button, that can override it with its own `pull_up`.
+    #   True: the pin is pulled up and a press pulls it low (usual wiring).
+    #   False: the pin rests low and a press makes it high (PiSugar Whisplay HAT). If the log says
+    #   "pressed right now: True" without touching the button, this is the opposite of what it should be.
+    pull_up: True
+    # [Float] Real buttons only. Default for every button, that can override it with its own `bounce_time`. Seconds in which
+    #   the changes of the pin after the first one are ignored: the contacts of a cheap button bounce, and one press can be
+    #   several events (the log then shows many "PRESSED" within milliseconds). Unset or 0: no debounce. 0.05 is a good start.
+    # bounce_time: 0.05
     # Real buttons only. gpiozero tells about a press with an event, but on some starts the events never arrive
     #   (the pin reads fine). The poll reads the pin itself and covers a press whose event did not arrive.
     poll_fallback:
@@ -25,7 +34,11 @@ gpio:
       - name: WAKE_UP
         pin: 17
         mocked_as: "space"
-  
+        # [Bool] Optional. Overrides `gpio.buttons.pull_up` for this button only.
+        # pull_up: True
+        # [Float] Optional. Overrides `gpio.buttons.bounce_time` for this button only.
+        # bounce_time: 0.05
+
   # Fan definition
   fans:
     # [Bool] Ignores GPIO hardware and uses Pyinput module to simulate fan state changes from the keyboard.
@@ -77,3 +90,50 @@ gpio:
       threshold_75: 80
     # [String] Path to the CPU temperature sensor. By default, it is set to the common path for Raspberry Pi, but it may vary depending on the hardware.
     sensor_file: "/sys/class/thermal/thermal_zone0/temp"
+
+  # Status LED: the RGB LED of the device (the Whisplay HAT of the Client has one) tells in one look how the application is.
+  # Without PWM: every channel is on or off, so the colours are red, green, blue and their mixes (yellow, cyan, magenta, white).
+  # Before the application starts and after it stops systemd paints it (bin/pitxu-led, config/system/pitxu.service).
+  leds:
+    # [Bool] Drive the LED. Only the Client has one: off by default.
+    enabled: False
+    # [Bool] Ignores the hardware and writes what it would show in the log. Needs `gpio.mock` too, as the rest of the families.
+    mock: True
+    # [Dict] BCM numbers of the channels. Whisplay: red P22 = GPIO 25, green P18 = GPIO 24, blue P16 = GPIO 23.
+    pins:
+      red: 25
+      green: 24
+      blue: 23
+    # [Bool] False: a pin driven LOW lights the channel (Whisplay, common anode). True: HIGH lights it.
+    active_high: False
+    # [Dict] Seconds of a blink.
+    blink:
+      on_seconds: 0.5
+      off_seconds: 0.5
+    # [Bool] The `ok` state is off while the display is in idle mode (it goes dim after a while), so the LED does not shine all
+    #   night. The other states are always shown, and then stand out. False: the LED keeps the `ok` colour also in idle mode.
+    off_when_idle: False
+    # [Float] How long the LED shows `error` once a part reports one (the ones that fail and recover by themselves).
+    error_seconds: 10
+    # [Dict] What every state looks like. The winner is the first of this list that is on: closing_failed, closing, error,
+    #   connection, starting, restarting, chatbot, network; `ok` when none is. Colour: red, green, blue, yellow, cyan, magenta, white (or three 0 and 1,
+    #   like [1, 0, 1]). Mode: still, blink or off. What is not here has the value of this example.
+    states:
+      # A part failed and recovered. Also, the application is not what it should.
+      error: {color: red, mode: blink}
+      # The calls to Main fail (the connection health is above 0).
+      connection: {color: blue, mode: blink}
+      # The application loads, until the greeting is said.
+      starting: {color: magenta, mode: blink}
+      # Main restarts on purpose (a language change) and the device waits for it.
+      restarting: {color: magenta, mode: blink}
+      # The application closes. If it blinks and does not end, the closing is stuck (systemd ends it after its timeout, in red).
+      closing: {color: magenta, mode: blink}
+      # A step of the closing failed. The application goes on closing and leaves with exit code 2.
+      closing_failed: {color: red, mode: blink}
+      # The chatbot works on the answer.
+      chatbot: {color: green, mode: blink}
+      # The network works (the audio, the voice): still, as when idle. Only the chatbot blinks. Use `blink` to follow the network too.
+      network: {color: green, mode: still}
+      # Nothing of the above.
+      ok: {color: green, mode: still}

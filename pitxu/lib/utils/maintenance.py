@@ -119,10 +119,21 @@ class Maintenance(PyXavi):
         """
         self._process_pids_provider = provider
     
+    def set_status_listener(self, listener: callable) -> None:
+        """ Sets a callable that gets what `/status` of the server said, every time it is asked (the Client uses it to learn of announcements). """
+        self._status_listener = listener
+
+    _status_listener = None
+
     def is_pitxu_server_alive(self) -> bool:
         try:
             status = self._client.status()
             if status and status.get("status") == "ok":
+                if self._status_listener is not None:
+                    try:
+                        self._status_listener(status)
+                    except Exception as e:
+                        self._xlog.error(f"Error in the listener of the status of the Pitxu server: {e}")
                 return True
             else:
                 return False
@@ -436,16 +447,6 @@ class Maintenance(PyXavi):
                 self._xlog.info(f"⚙️  Old lists file: {stats}")
         except Exception as e:
             self._xlog.error(f"⚙️  Error moving the old lists into the database (the file is kept): {e}")
-
-    def validate_memory_config(self):
-        '''
-        Reports in the log the settings of the memory and the database that are not valid, and replaces them by their defaults.
-        '''
-        try:
-            from pitxu.lib.utils.memory_config_validator import MemoryConfigValidator
-            MemoryConfigValidator.validate(self._xconfig, self._xlog)
-        except Exception as e:
-            self._xlog.error(f"⚙️  Error validating the memory config: {e}")
 
     def release_in_flight_conversations(self):
         '''

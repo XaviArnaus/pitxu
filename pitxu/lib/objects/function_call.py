@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pyxavi import dd, full_stack
-from google.genai.chats import GenerateContentResponse
+
+# Only for the type hints: the library is heavy and the Client does not need it.
+if TYPE_CHECKING:
+    from google.genai.chats import GenerateContentResponse
 
 class FunctionCallHistory:
     """

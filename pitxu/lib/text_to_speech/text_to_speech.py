@@ -3,17 +3,21 @@ from pyxavi import Config
 from pitxu.lib.abstract.xprocess import Xprocess
 from pitxu.lib.objects import XprocAction
 from pitxu.lib.microservice.client import Client
+import numpy as np
 import sounddevice
 import logging
 import time
 
-from definitions import SHARED_CHATBOT_BUSY, SHARED_SPEAKER_BUSY, SHARED_NETWORK_BUSY, SHARED_SPEECH_INTERRUPT_REQUESTED
+from pitxu.lib.text_to_speech.speaker_level_meter import SpeakerLevelMeter
+from definitions import SHARED_CHATBOT_BUSY, SHARED_SPEAKER_BUSY, SHARED_NETWORK_BUSY, SHARED_SPEECH_INTERRUPT_REQUESTED, SHARED_SPEAKER_LEVEL
 
 class TextToSpeech(Xprocess):
 
     _client: Client = None
     _output_stream: sounddevice.OutputStream = None
     _last_gathered_audio: bytes = None
+    # Optional VU meter: publishes the level of the audio being played to drive the speaking animation (same as Piper does).
+    _level_meter: SpeakerLevelMeter = None
 
     DEFAULT_SAMPLERATE: int = 22050
 
@@ -31,8 +35,58 @@ class TextToSpeech(Xprocess):
             channels=1,
             dtype='int16'
         )
-    
+        self._level_meter = self._create_level_meter()
+
+    def _create_level_meter(self) -> SpeakerLevelMeter | None:
+        """
+        The VU meter of the speaking animation, built like the one of Piper (same config: `text-to-speech.vu.*`).
+        Only when the animation is asked to follow the audio (`speaking_animation: vu`) and there is real audio to measure.
+        It is a nicety: if it can not be made, the speech goes on and the animation loops.
+        """
+        if self._xconfig.get("text-to-speech.speaking_animation", "loop") != "vu" or self._xconfig.get("text-to-speech.mock", True):
+            return None
+        try:
+            # The level is published in a shared value.
+            self._shared_memory.initialize_existing_shared_memory_values()
+            vu_config = "text-to-speech.vu."
+            meter = SpeakerLevelMeter(
+                publish=lambda level: self._shared_memory.write_shared_memory_value(SHARED_SPEAKER_LEVEL, level),
+                slice_seconds=self._xconfig.get(vu_config + "slice_seconds", 0.03),
+                floor_db=self._xconfig.get(vu_config + "floor_db", -45.0),
+                ceil_db=self._xconfig.get(vu_config + "ceil_db", -8.0),
+                attack=self._xconfig.get(vu_config + "attack", 0.7),
+                release=self._xconfig.get(vu_config + "release", 0.4),
+                latency_offset=float(self._output_stream.latency) + self._xconfig.get(vu_config + "latency_offset", 0.0),
+                log=self._xlog.info if self._xconfig.get(vu_config + "log_levels", True) else None
+            )
+            self._xlog.info("Speaker level meter enabled for the speaking animation")
+            return meter
+        except Exception as e:
+            self._xlog.warning(f"🟠 The speaker level meter could not be created, the speaking animation will loop: {e}")
+            return None
+
+    def _feed_level_meter(self, audio: bytes):
+        """ Schedules the levels of the audio that is about to be played (non blocking). Never gets in the way of the speech. """
+        if self._level_meter is None:
+            return
+        try:
+            usable = len(audio) // 2 * 2
+            self._level_meter.feed(np.frombuffer(audio[:usable], dtype=np.int16), self.DEFAULT_SAMPLERATE)
+        except Exception as e:
+            self._log_debug(f"Could not feed the speaker level meter: {e}")
+
+    def _stop_level_meter(self):
+        """ The stream has drained (or was cut): bars back to zero, and the levels not played are dropped. """
+        if self._level_meter is None:
+            return
+        try:
+            self._level_meter.stop()
+        except Exception as e:
+            self._log_debug(f"Could not stop the speaker level meter: {e}")
+
     def finish(self):
+        if self._level_meter is not None:
+            self._level_meter.close()
         self._xlog.debug("Closing output stream")
         if self._output_stream is not None:
             self._output_stream.close()
@@ -61,20 +115,28 @@ class TextToSpeech(Xprocess):
         else:
             self._log_debug("Getting audio data from the server")
 
+            # What an earlier answer left must never be played for this one if the server does not give the voice.
+            self._last_gathered_audio = b""
             self.set_communication_busy()
+            try:
+                audio_data = self._client.synthesize(text=text)
+                audio_bytes = audio_data.get("audio_bytes", b"")
+                sample_rate = audio_data.get("sample_rate", self.DEFAULT_SAMPLERATE)
 
-            audio_data = self._client.synthesize(text=text)
-            audio_bytes = audio_data.get("audio_bytes", b"")
-            sample_rate = audio_data.get("sample_rate", self.DEFAULT_SAMPLERATE)
-
-            self._last_gathered_audio = audio_bytes
-
-            self.unset_communication_busy()
+                self._last_gathered_audio = audio_bytes
+            finally:
+                # The turn waits for this flag: a failure that left it up would leave the device waiting for ever.
+                self.unset_communication_busy()
     
     def write_audio_to_output_stream(self):
 
         # An old request (a press that came too late for the previous speech) must never cut this one.
         self.write_shared_memory_flag(SHARED_SPEECH_INTERRUPT_REQUESTED, False)
+
+        if not self._xconfig.get("text-to-speech.mock", True) and (self._last_gathered_audio is None or len(self._last_gathered_audio) == 0):
+            # The voice could not be gathered (the server did not answer): nothing to play, the answer is shown only.
+            self._xlog.warning("🟠 There is no audio to play: the voice of this answer could not be gathered.")
+            return
 
         if self._xconfig.get("text-to-speech.mock", True):
             self._xlog.warning("Mocking TTS by Config. It would be playing [" + str(len(self._last_gathered_audio)) + "] bytes of audio.")
@@ -96,6 +158,8 @@ class TextToSpeech(Xprocess):
             slice_bytes = int(self.DEFAULT_SAMPLERATE * float(self._xconfig.get("text-to-speech.interrupt_slice_seconds", 0.1))) * 2
             step = slice_bytes if slice_bytes > 0 else len(self._last_gathered_audio)
             interrupted = False
+            # The levels are scheduled on the wall clock as if the audio started playing now: it stays right before the writes.
+            self._feed_level_meter(self._last_gathered_audio)
             for start in range(0, len(self._last_gathered_audio), max(step, 1)):
                 if self._is_speech_interrupt_requested():
                     interrupted = True
@@ -113,6 +177,7 @@ class TextToSpeech(Xprocess):
                 self._log_debug("All audio chunks processed, stopping output stream")
                 self._output_stream.stop()
 
+            self._stop_level_meter()
             self.unset_speaking_busy()
 
         # Done, interrupted or not: the request is consumed.

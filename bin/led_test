@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+Hardware check of the RGB LED of the Whisplay HAT, before anything of Pitxu drives it.
+
+It answers three questions, one colour at a time, that the code of the LED will rely on:
+  1. Which pin is which channel (the vendor driver says: red P22 = GPIO 25, green P18 = GPIO 24, blue P16 = GPIO 23).
+  2. The polarity: the LED is active-low (a pin driven LOW is on). With `active_high=False` a colour "on" must light it.
+  3. The blinking and the combinations that the states will use (yellow = red + green: the colour of "starting").
+
+Run it with Pitxu stopped (it owns the pins otherwise): `sudo systemctl stop pitxu`, and from the folder of the project:
+
+    poetry run python bin/led_test                  gpiozero, the way the application will drive it
+    poetry run python bin/led_test --pinctrl        `pinctrl`, the way systemd will paint it before and after the application
+    poetry run python bin/led_test --pins 25 24 23  other pins (red green blue), in BCM numbers
+
+Watch the LED and say what you see; the script only drives it and prints what it is doing.
+"""
+import argparse
+import shutil
+import subprocess
+import sys
+import time
+
+RED, GREEN, BLUE = 25, 24, 23
+
+# (what it is told, colour as (red, green, blue))
+STEPS = [
+    ("RED still", (1, 0, 0)),
+    ("GREEN still", (0, 1, 0)),
+    ("BLUE still", (0, 0, 1)),
+    ("YELLOW still (red + green): the colour of starting", (1, 1, 0)),
+    ("OFF", (0, 0, 0)),
+]
+
+
+def with_gpiozero(pins: tuple[int, int, int], seconds: float):
+    from gpiozero import RGBLED
+
+    # No PWM: the states only need the three channels on or off. Active-low: the pin LOW is the light on.
+    led = RGBLED(red=pins[0], green=pins[1], blue=pins[2], active_high=False, pwm=False)
+    try:
+        for text, colour in STEPS:
+            print(f"-> {text}")
+            led.color = colour
+            time.sleep(seconds)
+        for text, colour in (("GREEN blinking (loading)", (0, 1, 0)), ("BLUE blinking (connection)", (0, 0, 1)),
+                             ("RED blinking (error)", (1, 0, 0))):
+            print(f"-> {text}")
+            led.blink(on_time=0.5, off_time=0.5, on_color=colour, off_color=(0, 0, 0), background=True)
+            time.sleep(seconds * 2)
+        print("-> OFF")
+        led.off()
+    finally:
+        led.close()
+
+
+def with_pinctrl(pins: tuple[int, int, int], seconds: float):
+    if shutil.which("pinctrl") is None:
+        sys.exit("`pinctrl` is not installed on this system (it comes with Raspberry Pi OS Bookworm and later).")
+
+    def paint(colour):
+        # op = output; dl = drive low (the light on), dh = drive high (off). The pin keeps the state after the command ends.
+        for pin, on in zip(pins, colour):
+            subprocess.run(["sudo", "pinctrl", "set", str(pin), "op", "dl" if on else "dh"], check=True)
+
+    try:
+        for text, colour in STEPS:
+            print(f"-> {text}")
+            paint(colour)
+            time.sleep(seconds)
+        print("The pins keep the state after this script ends: this is what systemd relies on. Check that the LED is off now.")
+    finally:
+        paint((0, 0, 0))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Hardware check of the RGB LED (see the top of this file).")
+    parser.add_argument("--pinctrl", action="store_true", help="use `pinctrl` instead of gpiozero")
+    parser.add_argument("--pins", nargs=3, type=int, metavar=("RED", "GREEN", "BLUE"), default=[RED, GREEN, BLUE],
+                        help="BCM numbers of the three channels (default: 25 24 23)")
+    parser.add_argument("--seconds", type=float, default=2.0, help="how long each colour stays (default: 2)")
+    args = parser.parse_args()
+
+    pins = tuple(args.pins)
+    print(f"Red: GPIO {pins[0]}, green: GPIO {pins[1]}, blue: GPIO {pins[2]}. Active-low. Through {'pinctrl' if args.pinctrl else 'gpiozero'}.")
+    try:
+        (with_pinctrl if args.pinctrl else with_gpiozero)(pins, args.seconds)
+    except KeyboardInterrupt:
+        print("Interrupted.")
+
+
+if __name__ == "__main__":
+    main()

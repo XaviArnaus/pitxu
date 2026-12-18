@@ -24,7 +24,7 @@ app:
   #   "button": The user must press a button to wake up the app.
   #   "voice": The app will listen for a wake up word to wake up the app.
   #   "both": The app will listen for a wake up word and also allow the user to press a button to wake up the app.
-  wake_up_method: "both" 
+  wake_up_method: "both"
   # [Bool] The button also cuts the speech while it is being said, to get back to listening.
   #   It works whatever the wake_up_method is: the button is initialised for this alone if needed.
   button_interrupts_speech: true
@@ -66,6 +66,9 @@ reminders:
   # [Number] Hours after its time from which the announcement also warns that the reminder is very old
   #   and could not be announced back then.
   very_old_after_hours: 24
+  # [Number] Hours that an announcement that Main made waits for a Client (the Zero) to announce it too. After that it is
+  #   dropped without being said: a device that was off for a day should not speak about an old reminder.
+  client_max_age_hours: 24
 
 # Lists
 lists:
@@ -115,6 +118,65 @@ lists:
       # Input
       %s
 
+# Clients that use this application from outside (`public` execution mode). See docs/client_turns.md.
+# Every client needs a token: `bin/pitxu generate_token <client_id>`.
+remote:
+  # [Integer] Seconds a turn lives without news of its client. Every chunk of audio renews it.
+  turn_lease_seconds: 20
+  # [Integer] Bytes of audio (16 kHz, 16 bit, mono) per chunk that the client is asked to send.
+  chunk_bytes: 4000
+  # [Integer] Seconds to wait for the answer of the chatbot to a remote turn.
+  answer_timeout_seconds: 60
+  # [List] Tools that act on this device (volume, power, screen, language). While a client has the turn they do not run:
+  #   the chatbot is told they are not available. An empty list blocks nothing. Without this key, these are blocked.
+  #   Restart to apply.
+  #   Be careful: keep `[]` for no blocking. It only works for Main and only while a Client has the turn
+  #   The screen tools are blocked: the backlight of Main's display is not the one of a small device (the SPI LCD of the
+  #   Zero has no such tool yet), so they neither run on Main nor on the Client. The rest is commented because the Client
+  #   runs them (see `device_tools`). The language change is not here on purpose: it runs on Main also for a Client's turn,
+  #   Main restarts itself when the Client has heard the answer, and the Client follows the language that Main reports.
+  blocked_tools:
+  #  - set_local_system_speaker_volume_level
+  #  - set_local_system_speaker_mute_status
+  #  - set_local_system_microphone_volume_level
+  #  - set_local_system_microphone_mute_status
+  #  - shutdown_local_machine
+  #  - reboot_local_machine
+  #  - restart_system
+    - turn_off_screen
+    - turn_on_screen
+    - is_screen_on
+
+  # [List] Tools that run on the device that has the turn instead of on Main: when a Client has the turn the chatbot asks the
+  #   Client to run them (only if it offers them, see `client.tools`); when Main has the turn they run here as always.
+  #   A tool listed here is not "blocked": do not list it in both. Restart to apply. Shutdown, reboot and restart act on the
+  #   device that has the turn: a Client that does not offer them is told "not available" and nothing happens.
+  device_tools:
+    - shutdown_local_machine
+    - reboot_local_machine
+    - restart_system
+    - get_battery_level
+    - is_power_cable_connected
+    - get_power_consumption
+    - get_total_charging_estimation_time
+    - get_system_temperature_and_fan_speed
+    - get_local_system_speaker_volume_level
+    - set_local_system_speaker_volume_level
+    - get_local_system_speaker_mute_status
+    - set_local_system_speaker_mute_status
+    - get_local_system_microphone_volume_level
+    - set_local_system_microphone_volume_level
+    - get_local_system_microphone_mute_status
+    - set_local_system_microphone_mute_status
+    - get_local_network_ip
+  # [Bool] Tell the chatbot which device the user is speaking through (a line at the start of the question, only when the
+  #   device changes). Only used when the turns of the clients are available. Restart to apply. Defaults to true
+  device_context: true
+  # [Number] Seconds to wait for a Client to run one tool. After that the chatbot is told there was no answer.
+  tool_timeout_seconds: 8
+  # [Integer] Characters of a tool result from a Client that the chatbot gets (the rest is cut with a note).
+  tool_result_max_chars: 2000
+
 # The doorbell: the processes ring each other when something changes in the shared memory,
 #   so the monitors and the waits sleep until then instead of asking again every few milliseconds.
 # Switches to tell if a problem comes from it. What is not here is on. Restart to apply.
@@ -144,6 +206,8 @@ storage:
     dsi_lcd: "mocked/dsi_lcd/"
     # [list<String>] Exclude the following files from cleaning
     exclude_from_cleaning: ["_latest.png", ".keep"]
+  # [String] New start timestamp file. It takes /storage as root, so it will be /storage/new_start_timestamp.yml
+  new_start_timestamp_file: "new_start_timestamp.yaml"
   # Audio dumped files paths
   audio:
     # [String] Path for audio files
@@ -205,6 +269,10 @@ timings:
 ups:
   # Whether to enable UPS support
   mock: True
+  # [Bool] False: this device has no battery data (the UPS of the Zero has no data line). The battery is unknown, at once and
+  #   without logs: nothing is mocked and the I2C bus is not read. It goes together with `power_cable_detection: disabled` and
+  #   `mock: false` (the consumption and the amps are not mocked then). Defaults to true. Restart to apply.
+  battery_data: True
   # I2C address of the UPS
   i2c_address: 0x36
   # [String] How to know whether the power cable is connected. 

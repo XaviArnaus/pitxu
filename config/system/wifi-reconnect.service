@@ -1,0 +1,8 @@
+[Unit]
+Description=Wi-Fi reconnect watchdog
+After=network.target
+[Service]
+ExecStart=/home/xavier/pitxu/bin/wifi-reconnect.sh
+Restart=always
+[Install]
+WantedBy=multi-user.target

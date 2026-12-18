@@ -2,7 +2,7 @@
 displays:
   # [List] List of displays available to be used.
   # The root keys of this file are the available displays, but needs to be said explicitly here.
-  # ⚠️ eink, matrix_led and lcd are legacy and DEPRECATED: they are behind the current implementation.
+  # ⚠️ eink and matrix_led are legacy and DEPRECATED: they are behind the current implementation.
   #   Before using them, they need to be updated according to it (see pitxu/lib/legacy/README.md).
   available_displays:
     - eink
@@ -23,6 +23,10 @@ displays:
   # [Bool] Avoid storing mocked images (avoids generating tons of PNGs while testing).
   # This is applied to all mocked displays, independently of the individual display configuration.
   discard_mocked_images: False
+  # [Bool] Show the text of the answer (brain icon + text) on the foreground display while it is spoken. Set it to False
+  # on a small screen (the Zero), where the answer is only heard. It affects only the plain answer: the texts that the tools
+  # show (code, lists, reminders...) and the emotion animation are not touched. Defaults to True
+  show_answer_text: True
 
 # Configuration fo the eInk Display
 eink:
@@ -93,24 +97,45 @@ matrix_led:
     speaking: 0.06
 
 lcd:
-  # [Bool] Generates a PNG instead of outcoming through the ST7789P3 Display
+  # [Bool] Generates a PNG instead of outcoming through the ST7789 Display (the SPI LCD of the PiSugar Whisplay HAT).
   mock: True
   image: 
     # [String] Defines the image mode to base the canvas on. 1 for 1-bit B&W, L for greyscale, RGB for color, RGBA for color with transparency
     mode: RGBA
-  # Size of the display
+  # Size of the display, in the orientation that it is USED: the one of the images that are drawn. The panel is 240x280 (portrait).
+  # It has to match `rotate`: 240x280 with 0 or 180, and 280x240 with 90 or 270.
   size:
-    x: 280
-    y: 240
-  # [Integer] Rotate the display these degrees.
-  rotate: 90
+    x: 240
+    y: 280
+  # [Integer] Degrees (counterclockwise) that the image is turned to fit the panel: 0, 90, 180 or 270.
+  # 0 is the portrait use. For a landscape use (a case that puts it on its side), the size is 280x240 and this is 90 or 270.
+  # ⚠️ The layout is made for a portrait screen: another orientation needs its own tuning of the layout.
+  rotate: 180
+  # [Integer] Backlight in percent (0-100) while the driver starts. With idle_dimming enabled, `active_percent` takes over right after.
+  brightness: 50
+  # [Number] Frequency of the backlight PWM in Hz, used for any level between 0 and 100 (0 and 100 hold the pin steady, no PWM).
+  #   The PWM is made by software and wakes up the CPU twice per cycle: 1000 Hz costs about 3% of a core, 400 Hz about 1.2%.
+  #   A lower value may flicker at low brightness, so check it by eye. Defaults to 1000
+  backlight_pwm_hz: 1000
+  # [Integer] Speed of the SPI bus in Hz. Defaults to 100000000. Lower it if the screen shows noise.
+  spi_speed_hz: 100000000
+  # Dim the backlight while the app is in idle mode, and restore it when it wakes up.
+  idle_dimming:
+    # [Bool] Enable the dimming. Defaults to True
+    enabled: True
+    # [Number] Brightness in percent (0-100) while idle. Defaults to 5
+    brightness_percent: 5
+    # [Number] Brightness in percent (0-100) to restore when awake (also applied at startup). Defaults to 100
+    active_percent: 50
   # Configuration regarding the fonts
+  # The tools ask for their text size by these names (the clock asks for `ultra`, the volume and the weather header for `huge`...),
+  #   so these are the sizes of the messages. They are sized for a 240x280 screen: the body text shrinks to fit, the headers do not.
   fonts:
-    ultra: 85
-    huge: 45
-    big: 28
-    medium: 24
-    small: 20
+    ultra: 56
+    huge: 34
+    big: 22
+    medium: 18
+    small: 14
     small_emoji: 16
     tiny: 16
   # Defines the delays in seconds for the different interactions.
@@ -119,18 +144,80 @@ lcd:
   delays:
     # [Float] Time showing the any foreground not attached to a Busy Flag event. Defaults to 3.0 secs
     foreground_notification: 3.0
+    # [Float] Time showing the idle status (the sleeping emoji) in the foreground. Defaults to 15.0 secs
+    idle_status_foreground_notification: 15.0
     # [Float] Time showing the "startup splash" screen. Defaults to 3.0 secs
     startup_splash: 4.0
-    # [Float] Time showing a code block in the foreground. Defaults to 10.0 secs
-    code_block_foreground_notification: 10.0
-    # [Float] Time showing an error message in the foreground. Defaults to 3.0 secs
+    # [Float] Time showing an error message in the foreground. Every error stays this long, the callers do not choose it. Defaults to 3.0 secs
     error: 3.0
     # [Float] General delay between frames when animating. Defaults to 0.05 secs
     default_delay_between_frames: 0.05
     # [Float] Delay for the "thinking" animation frames. Defaults to default_delay_between_frames
-    thinking: 0.06
-    # [Float] Delay for the "speaking" animation frames. Defaults to default_delay_between_frames
-    speaking: 0.01
+    thinking: 0.05
+    # [Float] Delay for the "speaking" animation frames (the mouth). Defaults to default_delay_between_frames
+    speaking: 0.05
+    # [Float] Delay for the "idle" animation frames. Defaults to default_delay_between_frames
+    idle: 0.05
+    # [Float] Delay for the emojis shown while speaking (the animation that goes with the answer). Defaults to default_delay_between_frames
+    emotion: 0.04
+    # [Float] Delay for the emoji shown while the user can speak (listening). Defaults to `emotion`, then to default_delay_between_frames
+    listening: 0.04
+    # [Float] Delay for the scanner of the network effect. Defaults to default_delay_between_frames. Bigger is slower.
+    networking: 0.10
+  # Configuration of the Painter loop (see dsi_lcd.painter).
+  painter:
+    timing_log: False
+    timing_log_interval: 10.0
+    partial_composition: True
+    verify_partial: False
+  # Configuration of the layout of the screen.
+  layout:
+    # [String] `portrait`: two areas, the animations above and the background below, and nothing else (no texts, no status,
+    #   no buttons). `grid`: the areas of the big screens (for a bigger SPI LCD).
+    profile: portrait
+    # The `portrait` profile.
+    portrait:
+      # [Float] Share of the height taken by the top area (the animations), from 0.2 to 0.9. The background gets the rest.
+      top_height_share: 0.7
+      # [Integer] Pixels between the edges of the screen and what is drawn: the panel has rounded corners.
+      margin: 10
+      # [Integer] Pixels between what is drawn and the line that separates the areas.
+      gap: 4
+      # The line between the two areas.
+      divider:
+        # [Bool] Draw it.
+        enabled: True
+        # [Integer] Thickness in pixels.
+        thickness: 1
+        # [String] A color name of the canvas (see COLOR_CODES): orange, white, blue...
+        color: orange
+      # [Bool] Show the messages (the answers of the tools, the errors) over the animations, in the top area. The animation is
+      #   seen under them, and it goes on. Off by default: the portrait profile shows the two areas only. It needs `image.mode: RGBA`.
+      #   What is shown is decided by `lcd.messages.allowed`.
+      messages_in_top: False
+      # [Float] From 0 to 1. How dark is the square behind a message, so it is read over the animation: 0 is nothing, 1 hides the animation.
+      messages_backdrop_opacity: 0.6
+    # How the effects of the background area (the mouth, the countdown and the scanner) look. See dsi_lcd.layout.center_left.
+    center_left:
+      mouth_columns: 3
+      mouth_column_gap: 2.0
+      corner_radius: 1
+  # What goes in the messages area, when the layout has one (`messages_in_top` in the portrait profile, or another profile).
+  messages:
+    # [List] The kinds of content that are shown. Anything else is not shown (an error is still logged as a warning).
+    #   text: the short answers of the tools (weather, time, volume, battery...)    error: the errors
+    #   icon: an icon and a text while the user speaks     idle_text: the text of the idle status, with the sleeping animation
+    #   startup: the splash and the phases of the startup    text_block, code_block: the long ones, over the whole screen (OVERALL)
+    # Not configured: `text` and `error` in the portrait profile, everything in the other profiles.
+    allowed:
+      - text
+      - error
+  # What this display shows for each state (see dsi_lcd.effects).
+  effects:
+    thinking: thinking
+    # [String|null] Animation shown in the animations area while the network is busy (the scanner is in the background area).
+    #   It makes the thinking emoji last from the release of the button until the answer is spoken. Empty: only the scanner.
+    networking_animation: thinking
 
 dsi_lcd:
   # [Bool] Generates a PNG instead of outcoming through the ST7789P3 Display
@@ -179,13 +266,13 @@ dsi_lcd:
     # [Float] Time showing the "startup splash" screen. Defaults to 3.0 secs
     startup_splash: 4.0
     # [Float] Time showing a code block in the foreground. Defaults to 10.0 secs
-    code_block_foreground_notification: 10.0
+    code_block: 10.0
     # [Float] Time showing a text block in the foreground. Defaults to 10.0 secs
-    text_block_foreground_notification: 10.0
+    text_block: 10.0
     # [Float] Time showing the idle status in the foreground. Defaults to 10.0 secs
     idle_status_foreground_notification: 15.0
-    # [Float] Time showing an error message in the foreground. Defaults to 3.0 secs
-    error: 3.0
+    # [Float] Time showing an error message in the foreground. Every error stays this long, the callers do not choose it. Defaults to 5.0 secs
+    error: 5.0
     # [Float] General delay between frames when animating. Defaults to 0.05 secs
     default_delay_between_frames: 0.05
     # [Float] Delay for the "thinking" animation frames. Defaults to default_delay_between_frames

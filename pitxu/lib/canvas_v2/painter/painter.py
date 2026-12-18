@@ -1,5 +1,6 @@
 import logging
 import time
+import traceback
 
 from pyxavi import Config, Dictionary
 from pitxu.lib.abstract.pyxavi import PyXavi
@@ -124,15 +125,21 @@ class Painter(PyXavi):
         exception_loop_interactions = params.get("painter_exception_loop_interactions", {})
         # Maybe we have some queues that when they have paints (and the others not), make the loop to slow down, to avoid burning the CPU.
         queues_that_slow_down_the_loop = params.get("painter_queues_with_paints_that_slow_down_the_loop", [])
+        # The queues that put nothing on the screen when they have nothing to paint, instead of their empty frame: the areas that are
+        #   not shown, and the ones that go over another area. OVERALL always was one of them, and it still is.
+        queues_without_empty_frame = params.get("painter_queues_without_empty_frame", [])
 
         # A name that is not a queue is a typo: better to know it now than when it is used.
         for param_name, names in (
             ("painter_exception_loop_interactions", exception_loop_interactions.keys()),
             ("painter_queues_with_paints_that_slow_down_the_loop", queues_that_slow_down_the_loop),
+            ("painter_queues_without_empty_frame", queues_without_empty_frame),
         ):
             unknown_names = [name for name in names if name not in queue_names]
             if unknown_names:
                 raise ValueError(f"'{param_name}' has queues that are not in 'painter_queues': {unknown_names}.")
+
+        self._queues_without_empty_frame: set = {PainterQueue.OVERALL, *queues_without_empty_frame}
 
         # One area per queue, in painting order. Created per instance, so it is never shared.
         self.areas = {}
@@ -165,15 +172,15 @@ class Painter(PyXavi):
         self._screen_valid: bool = False
         self._composed_image: Image.Image | None = None
         # Debug: compose the whole screen apart on every partial one, compare, and log (and fix) if they differ.
-        self._verify_partial: bool = bool(self._xconfig.get("dsi_lcd.painter.verify_partial", False))
+        self._verify_partial: bool = bool(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.verify_partial", False))
         # To go back to the whole screen every time (as before partial composition): dsi_lcd.painter.partial_composition: False
-        self._partial_composition: bool = bool(self._xconfig.get("dsi_lcd.painter.partial_composition", True))
+        self._partial_composition: bool = bool(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.partial_composition", True))
 
         # Where the time of the loop goes. Off unless the config asks for it, then it costs nothing.
         self.timings = PainterTimings(
-            enabled=bool(self._xconfig.get("dsi_lcd.painter.timing_log", False)),
+            enabled=bool(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.timing_log", False)),
             log_callback=lambda title, lines: self.log_summary(title, lines, log_level=logging.INFO),
-            interval=float(self._xconfig.get("dsi_lcd.painter.timing_log_interval", 10.0)))
+            interval=float(self._xconfig.get(f"{self.canvas.DEVICE_CONFIG_PREFIX}.painter.timing_log_interval", 10.0)))
 
         # Before setting the worker, we create the event.
         self._thread_event = threading.Event()
@@ -229,12 +236,76 @@ class Painter(PyXavi):
     # ------------------------------>
     #         Painter Loop
     # ------------------------------>
+    # After an error in the loop: first wait, and the most it waits, between failures that follow each other.
+    RECOVERY_BACKOFF_SECONDS: float = 0.2
+    RECOVERY_MAX_BACKOFF_SECONDS: float = 5.0
+    # Failures in a row after which what waits in the intermediate queue is dropped too (it may be what makes the loop fail).
+    RECOVERY_DROP_PENDING_AFTER: int = 3
+    # A loop that ran this long without failing is not part of a streak of failures.
+    RECOVERY_HEALTHY_SECONDS: float = 30.0
+
     def _paint_worker(self, event):
+        """
+        The thread of the Painter: it runs the loop, and if the loop fails it recovers and runs it again.
+        A dead Painter is a screen frozen for good, and the user has no way to fix it on the device. So any error in the loop
+        is logged, the paints are dropped (the next one that comes draws normally) and the loop starts again.
+        """
+        failures = 0
+        while self.is_active:
+            started = time.monotonic()
+            try:
+                self._paint_loop(event)
+                return
+            except Exception as e:
+                if time.monotonic() - started > self.RECOVERY_HEALTHY_SECONDS:
+                    failures = 0
+                failures += 1
+                self._xlog.error(f"🛑 The Painter loop failed ({type(e).__name__}: {e}), recovering. Failures in a row: {failures}.")
+                self._xlog.error(traceback.format_exc())
+                self._report_error_event()
+                try:
+                    self._recover_from_loop_error(drop_pending=failures >= self.RECOVERY_DROP_PENDING_AFTER)
+                except Exception as recovery_error:
+                    self._xlog.error(f"🛑 The Painter could not clean after the failure: {recovery_error}")
+                time.sleep(min(self.RECOVERY_MAX_BACKOFF_SECONDS, self.RECOVERY_BACKOFF_SECONDS * failures))
+
+    def _report_error_event(self):
+        """ The status LED shows that the loop failed (it recovers by itself, so nobody would notice). Never an error itself. """
+        try:
+            self.painter_shared_memory.shared_memory.report_error_event()
+        except Exception:
+            pass
+
+    def _recover_from_loop_error(self, drop_pending: bool = False):
+        """
+        Leaves the Painter ready to draw the next paint: nothing current in any area, a clean screen, and the next composition
+        complete. The paints that wait in the intermediate queue are kept (they are the new ones), unless `drop_pending`.
+        """
+        for queue_name, area in self.areas.items():
+            for paint in list(area.paints):
+                try:
+                    self._remove_interaction(paint, queue_name)
+                except Exception as e:
+                    self._xlog.warning(f"🟠 Could not remove [{paint.name}] from [{queue_name}] while recovering: {e}")
+        if drop_pending:
+            self._xlog.warning(f"🟠 Dropping {len(self.intermediate_interactions_queue)} pending paints, the failures do not stop.")
+            self.intermediate_interactions_queue.clear()
+        self._screen_valid = False
+        try:
+            self._full_clear()
+            self.flush_drawing()
+        except Exception as e:
+            # The device may be the problem: it is not needed to recover the loop.
+            self._xlog.warning(f"🟠 Could not blank the screen while recovering: {e}")
+        # Anything that waits has to be processed, and an empty loop pauses itself.
+        self.resume_paint()
+
+    def _paint_loop(self, event):
         """
         The Painter loop.
         Gets triggered when anything needs to be painted, loops until the work is done, and then finishes.
         """
-        self._log_debug(f"Painter _paint_worker(): 🟢 About to start the Painter's main thread loop.")
+        self._log_debug(f"Painter _paint_loop(): 🟢 About to start the Painter's main thread loop.")
 
         try:
 
@@ -265,6 +336,8 @@ class Painter(PyXavi):
                 # The very first thing to do is to apply the pending interactions to set or remove that we have in the intermediate queue,
                 # which are triggered by the shared memory flags callbacks or other events.
                 self.process_intermediate_queue()
+                # What lives by a flag that is not up any more goes, whatever happened to its removal callback.
+                self._drop_paints_whose_flag_is_gone()
 
                 # A timed paint was removed: the screen must end up blank if nothing else is drawn.
                 blank_requested = self._blank_screen_pending
@@ -300,16 +373,7 @@ class Painter(PyXavi):
                         # Do we have anything to paint in this queue?
                         if current_interaction is None:
 
-                            # Only in the case that we have nothing to paint, we need to at least show an empty soft frame,
-                            #  to avoid having lost empty spaces in the layout. It is made once, and kept.
-                            # Also, ignore OVERALL!
-                            if queue_name == PainterQueue.OVERALL:
-                                self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}].")
-                                contributions[queue_name] = (None, ("nothing",))
-                            else:
-                                self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}]. Using the empty frame to keep the layout.")
-                                with self.timings.measure(f"empty_frame:{queue_name}"):
-                                    contributions[queue_name] = (self._empty_image_for_queue(queue_name), ("empty",))
+                            contributions[queue_name] = self._contribution_when_nothing_to_paint(queue_name)
 
                         else:
                             self._log_debug(f"🎨 Painting interaction [{current_interaction.name}] from queue [{queue_name}].")
@@ -792,6 +856,20 @@ class Painter(PyXavi):
         self._log_debug(f"↔️  Cache Control: [{paint.get_cache_key() if paint is not None else None}] in queue [{queue_name}] matches the cache: {matches}.")
         return matches
 
+    def _contribution_when_nothing_to_paint(self, queue_name: PainterQueue) -> tuple[Image.Image | None, tuple]:
+        """
+        What a queue with nothing to paint puts on the screen: (its image, its token).
+        Normally its empty soft frame, to avoid having lost empty spaces in the layout. It is made once, and kept.
+        Not in the queues without empty frame (OVERALL, the areas that are not shown, the ones over another area): nothing,
+        so there is neither a frame to merge on every iteration nor an area to cover what is below.
+        """
+        if queue_name in self._queues_without_empty_frame:
+            self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}].")
+            return (None, ("nothing",))
+        self._log_debug(f"🎨 Nothing to paint in queue [{queue_name}]. Using the empty frame to keep the layout.")
+        with self.timings.measure(f"empty_frame:{queue_name}"):
+            return (self._empty_image_for_queue(queue_name), ("empty",))
+
     def _empty_image_for_queue(self, queue_name: PainterQueue) -> Image.Image:
         """
         The empty frame of the area (what the layout shows when there is nothing to paint in it).
@@ -870,6 +948,24 @@ class Painter(PyXavi):
             elif action == IntermediatePainterQueueAction.REMOVE:
                 self._remove_interaction(interaction=interaction, queue_name=queue_name)
     
+    def _drop_paints_whose_flag_is_gone(self):
+        """
+        The paints that live while a flag has a value (the scanner, the mouth, the thinking animation) are taken away by a
+        callback when the flag changes. If that callback is late, lost or runs when the paint is not the current one, the
+        paint would stay on screen for ever (a scanner at idle, a mouth that never comes because the scanner is in front).
+        So the loop also looks at the flag itself: a paint whose flag is not at its value is not there any more.
+        """
+        for queue_name, area in self.areas.items():
+            for paint in list(area.paints):
+                if not self._flag_is_gone(paint):
+                    continue
+                self._log_debug(f"🧹 [{paint.name}] in [{queue_name}] lives while its flag is [{paint.while_shared_memory_flag_value}], but it is not any more. Removing it.")
+                self.timings.count(f"flag_gone_removed:{queue_name}")
+                if area.current() is paint:
+                    self._remove_interaction(interaction=paint, queue_name=queue_name)
+                else:
+                    area.remove_waiting(paint)
+
     def _set_interaction(self, interaction: BasePaint, queue_name: PainterQueue):
         self._log_debug(f"Setting [{queue_name}] interaction to [{interaction.name}] with parameters [{interaction.drawing_callback_parameters}].")
 
@@ -925,16 +1021,40 @@ class Painter(PyXavi):
             # The timer belongs to the area, and replaces any older one with the same key.
             # The key is the name of the paint, not its cache key: the cache key of a framed paint changes with its frame,
             #   and the timer has to be found again when the paint is removed (see PainterArea.remove()).
-            self.areas[queue_name].start_timer(
+            # It runs while the paint is on screen: if it has to wait behind another one, it starts when its turn comes.
+            self.areas[queue_name].defer_timer(
                 interaction.name, interaction.maintain_paint_for_seconds, remove_interaction_after_time)
 
         # Now add the new interaction to the queue
         self.areas[queue_name].paints.append(interaction)
+        # And if it is the current one, its time starts now.
+        self.areas[queue_name].start_due_timer()
 
         self._log_debug(f"The {queue_name} queue after setting last: {', '.join([item.get_cache_key() for item in self.areas[queue_name].paints])}.")
     
     def get_current_interaction(self, queue_name: PainterQueue) -> BasePaint | None:
         return self.areas[queue_name].current()
+
+    def _flag_is_gone(self, paint: BasePaint) -> bool:
+        """ The paint lives while a flag has a value, and the flag is not at it any more: the loop is about to take the paint away. """
+        flag = paint.while_shared_memory_flag
+        if flag is None or paint.while_shared_memory_flag_value is None:
+            return False
+        try:
+            return self.painter_shared_memory.shared_memory.read_shared_memory_flag(flag) != paint.while_shared_memory_flag_value
+        except Exception:
+            return False
+
+    def is_area_free(self, queue_name: PainterQueue) -> bool:
+        """
+        Nothing is shown in the area, nor waits to be (a paint that was asked for but the loop did not process yet counts).
+        A paint whose flag is already down does not count: it is just not removed yet (the speaking animation, right when the
+        speech ends). Whoever asks for a paint then is not left waiting for the next time it asks.
+        """
+        if any(not self._flag_is_gone(paint) for paint in list(self.areas[queue_name].paints)):
+            return False
+        return not any(action == IntermediatePainterQueueAction.SET and queue == queue_name
+                       for action, queue, _ in list(self.intermediate_interactions_queue))
 
     def request_removal(self, interaction: BasePaint, queue_name: PainterQueue, blank_screen: bool = False, blank_only_if_removed: bool = False):
         """

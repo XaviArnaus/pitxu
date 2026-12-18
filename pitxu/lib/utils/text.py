@@ -4,8 +4,35 @@ import re
 import unicodedata
 
 
+# The emojis, as ranges. pyxavi's version builds a regular expression of all the ~4800 emojis the first time it is used: about two
+#   seconds of CPU on the Zero and a lot of memory, for a text that only needs to be spoken. This one is built in microseconds.
+# It is meant to move to pyxavi's Text, replacing that one.
+_EMOJI_REGEXP = re.compile(
+    # Keycaps ("1️⃣"): the base character goes with them.
+    "[0-9#*]\uFE0F?\u20E3"
+    "|["
+    "\U0001F000-\U0001FAFF"            # Cards, enclosed symbols, flags, pictographs, emoticons, transport, supplemental symbols
+    "\U000E0020-\U000E007F"            # Tags (flags of regions)
+    "\u2600-\u27BF"                    # Miscellaneous symbols, dingbats
+    "\u2B05-\u2B07\u2B1B\u2B1C\u2B50\u2B55"
+    "\u231A\u231B\u2328\u23CF\u23E9-\u23F3\u23F8-\u23FA"
+    "\u2194-\u2199\u21A9\u21AA\u2934\u2935"
+    "\u24C2\u25AA\u25AB\u25B6\u25C0\u25FB-\u25FE"
+    "\u00A9\u00AE\u203C\u2049\u2122\u2139\u3030\u303D\u3297\u3299"
+    "\u200D\uFE0F\u20E3"              # Joiner, emoji presentation selector, combining keycap
+    "]+"
+)
+
+
 class Text(PyXaviText):
-    # remove_emojis() comes from pyxavi's Text
+
+    @staticmethod
+    def remove_emojis(text: str) -> str:
+        """
+        Removes the emojis from the text. Same purpose as pyxavi's `Text.remove_emojis`, without its table of thousands of emojis:
+        it works with the Unicode ranges where they live, so it has no start-up cost.
+        """
+        return _EMOJI_REGEXP.sub("", text)
 
     @staticmethod
     def remove_markdown(text:str) -> str:

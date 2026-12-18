@@ -91,10 +91,10 @@ class Test(PyXavi):
 
     def test_lcd(self):
         try:
-            from pitxu.lib.legacy.lcd.st7789 import ST7789
+            from pitxu.lib.spi_lcd.st7789 import ST7789
             from pitxu.lib.objects.point import Point
             from pitxu.lib.objects.rectangle import Rectangle
-            from pitxu.lib.legacy.canvas.canvas import Canvas
+            from pitxu.lib.canvas_v2.canvas import Canvas
             from PIL import ImageFont, ImageDraw, Image
 
             # Trying to narrow down the definition for the screen size. Should be easier!
@@ -154,177 +154,6 @@ class Test(PyXavi):
 
             # Clear screen
             lcd.fill_screen(0)
-            self._xlog.info("End of work.")
-
-        except RuntimeError as e:
-            print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
-        except Exception:
-            print(full_stack())
-    
-    def test_client_startup_phase(self):
-        try:
-            from pitxu.lib.legacy.lcd.device_wrapper import DeviceWrapper
-            from pitxu.lib.legacy.canvas.canvas import Canvas
-            from pitxu.lib.legacy.canvas.macros import Macros
-            from pitxu.lib.objects.point import Point
-
-            MODE_IN_USE = "paint" # Valid values: "paint", "direct"
-
-            expected_screen_size = Point(280, 240)
-
-            # Delegate the run to Main
-            self._xlog.debug("Testing the Startup with Phase")
-            self._xparams = self._xparams.merge(Dictionary({
-                "screen_size": expected_screen_size,
-                "device_config_prefix": "lcd"
-            }))
-            device = DeviceWrapper(config=self._xconfig, params=self._xparams)
-            self._xparams.set("device", device)
-            canvas = Canvas(config=self._xconfig, params=self._xparams)
-            self._xparams.set("canvas", canvas)
-            macros = Macros(config=self._xconfig, params=self._xparams)
-            self._xparams.set("macros", macros)
-            
-            if MODE_IN_USE == "direct":
-                self._xlog.debug("Using direct mode")
-                # Direct mode, no painter
-                for i in range(0,3):
-                    self._xlog.debug(f"Drawing phase {i}...")
-                    draw = canvas.get_canvas()
-                    macros.draw_foreground_init_phase(draw=draw, parameter={
-                        "phase": i,
-                        "text": f"Phase {i}"
-                    })
-                    device.display(canvas.get_image())
-                    time.sleep(2)
-            else:
-                from pitxu.lib.legacy.canvas.painter import Painter
-                from pitxu.lib.legacy.canvas.paint_objects import StartupWithPhaseForegroundPaint
-
-                painter = Painter(config=self._xconfig, params=self._xparams)
-
-                self._xlog.debug("Using painter mode")
-                # Painter mode
-
-                # Setting what to show and start the painting loop
-                for i in range(0,3):
-                    self._xlog.debug(f"Drawing phase {i}...")
-                    painter.just_paint(foreground_interaction=StartupWithPhaseForegroundPaint(
-                        name=f"StartupWithPhaseForegroundPaint-{i}", 
-                        parameter={
-                        "phase": i,
-                        "text": f"Phase {i}"
-                        }
-                    ))
-                    time.sleep(2)
-
-                # Reached here? Stop the painting
-                painter.stop()
-
-                # We could have done a close, that stops and cleans up.
-                painter.close()
-
-            # Clear screen
-            device.clear()
-            self._xlog.info("End of work.")
-
-        except RuntimeError as e:
-            print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
-        except Exception:
-            print(full_stack())
-
-    def test_mouth_in_lcd(self):
-        try:
-            from pitxu.lib.legacy.lcd.device_wrapper import DeviceWrapper
-            from pitxu.lib.legacy.canvas.canvas import Canvas
-            from pitxu.lib.legacy.canvas.macros import Macros
-            from pitxu.lib.objects.point import Point
-
-            MODE_IN_USE = "direct" # Valid values: "paint", "direct"
-
-            expected_screen_size = Point(280, 240)
-
-            # Delegate the run to Main
-            self._xlog.debug("Testing the KITT mouth as LEDs in the LCD display")
-            self._xparams = self._xparams.merge(Dictionary({
-                "screen_size": expected_screen_size,
-                "device_config_prefix": "lcd"
-            }))
-            device = DeviceWrapper(config=self._xconfig, params=self._xparams)
-            self._xparams.set("device", device)
-            canvas = Canvas(config=self._xconfig, params=self._xparams)
-            self._xparams.set("canvas", canvas)
-            macros = Macros(config=self._xconfig, params=self._xparams)
-            self._xparams.set("macros", macros)
-            
-            if MODE_IN_USE == "direct":
-                self._xlog.debug("Using direct mode to draw KITT mouth while speaking...")
-                # Direct mode, no painter
-                for i in range(0,2):
-                    macros.kitt_speaking_effect(0,0,2,4, 0.01)
-            else:
-                from pitxu.lib.legacy.canvas.painter import Painter
-                from pitxu.lib.legacy.canvas.painter_commands import BackgroundComm
-
-                painter = Painter(config=self._xconfig, params=self._xparams)
-
-                self._xlog.debug("Using painter mode to draw KITT mouth while speaking...")
-                # Painter mode
-
-                # Setting what to show and start the painting loop
-                painter.set_background_interaction(BackgroundComm.SPEAKING, parameter={
-                    "col_1": 0,
-                    "col_2": 0,
-                    "col_3": 2,
-                    "col_4": 4,
-                })
-                painter.start_or_resume_paint()
-
-                # Emulating now some time until the speaker is not busy anymore
-                self._xlog.debug("Emulating KITT mouth while speaking for 0.5 seconds...")
-                time.sleep(0.5)
-
-                # Reached here? Stop the painting
-                painter.stop()
-
-                # We could have done a close, that stops and cleans up.
-                painter.close()
-
-            # Clear screen
-            device.clear()
-            self._xlog.info("End of work.")
-
-        except RuntimeError as e:
-            print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
-        except Exception:
-            print(full_stack())
-
-    def test_thinking_in_lcd(self):
-        try:
-            from pitxu.lib.legacy.lcd.device_wrapper import DeviceWrapper
-            from pitxu.lib.legacy.canvas.canvas import Canvas
-            from pitxu.lib.legacy.canvas.macros import Macros
-            from pitxu.lib.objects.point import Point
-
-            expected_screen_size = Point(280, 240)
-
-            # Delegate the run to Main
-            self._xlog.debug("Testing the KITT mouth as LEDs in the LCD display")
-            self._xparams = self._xparams.merge(Dictionary({
-                "screen_size": expected_screen_size,
-                "device_config_prefix": "dsi_lcd"
-            }))
-            device = DeviceWrapper(config=self._xconfig, params=self._xparams)
-            self._xparams.set("device", device)
-            canvas = Canvas(config=self._xconfig, params=self._xparams)
-            self._xparams.set("canvas", canvas)
-            macros = Macros(config=self._xconfig, params=self._xparams)
-
-            for i in range(0,5):
-                macros.kitt_horizontal_effect()
-
-            # Clear screen
-            device.clear()
             self._xlog.info("End of work.")
 
         except RuntimeError as e:
@@ -629,70 +458,6 @@ finally:
         except Exception:
             print(full_stack())
     
-    def test_status_idle_screen(self):
-        try:
-            from pitxu.lib.legacy.lcd.device_wrapper import DeviceWrapper
-            from pitxu.lib.legacy.canvas.canvas import Canvas
-            from pitxu.lib.legacy.canvas.macros import Macros
-            from pitxu.lib.objects.point import Point
-            from pitxu.lib.hardware import NetworkReader
-            from pitxu.lib.microservice.client import Client
-
-            # Delegate the run to Main
-            self._xlog.debug("Testing the Status Idle Screen")
-
-            self._xparams = self._xparams.merge(Dictionary({
-                "screen_size": Point(int(self._xconfig.get("lcd.size.x")), int(self._xconfig.get("lcd.size.y"))),
-                "device_config_prefix": "lcd"
-            }))
-            device = DeviceWrapper(config=self._xconfig, params=self._xparams)
-            self._xparams.set("device", device)
-            canvas = Canvas(config=self._xconfig, params=self._xparams)
-            self._xparams.set("canvas", canvas)
-            macros = Macros(config=self._xconfig, params=self._xparams)
-
-            client = Client(config=self._xconfig, params=self._xparams)
-            execution_mode = "public"
-
-            self._xlog.debug("Gathering network information and server connection status to show in the idle screen...")
-            wifi = NetworkReader.connected_wifi() or {}
-            network = NetworkReader.default_interface()
-            response = client.status() if execution_mode == "public" else {"status": "off"}
-            server_status = response.get("status", "off")
-            text = wifi.get("ssid", "Not connected") + "\n" + \
-                    network.get("ip", "Not connected") + "\n" + \
-                    ("✅ Connected" if server_status == "ok" else f"❌ Not Connected: {server_status}") + "\n"
-            
-            self._xlog.debug(f"Network info and server status to show: \n{text}")
-            
-            self._xlog.debug("Showing idle status screen with network info and server connection status...")
-            macros.draw_arbitrary_text_with_icon(
-                    draw=canvas.get_canvas(),
-                    icon="💤",
-                    text=text,
-                    font_size=canvas.FONT_SIZE_SMALL,
-                    header="Idle",
-                    font_header_size=canvas.FONT_SIZE_BIG)
-            
-            self._xlog.debug("Showing image and pausing 3 seconds to let it show")
-            device.display(canvas.get_image())
-            time.sleep(3)
-
-            self._xlog.debug("Clearing idle status screen...")
-            # Clear screen
-            device.clear()
-
-            self._xlog.debug("Closing device and canvas...")
-            canvas.close_canvas()
-            
-
-            self._xlog.info("End of work.")
-
-        except RuntimeError as e:
-            print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
-        except Exception:
-            print(full_stack())
-    
     def test_audio_files(self):
         try:
             import base64
@@ -767,6 +532,39 @@ finally:
         except Exception:
             print(full_stack())
     
+    async def test_remote_turn(self, args: list = None):
+        """
+        A remote turn through the endpoints of Main, with no Client screen: it sends a WAV (mono, 16 bit, 16 kHz) and
+        follows the flow until the audio of the answer. Main must run in `public` mode, and the `.env` must have the token.
+
+        Usage: poetry run test -t remote_turn -a path/to/question.wav
+        """
+        try:
+            from pitxu.lib.microservice.client import Client
+            from pitxu.lib.microservice.turn_runner import read_wav_as_pcm, run_remote_turn, TurnRunnerError
+
+            if not args:
+                print("Usage: poetry run test -t remote_turn -a path/to/question.wav   (mono, 16 bit, 16 kHz)")
+                return
+            try:
+                pcm = read_wav_as_pcm(args[0])
+            except TurnRunnerError as e:
+                print(TerminalColor.RED_BRIGHT + str(e) + TerminalColor.END)
+                return
+
+            client = Client(config=self._xconfig, params=self._xparams)
+            if not client.has_credentials():
+                print(TerminalColor.RED_BRIGHT + "PITXU_CLIENT_ID and PITXU_SERVER_TOKEN are missing in the .env "
+                      "(bin/pitxu generate_token <client_id> in Main gives them)." + TerminalColor.END)
+                return
+
+            result = run_remote_turn(client, pcm)
+            print(TerminalColor.GREEN_BRIGHT + "The turn worked." + TerminalColor.END if result["ok"]
+                  else TerminalColor.RED_BRIGHT + f"The turn failed at [{result['failed_at']}]: {result['error']}" + TerminalColor.END)
+
+        except Exception:
+            print(full_stack())
+
     async def test_one_run(self):
         try:
             self._xlog.info("Starting Test Run...")

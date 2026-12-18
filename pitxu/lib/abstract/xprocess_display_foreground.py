@@ -96,9 +96,7 @@ class XprocessDisplayForeground(Xprocess):
             elif isinstance(param, str):
                 self.show_error(text=param)
             elif isinstance(param, dict):
-                text = param.get("text", "Unknown error")
-                for_seconds = param.get("for_seconds", 3.0)
-                self.show_error(text=text, for_seconds=for_seconds)
+                self.show_error(text=param.get("text", "Unknown error"))
         
         # Clears the foreground screen only
         if action == XprocAction.FOREGROUND_CLEAR or action == XprocAction.SOFT_CLEAR:
@@ -187,7 +185,7 @@ class XprocessDisplayForeground(Xprocess):
     def startup_with_phase(self, param: dict):
         raise NotImplementedError("startup_with_phase() must be implemented in Display Foreground subclasses.")
     
-    def show_error(self, text: str, for_seconds: float = 3.0):
+    def show_error(self, text: str):
         raise NotImplementedError("show_error() must be implemented in Display Foreground subclasses.")
 
     # ------- Communication with Flags ---------

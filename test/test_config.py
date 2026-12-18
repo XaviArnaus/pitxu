@@ -17,8 +17,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(MemoryConfigValidator.validate(config), [])
 
     def test_a_missing_setting_is_not_an_error(self):
-        config = cfg(tempfile.mkdtemp())
-        config.set("memory.consolidation", {"enabled": True})   # all the other consolidation settings are gone
+        config = cfg(tempfile.mkdtemp(), **{"memory.consolidation": {"enabled": True}})   # all the other consolidation settings are gone
         self.assertEqual(MemoryConfigValidator.validate(config), [])
 
     def test_invalid_values_are_replaced_by_the_default_and_reported(self):
@@ -34,16 +33,21 @@ class ValidationTests(unittest.TestCase):
         })
         messages = MemoryConfigValidator.validate(config)
         self.assertEqual(len(messages), 7)
-        self.assertEqual(config.get("night_tasks.hour"), 3)
-        self.assertEqual(config.get("memory.consolidation.batch_size"), 10)
-        self.assertEqual(config.get("memory.consolidation.batch_size"), 10)
-        self.assertIs(config.get("memory.consolidation.dry_run"), False)
-        self.assertEqual(config.get("memory.summarization.close_timeout_seconds"), 45)
-        self.assertEqual(config.get("memory.consolidation_model"), "gemini-3.1-flash-lite")
-        self.assertEqual(config.get("database.sqlite.backups_keep"), 5)
+        self.assertEqual(config.get("night_tasks.hour"), 25, "validate() does not change the Config")
+        fixed = MemoryConfigValidator.sanitized(config)
+        self.assertEqual(fixed.get("night_tasks.hour"), 3)
+        self.assertEqual(fixed.get("memory.consolidation.batch_size"), 10)
+        self.assertIs(fixed.get("memory.consolidation.dry_run"), False)
+        self.assertEqual(fixed.get("memory.summarization.close_timeout_seconds"), 45)
+        self.assertEqual(fixed.get("memory.consolidation_model"), "gemini-3.1-flash-lite")
+        self.assertEqual(fixed.get("database.sqlite.backups_keep"), 5)
+        self.assertEqual(config.get("database.sqlite.backups_keep"), 0, "the given Config is not changed")
         self.assertTrue(any("night_tasks.hour" in m and "25" in m for m in messages))
         # And once fixed there is nothing else to say.
-        self.assertEqual(MemoryConfigValidator.validate(config), [])
+        self.assertEqual(MemoryConfigValidator.validate(fixed), [])
+        # A valid Config is given back as it is.
+        valid = cfg(tempfile.mkdtemp())
+        self.assertIs(MemoryConfigValidator.sanitized(valid), valid)
 
     def test_the_night_time_moved_from_the_memory_to_the_night_tasks(self):
         config = cfg(tempfile.mkdtemp(), **{"memory.consolidation.hour": 4, "memory.consolidation.minute": 30})
@@ -66,8 +70,9 @@ class ValidationTests(unittest.TestCase):
         })
         messages = MemoryConfigValidator.validate(config)
         self.assertEqual(len(messages), 3)
-        self.assertEqual((config.get("reminders.keep_announced_days"), config.get("reminders.late_after_minutes"),
-                          config.get("reminders.very_old_after_hours")), (7, 2, 24))
+        fixed = MemoryConfigValidator.sanitized(config)
+        self.assertEqual((fixed.get("reminders.keep_announced_days"), fixed.get("reminders.late_after_minutes"),
+                          fixed.get("reminders.very_old_after_hours")), (7, 2, 24))
 
     def test_a_late_that_comes_after_very_old_is_reported(self):
         config = cfg(tempfile.mkdtemp(), **{"reminders.late_after_minutes": 120, "reminders.very_old_after_hours": 1})
@@ -97,7 +102,7 @@ class ValidationTests(unittest.TestCase):
     def test_the_legacy_language_must_be_a_supported_one(self):
         config = cfg(tempfile.mkdtemp(), **{"memory.legacy_entries_language": "fr"})
         messages = MemoryConfigValidator.validate(config)
-        self.assertEqual(config.get("memory.legacy_entries_language"), "en")
+        self.assertEqual(MemoryConfigValidator.sanitized(config).get("memory.legacy_entries_language"), "en")
         self.assertTrue(any("legacy_entries_language" in m for m in messages))
 
     def test_a_prompt_without_the_data_placeholder_is_only_reported(self):
@@ -123,7 +128,7 @@ class ValidationTests(unittest.TestCase):
         with self.assertLogs("pitxu_test", level="WARNING") as captured:
             first = Memory(config=config, params=params())
             second = Memory(config=config, params=params())
-        self.assertEqual(config.get("night_tasks.hour"), 3)
+        self.assertEqual(config.get("night_tasks.hour"), 99, "Memory reports, it does not change the Config")
         self.assertEqual(sum("night_tasks.hour" in line for line in captured.output), 1)
         first.close()
         second.close()

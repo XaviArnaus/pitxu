@@ -111,3 +111,11 @@ Particularities in configs:
 - ALSA Microphone control is "Capture"
 - ALSA Speaker control is "Speaker"
 - Microphone sample rate is 16 kHz.
+## The SPI LCD of the Zero client (PiSugar Whisplay HAT)
+
+It is a Canvas V2 display, as the DSI one (`pitxu/lib/spi_lcd`), configured in the `lcd` section of `config/displays.yaml`:
+
+- The panel is 240x280 (portrait) with rounded corners. `lcd.size` is the size of the images that are DRAWN, and `lcd.rotate` (0, 90, 180 or 270) is what they are turned to fit the panel. Portrait is `240x280` with `rotate: 0`. For a landscape case it would be `280x240` with `rotate: 90` or `270`, and the layout needs its own tuning.
+- `lcd.layout.profile: portrait` shows two areas only: the animations on top (70% by default) and the background below (the mouth, the scanner, the countdown), with a thin line between them. Texts, errors, status lines and buttons are not shown (they are logged). `profile: grid` is the layout of the big screens, for a bigger SPI LCD.
+- Only the rectangle that changed is written to the panel.
+- `lcd.mock: True` writes PNGs to `storage/mocked/lcd/` instead (it is the default, and what happens on a Mac).

@@ -1,13 +1,17 @@
+from __future__ import annotations
+
 from pyxavi import Config, Dictionary
 from pitxu.lib.abstract.pyxavi import PyXavi
-
-from google import genai
-from google.genai import types
-from google.genai.errors import ClientError, ServerError
 
 import json
 import re
 import time
+from typing import TYPE_CHECKING
+
+# The Gemini SDK is heavy (~60 MB) and only the code that really asks the LLM needs it: it is imported in `request()`.
+#   The Client imports this module (through the memory) and must not load it.
+if TYPE_CHECKING:
+    from google.genai import types
 
 
 class LlmJson(PyXavi):
@@ -58,6 +62,10 @@ class LlmJson(PyXavi):
         if not api_key:
             self._xlog.error(f"🛑 Cannot ask the LLM for the {purpose}: there is no API key.")
             return None
+
+        from google import genai
+        from google.genai import types
+        from google.genai.errors import ClientError, ServerError
 
         def setting(name: str, default):
             for block in settings or []:

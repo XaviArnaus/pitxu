@@ -24,14 +24,25 @@ class Status(ShortcutBase):
 
     VERBOSE_DEBUG: bool = True
 
+    # Whether a new line may wake up a blank screen (the idle mode) to be shown. See set_lines_wake_screen().
+    lines_wake_screen: bool = True
+
     def __init__(self, config: Config = None, params: Dictionary = None):
         super(Status, self).__init__(config=config, params=params)
 
         self._xlog.info("Initializing Status interaction shortcuts.")
 
+    def set_lines_wake_screen(self, wake_screen: bool):
+        """
+        Sets the default for the lines added from now on: False, and they are kept in the history but do not wake up a
+        screen that is blank (like the idle mode), they show at the next draw. For what happens without anyone in front
+        of the screen, like the use of a remote client.
+        """
+        self.lines_wake_screen = bool(wake_screen)
+
     # --------- (Proxy) Functions to trigger interactions ---------
 
-    def add_new_status_line(self, text: str, color: str | tuple | int = None):
+    def add_new_status_line(self, text: str, color: str | tuple | int = None, wake_screen: bool | None = None):
         """
         Adds a new status line on the status display.
 
@@ -41,9 +52,13 @@ class Status(ShortcutBase):
             text (str): The text to show in the status line. It should start with an icon.
             color (str | tuple | int): The color of this line. None for the default one.
                 It can be a Canvas color name (like "red"), or a Canvas color value (like canvas.COLOR_RED).
+            wake_screen (bool | None): False to not wake up a blank screen with this line. None for the default
+                (see set_lines_wake_screen()).
         """
         # The status is informative: whoever adds a line (the app, the tools) must never fail because of it.
         try:
+            if wake_screen is None:
+                wake_screen = self.lines_wake_screen
             # This paint replaces whatever the startup left in the area.
             self.startup_screen_pending = False
 
@@ -55,7 +70,8 @@ class Status(ShortcutBase):
             self.process_pool.send(self.get_queue(), XprocAction.STATUS_LINE, {
                 # The full history to draw, and the last one separately for logging
                 "entries": list(self.status_lines),
-                "added": (text, color)
+                "added": (text, color),
+                "wake_screen": bool(wake_screen),
             })
         except Exception as e:
             self._xlog.warning(f"🟠 Could not add the status line [{text}]: {e}")

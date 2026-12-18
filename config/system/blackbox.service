@@ -1,0 +1,8 @@
+[Unit]
+Description=Blackbox recorder
+After=network.target
+[Service]
+ExecStart=/home/xavier/pitxu/bin/blackbox
+Restart=always
+[Install]
+WantedBy=multi-user.target

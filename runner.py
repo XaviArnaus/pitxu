@@ -62,6 +62,10 @@ def parse_arguments() -> dict:
         '-u', '--util', 
         type=str, 
         help='Run a specific util instead of the main application.')
+    parser.add_argument(
+        '-a', '--args',
+        nargs='*',
+        help='Arguments for the util, like the name of a client. Only given to the util if they exist.')
     args = parser.parse_args()
 
     arguments = {}
@@ -69,6 +73,8 @@ def parse_arguments() -> dict:
         arguments["test"] = args.test
     if args.util:
         arguments["util"] = args.util
+    if args.args:
+        arguments["args"] = args.args
 
     return arguments
 
@@ -182,9 +188,9 @@ def run():
             logger.info("End of the Main run")
 
         elif exec_mode == "client":
-            from pitxu.main_client_ptt import MainClientPTT
+            from pitxu.main_client import MainClient
             logger.info("🚀 Starting in CLIENT execution mode")
-            main_client = MainClientPTT(config=config, params=parameters)
+            main_client = MainClient(config=config, params=parameters)
             asyncio.run(main_client.run())
             logger.info("End of the Main Client run")
 
@@ -207,10 +213,17 @@ def run():
 #         Xtime.patch_time()
 
 def initialize() -> tuple[Config, Logger, Dictionary]:
+    # Before anything else: the libraries must be the ones that this version needs (`poetry install` is easy to forget,
+    #   and an old library does not fail, it misbehaves).
+    from pitxu.lib.utils.requirements_guard import ensure_requirements
+    ensure_requirements()
     load_environment()
     # patch_time()
     config = ConfigLoader.load_config_files()
     logger = load_logger(config=config)
+    # What is not valid is reported and replaced by its default, here and once: a Config is never changed after this.
+    from pitxu.lib.utils.memory_config_validator import MemoryConfigValidator
+    config = MemoryConfigValidator.sanitized(config, logger)
     parameters = Dictionary({
         "base_path": ROOT_DIR,
         "api_key": os.getenv("API_KEY", None),

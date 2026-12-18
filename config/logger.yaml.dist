@@ -106,6 +106,7 @@ logger:
             TextToSpeech: YELLOW_BRIGHT
             Lcd: ORANGE_BRIGHT
             DsiLcd: ORANGE_BRIGHT
+            SpiLcd: ORANGE_BRIGHT
             Support: BLUE_BRIGHT
             FWhisperStr: MAGENTA_BRIGHT
         by_thread:

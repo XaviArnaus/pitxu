@@ -43,6 +43,10 @@ class XprocessDisplayAnimations(Xprocess):
         if action == XprocAction.SHOW_ANIMATION_WHILE_ANNOUNCING and param:
             self.show_animation_while_announcing(param)
 
+        # Show an animation for some seconds. The param is a dict with the "animation" name and the "for_seconds".
+        if action == XprocAction.SHOW_ANIMATION_FOR_SECONDS and param:
+            self.show_animation_for_seconds(param)
+
         # Clears the animations area only
         if action == XprocAction.ANIMATIONS_CLEAR or action == XprocAction.SOFT_CLEAR:
             self._log_debug("XprocessDisplayAnimations: Clearing animations area only.")
@@ -88,6 +92,10 @@ class XprocessDisplayAnimations(Xprocess):
     def show_animation_while_announcing(self, param: dict):
         # Optional, like the one while speaking: a display without animations has nothing to show.
         self._log_debug("XprocessDisplayAnimations: This display does not show animations while announcing. Ignoring it.")
+
+    def show_animation_for_seconds(self, param: dict):
+        # Optional, like the others: a display without animations has nothing to show.
+        self._log_debug("XprocessDisplayAnimations: This display does not show timed animations. Ignoring it.")
 
     # ------- Communication with Flags ---------
 

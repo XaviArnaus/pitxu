@@ -2,6 +2,7 @@ from pyxavi import Config, Dictionary
 
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.abstract.command import Command
+from pitxu.lib.tooling.language_request import LanguageChangeRequest
 
 
 class SystemLanguage(PyXavi, Command):
@@ -28,6 +29,8 @@ class SystemLanguage(PyXavi, Command):
                 self._xlog.error(f"🛑 Requested language '{new_language_code}' is not in the supported languages {valid_languages}")
                 return False
             
+            # The answer's history may not keep this call (only the last one is kept): the application takes it from here.
+            LanguageChangeRequest.set(new_language_code)
             return new_language_code
         except Exception as e:
             self._xlog.error(f"Error changing system language: {e}")

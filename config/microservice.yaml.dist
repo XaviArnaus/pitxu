@@ -14,6 +14,9 @@ server:
   # [Integer] The sample rate to use for the transcription endpoint.
   # This will be set in the Vosk's Kaldi Recognizer settings in the server. Be sure that the value matches server and client.
   input_samplerate: 16000
+  # [String] The file with the clients that may use this application from outside, and the hash of their tokens (never the
+  # token). It is managed with `bin/pitxu generate_token`, `clients` and `revoke_token`. Only in `public` mode.
+  clients_file: "storage/clients.yaml"
 
 # Parameters related to the client connecting to the server endpoints for interacting with the server
 client:
@@ -26,3 +29,128 @@ client:
   # [Integer] The sample rate to use for the input audio.
   # This will be set in the Audio Input settings in the client. Be sure that the value matches server and client.
   input_samplerate: 16000
+  # [String] Optional. How the chatbot calls this device (in what it says and in the context it gets). It is only a name: the id
+  # in the `.env` is still the key of the token. Spell it the way it should sound ("Peck-eh"). Up to 40 characters, no quotes nor
+  # brackets. Without it the id is used. Restart to apply.
+  # name: "Pequeño"
+  # [List] Tools of this device that Main's chatbot may ask it to run (names, as in `remote.device_tools` of Main). Only these
+  # run here, whatever Main asks. Empty: the chatbot uses Main's tools only. Restart to apply.
+  # Shutdown, reboot and restart: "shut down" said to this device acts on it, not on Main.
+  # The readings (battery, power cable, consumption, charging time, temperature) are this device's own. What it cannot
+  # read (the UPS of the Zero has no data line, no fan) is answered and shown as unknown, never as Main's value.
+  tools:
+    - shutdown_local_machine
+    - reboot_local_machine
+    - restart_system
+    - get_battery_level
+    - is_power_cable_connected
+    - get_power_consumption
+    - get_total_charging_estimation_time
+    - get_system_temperature_and_fan_speed
+    - get_local_system_speaker_volume_level
+    - set_local_system_speaker_volume_level
+    - get_local_system_speaker_mute_status
+    - set_local_system_speaker_mute_status
+    - get_local_system_microphone_volume_level
+    - set_local_system_microphone_volume_level
+    - get_local_system_microphone_mute_status
+    - set_local_system_microphone_mute_status
+    - get_local_network_ip
+  # The volumes and mutes are this device's own soundcard: they need `text-to-speech.alsa_*` right in the speech.yaml of this device
+  # (control names from `amixer scontrols`, mono or not). What it cannot read is answered and shown as unknown.
+  # Careful with the microphone mute: if the ALSA mute is on, the voice cannot undo it. Remove the mute tool from this list if unwanted.
+  
+  # [Number] The most seconds that one of these tools may take here (keep it under `remote.tool_timeout_seconds` of Main). Defaults to 6
+  tool_timeout_seconds: 6
+  # [Integer] Seconds to wait for a normal call to the server (start a turn, send audio, cancel).
+  request_timeout_seconds: 10
+  # [Integer] Seconds added to what the server waits itself, in the calls where it waits (end of audio, answer).
+  turn_wait_margin_seconds: 15
+  # [Integer] Seconds the server may take to transcribe, as the client counts them (before adding the margin).
+  transcription_wait_seconds: 30
+  # [Integer] Seconds the server may take to answer, as the client counts them (before adding the margin).
+  answer_wait_seconds: 60
+  # [Integer] Seconds to wait for the connection alone (never more than the wait of that call). A network that does not
+  # connect fails after this, not after the whole wait.
+  connect_timeout_seconds: 3
+  # [Integer] Seconds that the `/status` check (every minute) may take in total. Without it a connection that gets no answer
+  # waits for the OS to give up (over 2 minutes) and the minute tasks wait with it. Defaults to 5
+  status_timeout_seconds: 5
+  # [Integer] The calls to Main reuse one connection while they come in a burst (the chunks of a turn). A connection that rested
+  # longer than this is not reused (a hotspot or a router forgets the idle ones). 0 opens a new connection every time. Defaults to 20
+  keepalive_idle_seconds: 20
+  # [Float] A call of a turn (audio chunk, end, answer, cancel) that failed in the transport (not what Main says, that is
+  # final) is sent again, waiting 0.5, 1, 2, 2... seconds, until this many seconds passed since the first attempt. Main takes
+  # every one of them as safe to repeat (a duplicate chunk, or the same reply again). A call that already used the whole
+  # budget is not repeated. Keep it far below the 20 s that Main gives to a turn. 0 disables it. `cancel` uses at most 3.
+  # `start` is never repeated. Defaults to 8
+  retry_budget_seconds: 8
+  # [Float] Seconds to wait for the answer of one chunk of audio. A chunk is a fraction of a second: if Main does not
+  # answer in this time the link is dead, and waiting longer only freezes the button.
+  audio_request_timeout_seconds: 4
+  # [Integer] Seconds that Main may take to synthesize the voice of an answer (the read timeout of `/synthesize`). The call also has
+  # `connect_timeout_seconds` and the `retry_budget_seconds` of the other calls. Without a voice the answer is shown, not said. Defaults to 30
+  tts_timeout_seconds: 30
+  # [Integer] Seconds that the turn waits for the voice process to start asking Main for the audio. If it does not, the answer goes
+  # on without voice instead of waiting for ever. Defaults to 5
+  tts_start_wait_seconds: 5
+  # [Integer] Seconds of audio that may wait to be sent while the user speaks. If the network is so slow that it fills,
+  # the turn is cancelled ("the network is too slow").
+  audio_queue_seconds: 8
+  # [Float] When audio waits to be sent (a slow link), it goes in bigger chunks, up to this many seconds of audio per call,
+  # instead of one small chunk per call: the backlog clears faster. With nothing waiting nothing changes. Main takes up to
+  # 2 s per chunk, so keep it below. 0: always one chunk at a time. Defaults to 1.5
+  audio_batch_seconds: 1.5
+  # [Float] Listening by voice only: if the user finished speaking and Main still cannot be reached, the turn is asked again
+  # for this many seconds as a last try (the audio waits), before the error. 0: the error comes at the end of the speech. Defaults to 5
+  speech_retry_seconds: 5
+  # [String] How the user speaks to the Client. Defaults to ptt
+  #   ptt: push to talk. Hold the trigger button while speaking, release it to end.
+  #   vad: the trigger button wakes the Client up and it listens during the hold time (also after every answer and after the
+  #        greeting), as Main does: speak, and the end of your speech is detected. The button skips the listening. The
+  #        microphone is open only then, never while the Client thinks or speaks.
+  listening: ptt
+  # [Float] Listening by voice: audio ignored after the Client stops speaking (the echo of the room) and when the listening
+  # starts (the microphone is starting). Defaults to 0.4
+  echo_guard_seconds: 0.4
+  # [Integer] Listening by voice: when Main finds nothing in what the Client took for speech (noise), the hold time stays where
+  # it was, so a noise does not take time from the user. After this many such turns in a row it counts again, so a noisy room
+  # does not keep the Client awake for ever. 0: it never counts. Defaults to 3
+  max_empty_turns: 3
+  # Listening by voice: the VAD settings. If not set here, those of Main are used (`speech-to-text.vad`). The RMS level that the
+  # logs show per speech ("peak level") is the one that `threshold` is compared with (0 to 1).
+  # vad:
+  #   threshold: 0.7
+  #   attack: 0.05
+  #   release: 1.2
+  #   # The VAD adapts its threshold to the room (the logs show it: ~0.03), so any sound a little above the silence starts a
+  #   # "speech". With this, a speech is only sent to Main once it gets this loud (its "peak level" in the logs, 0 to 1);
+  #   # a sound that ends, or lasts over 4 seconds, below it is dropped on the Client ("Noise ignored" in the log). The
+  #   # logs of your speech and of the noises that came out empty tell the value: between them. 0 disables it. Defaults to 0
+  #   # Careful: on a quiet microphone (the Zero) normal speech peaks at 0.03-0.10, the same as the noises, so a value here
+  #   # makes you raise your voice. Keep it off unless the logs show a clear gap between your speech and the noises.
+  #   min_peak_level: 0.0
+  #   # How fast the threshold follows a noise that grows, per block (rms-vad: `adapt_up_rate`, its default is 0.0025, slow; it drops
+  #   # at once when the noise goes away). In a car (the engine, the road) a slow rise leaves the noise above the threshold: the
+  #   # speech never ends. Try 0.01 to 0.02. Too high and the threshold follows your own voice up and cuts the speech. 0: the default
+  #   adapt_up_rate: 0.0
+  # [Float] Seconds of audio kept after the user presses the button to end, so the end of the sentence is not cut.
+  end_tail_seconds: 0.5
+  # [Float] The longest audio of a turn, in seconds. The audio ends there even if the button is still held. 0: no limit.
+  max_turn_seconds: 120
+  # [Float] When the button is pressed and Main cannot be reached, the user is told at once and the turn is asked again every
+  # this many seconds while the button stays held. Defaults to 1
+  start_retry_seconds: 1.0
+  # [Float] When Main is reachable again while the button is still held, how long the user sees it (`animations.connected`)
+  # before the microphone opens. Defaults to 1
+  connected_seconds: 1.0
+  # [Float] After a language change Main restarts: the Client shows `animations.restarting` and asks `/status` every
+  # `restart_poll_seconds` (one call at a time, each with `restart_probe_timeout_seconds`) until Main is a new process and ready,
+  # for at most `restart_wait_seconds`. Then it greets in the new language. A press of the button gives up the wait.
+  # Default 120, 2 and 3
+  restart_wait_seconds: 120
+  restart_poll_seconds: 2.0
+  restart_probe_timeout_seconds: 3.0
+  # [Float] Seconds that the button pin must read "released", without the release event arriving, before the audio is ended
+  # as if the event had been lost. The event normally arrives within tens of milliseconds, so keep it above that.
+  release_grace_seconds: 1.0

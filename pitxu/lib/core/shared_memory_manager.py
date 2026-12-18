@@ -13,7 +13,7 @@ from definitions import SHARED_MEMORY_FLAGS, SHARED_EINK_BUSY, SHARED_MATRIX_BUS
     SHARED_MIC_VOLUME, SHARED_SPEAKER_VOLUME, SHARED_BATTERY_LEVEL, \
     SHARED_SPEAKER_MUTED, SHARED_POWER_CABLE_CONNECTED, \
     SHARED_CPU_TEMPERATURE, SHARED_CPU_FAN_RPM, SHARED_CASE_FAN_1_SPEED, SHARED_CASE_FAN_2_SPEED, \
-    SHARED_SPEECH_INTERRUPT_REQUESTED, SHARED_ANNOUNCEMENT_BUSY
+    SHARED_SPEECH_INTERRUPT_REQUESTED, SHARED_ANNOUNCEMENT_BUSY, SHARED_CONNECTION_FAILURES, SHARED_LAST_ERROR_AT
 from pitxu.lib.abstract.pyxavi import PyXavi
 from pitxu.lib.core.doorbell import Doorbell, DoorbellRinger
 from pitxu.lib.core.doorbell_waiter import DoorbellWaiter
@@ -74,7 +74,9 @@ class SharedMemoryManager(PyXavi):
         "cpu_temperature": SHARED_CPU_TEMPERATURE,
         "cpu_fan_rpm": SHARED_CPU_FAN_RPM,
         "case_fan_1_speed": SHARED_CASE_FAN_1_SPEED,
-        "case_fan_2_speed": SHARED_CASE_FAN_2_SPEED
+        "case_fan_2_speed": SHARED_CASE_FAN_2_SPEED,
+        "connection_failures": SHARED_CONNECTION_FAILURES,
+        "last_error_at": SHARED_LAST_ERROR_AT
     }
     # TODO: consider generating this map automatically together with xprocess_pool, painter_busy_flags, etc.
     _map_index_to_value: dict[int, str] = {
@@ -89,7 +91,9 @@ class SharedMemoryManager(PyXavi):
         SHARED_CPU_TEMPERATURE: "cpu_temperature",
         SHARED_CPU_FAN_RPM: "cpu_fan_rpm",
         SHARED_CASE_FAN_1_SPEED: "case_fan_1_speed",
-        SHARED_CASE_FAN_2_SPEED: "case_fan_2_speed"
+        SHARED_CASE_FAN_2_SPEED: "case_fan_2_speed",
+        SHARED_CONNECTION_FAILURES: "connection_failures",
+        SHARED_LAST_ERROR_AT: "last_error_at"
     }
 
     # The values that change all the time and that nobody monitors for changes, they are just read when needed
@@ -225,6 +229,8 @@ class SharedMemoryManager(PyXavi):
                 -1.0,   # CPU fan speed (RPM), -1 = unknown
                 -1.0,   # case fan 1 speed (0.0 - 1.0), -1 = no such fan
                 -1.0,   # case fan 2 speed (0.0 - 1.0), -1 = no such fan
+                0.0,    # calls to Main that failed in a row (0 = healthy), see ConnectionHealth
+                0.0,    # epoch timestamp of the last error that a part recovered from (0 = none), see report_error_event()
             ], name=SHARED_MEMORY_VALUES)
         except Exception as e:
             self._xlog.error("Failed to initialize shared memory: " + str(e))
@@ -241,6 +247,21 @@ class SharedMemoryManager(PyXavi):
         '''
         if self._shared_memory_values is None:
             self.initialize_existing_shared_memory_values()
+
+    def reattach_shared_memory_values(self):
+        '''
+        Drops this instance's mapping of the shared memory values and maps them again. For a reader that found the list
+        unreadable (a torn read, a stale mapping). It only closes the local mapping: nothing is unlinked, the other processes
+        keep working with the same list.
+        '''
+        previous = self._shared_memory_values
+        self._shared_memory_values = None
+        if previous is not None:
+            try:
+                previous.shm.close()
+            except Exception:
+                pass
+        self.initialize_existing_shared_memory_values()
     
     # --- END INIT SHARED MEM VALUES ---
 
@@ -266,6 +287,18 @@ class SharedMemoryManager(PyXavi):
         if previous != value:
             self._ring_the_doorbell()
     
+    def report_error_event(self) -> None:
+        """
+        Says that a part of the application failed and recovered by itself (an action of a process, the Painter loop...): the
+        status LED shows it for a while. Every call changes the value, so every error is seen. It can never be a new error:
+        what fails here is only logged.
+        """
+        try:
+            self.attach_shared_memory_values_if_needed()
+            self.write_shared_memory_value(SHARED_LAST_ERROR_AT, time.time())
+        except Exception as e:
+            self._xlog.debug(f"The error event could not be reported: {e}")
+
     def read_shared_memory_value(self, index: int) -> float | None:
         '''
         Reads a value from shared memory at the given index
@@ -323,13 +356,17 @@ class SharedMemoryManager(PyXavi):
             self._xlog.error("Timeout reached while waiting for all processes to idle.")
             self._xlog.debug(f"Forced break after waiting for {waited}s for all processes to idle.")
     
-    def wait_for_busy_process_to_idle(self, memory_position: int, wait_forever: bool = True):
+    def wait_for_busy_process_to_idle(self, memory_position: int, wait_forever: bool = True, timeout: float = None) -> bool:
+        """
+        Waits until the flag is idle. `timeout` (seconds) gives up after that long, whatever `wait_forever` says.
+        Returns True if it is idle, False if it gave up.
+        """
         memory_position_name = self._map_index_to_flag.get(memory_position, "unknown")
         self._xlog.debug(f"Waiting for the process {memory_position_name} to idle. It's now: " + ("BUSY" if self.read_shared_memory_flag(memory_position) else "IDLE") + ".")
         start_time = time.monotonic()
         idle = DoorbellWaiter.wait_until(
             lambda: not self.read_shared_memory_flag(memory_position),
-            timeout=None if wait_forever else self.WAITING_FOR_QUEUES_TIMEOUT_SECONDS,
+            timeout=timeout if timeout is not None else (None if wait_forever else self.WAITING_FOR_QUEUES_TIMEOUT_SECONDS),
             polling_seconds=self.WAITING_SLEEP_SECONDS)
         waited = round(time.monotonic() - start_time, 3)
         if idle:
@@ -337,15 +374,23 @@ class SharedMemoryManager(PyXavi):
         else:
             self._xlog.error(f"Timeout reached while waiting for process {memory_position_name} to idle.")
             self._xlog.debug(f"Forced break after waiting for {waited}s for process {memory_position_name} to idle.")
+        return bool(idle)
     
-    def wait_for_busy_process_to_be_busy(self, memory_position: int):
+    def wait_for_busy_process_to_be_busy(self, memory_position: int, timeout: float = None) -> bool:
+        """ Waits until the flag is busy. `timeout` (seconds) gives up after that long. Returns True if it is busy, False if it gave up. """
         memory_position_name = self._map_index_to_flag.get(memory_position, "unknown")
         self._xlog.debug(f"Waiting for the process {memory_position_name} to be busy. It's now: " + ("BUSY" if self.read_shared_memory_flag(memory_position) else "IDLE") + ".")
         start_time = time.monotonic()
-        DoorbellWaiter.wait_until(
+        busy = DoorbellWaiter.wait_until(
             lambda: bool(self.read_shared_memory_flag(memory_position)),
+            timeout=timeout,
             polling_seconds=self.WAITING_SLEEP_SECONDS)
-        self._xlog.debug(f"The process {memory_position_name} is busy now. I've waited {round(time.monotonic() - start_time, 3)}s.")
+        waited = round(time.monotonic() - start_time, 3)
+        if busy:
+            self._xlog.debug(f"The process {memory_position_name} is busy now. I've waited {waited}s.")
+        else:
+            self._xlog.error(f"Timeout reached while waiting for process {memory_position_name} to be busy.")
+        return bool(busy)
     
     def force_all_flags_to_idle(self, is_closing=False):
         self._xlog.debug("Forcing all flags to idle.")

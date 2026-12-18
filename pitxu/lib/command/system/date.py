@@ -65,7 +65,7 @@ class SystemDate(PyXavi, Command):
             date_obj = Xtime.str_to_datetime(str(value).split(" ")[0], self.format)
             value = Xtime.datetime_to_str(date_obj, self.displayed_format)
 
-            log.error(f"📆 Showing date on Foreground Display: {value}")
+            log.debug(f"📆 Showing date on Foreground Display: {value}")
             interaction.show_arbitrary_text_on_foreground_while_speaking(
                 icon="📆",
                 text=value,
