@@ -12,7 +12,7 @@ from pitxu.lib.utils.text import Text
 from pitxu.lib.tooling.language_request import LanguageChangeRequest
 from pitxu.lib.tooling.pending_requests import PendingRequests
 
-Base = methods_of("pitxu/lib/interaction/reactions.py", ["react_on_answer", "_react_on_power_request"],
+Base = methods_of("pitxu/lib/interaction/reactions.py", ["react_on_answer", "_react_on_power_request", "_show_answer_tables"],
                   {"ChatbotResponse": ChatbotResponse, "Text": Text, "full_stack": lambda: "",
                    "LanguageChangeRequest": LanguageChangeRequest, "PendingRequests": PendingRequests})
 

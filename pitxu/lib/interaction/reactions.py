@@ -146,6 +146,9 @@ class Reactions(PyXavi):
 
             if not callback_was_handled and not self._xconfig.get("displays.show_answer_text", True):
                 self._xlog.debug("⚡️ Not showing the text of the answer on the foreground display, as per configuration.")
+            elif not callback_was_handled and self._show_answer_tables(chat_response.text):
+                # The tables are on the screen, the rest of the text is only spoken.
+                self._xlog.debug("⚡️ Reacting to an answer with a table, shown full screen while it is spoken.")
             elif not callback_was_handled:
                 self._xlog.debug("⚡️ Reacting to an answer without code block or function call, just showing the text on the foreground display.")
                 # The top right area does not render Markdown: show the text without its syntax.
@@ -183,6 +186,24 @@ class Reactions(PyXavi):
     
     # The reserved name of the animation that goes with what has no animation of its own: it is `animations.default_emotion`.
     DEFAULT_ANIMATION: str = "default"
+
+    def _show_answer_tables(self, text: str) -> bool:
+        """
+        Shows the Markdown tables of an answer full screen, with the Markdown renderer, while the answer is spoken.
+        The small text area flattens a table to lines, and the voice skips it (`text-to-speech.tables: "skip"`).
+        Only the tables are shown: what comes around them is what the chatbot says.
+
+        Returns:
+            bool: True if there was a table and it was sent to the screen. False means that the caller shows the text as usual:
+                no table, or the Markdown renderer is turned off (`canvas.markdown.enabled`) and it would draw the raw pipes.
+        """
+        if not self._xconfig.get("canvas.markdown.enabled", True):
+            return False
+        _, tables = Text.split_tables(text)
+        if not tables:
+            return False
+        self.interaction.show_text_block_on_foreground_while_speaking(text=tables)
+        return True
 
     def show_animation(self, animation: str, how: str = None, invalid_label: str = None) -> bool:
         """

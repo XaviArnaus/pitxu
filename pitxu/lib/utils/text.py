@@ -35,6 +35,42 @@ class Text(PyXaviText):
         return _EMOJI_REGEXP.sub("", text)
 
     @staticmethod
+    def split_tables(text: str) -> tuple[str, str]:
+        '''
+        Splits the Markdown tables from the rest of the text.
+
+        A table row is a line that starts and ends with a pipe, out of a code block (like the Markdown parser reads it).
+        The tables are for the screen: the voice does not say them (`text-to-speech.tables`) and the small text area
+        does not draw them.
+
+        Args:
+            text (str): The text with Markdown.
+
+        Returns:
+            tuple[str, str]: The text without the table rows, and the tables alone (one blank line between tables).
+                The second one is empty when there is no table.
+        '''
+        rest, tables = [], []
+        in_fence = False
+        previous_is_row = False
+        for line in (text or "").split("\n"):
+            stripped = line.strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = not in_fence
+                rest.append(line)
+                previous_is_row = False
+                continue
+            is_row = (not in_fence) and len(stripped) > 1 and stripped.startswith("|") and stripped.endswith("|")
+            if is_row:
+                if not previous_is_row and tables:
+                    tables.append("")
+                tables.append(stripped)
+            else:
+                rest.append(line)
+            previous_is_row = is_row
+        return "\n".join(rest).strip(), "\n".join(tables)
+
+    @staticmethod
     def remove_markdown(text:str) -> str:
         '''
         Removes the markdown syntax from text.
