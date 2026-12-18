@@ -85,6 +85,7 @@ class DeviceMonitor(PyXavi):
 
         # ALSA
         self._speaker_control: str = self._xconfig.get("text-to-speech.alsa_speaker_control_name", "Speaker")
+        self._speaker_channel: str = "Mono" if self._xconfig.get("text-to-speech.alsa_is_speaker_mono", True) else "Left"
         self._mic_control: str = self._xconfig.get("text-to-speech.alsa_mic_control_name", "Mic")
         self._mic_channel: str = "Mono" if self._xconfig.get("text-to-speech.alsa_is_mic_mono", True) else "Left"
         self._speaker_volume_addition: int = int(self._xconfig.get("text-to-speech.add_to_output_volume", 0))
@@ -186,7 +187,7 @@ class DeviceMonitor(PyXavi):
         if not self._is_linux:
             return None
         with self._lock:
-            raw = AlsaMixer.get_volume(self._speaker_control, "Left")
+            raw = AlsaMixer.get_volume(self._speaker_control, self._speaker_channel)
             volume = None if raw is None else max(0, raw - self._speaker_volume_addition)
             self._publish(SHARED_SPEAKER_VOLUME, volume)
             return volume
@@ -208,7 +209,7 @@ class DeviceMonitor(PyXavi):
         if not self._is_linux:
             return None
         with self._lock:
-            muted = AlsaMixer.get_mute(self._speaker_control, "Left")
+            muted = AlsaMixer.get_mute(self._speaker_control, self._speaker_channel)
             self._publish(SHARED_SPEAKER_MUTED, None if muted is None else 1 if muted else 0)
             return muted
 
