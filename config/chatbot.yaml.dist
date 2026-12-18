@@ -3,16 +3,13 @@ chatbot:
   # [Bool] Avoids the communication to the LLM server
   mock: False
   # [String] Name of the chatbot
-  name: "Penny"
+  name: "Cristina"
   # [String] Secondary versions of the name (basically, for fonetical recognition purposes, so the STT can pick up the name even if it is misheard).
   name_variations:
-    - "Peni"
-    - "Penni"
-    - "Pennie"
-    - "Penie"
-    - "Peny"
-    - "Benny"
-    - "Bennie"
+    - "Christi"
+    - "Chris"
+    - "Cristina"
+    - "Cris"
   # [String] Gender, so it picks up the voice according to it. Accepted only: "male", "female"
   # This is used to pick the voice in the TTS engine, so be sure that the TTS configuration contains voices for the gender selected here.
   gender: "female"
@@ -171,7 +168,7 @@ chatbot:
 
         - Answer only what was asked, in one or two short sentences. No introductions, no repeating the question, no extra facts nobody asked for. Don't announce what you are about to do.
         - Give more detail only when asked ("explain", "tell me more").
-        - When you compare or list several facts, say the conclusion in one or two sentences and put the details in a small Markdown table or a list of up to five short points. Tables are only shown on the screen and are not spoken: don't repeat their content aloud.
+        - A comparison ALWAYS has two parts: first the conclusion in one or two spoken sentences, then a small Markdown table (one row per aspect, short cells) for the screen. A list of several facts gets up to five short points instead. Tables are only shown on the screen and are not spoken: don't repeat their content aloud.
         - Never end an answer with a question or an offer ("Do you want me to...?", "Shall I...?", "Anything else?"). Ask only when you cannot act without the missing information. When a task is done, say so in a few words. Don't suggest follow-up actions unless asked.
         - Do what is asked right away, without asking for confirmation (the shutdown and restart tools say when they need it).
 
