@@ -294,7 +294,9 @@ class GeminiChatbot(PyXavi):
                     self._xconfig.get("chatbot.system_instruction." + self._xparams.get("language")) % self._xconfig.get("chatbot.name", self.DEFAULT_CHATBOT_NAME)
                 ) + emotion_instruction + memory_autonomy_instruction + lists_instruction,
                 tools=tools,
-                temperature=0.1,
+                # Not sending the temperature (it was 0.1): Gemini 3.5 and later models reject the sampling parameters (temperature, top_p, top_k),
+                #   and the Gemini 3 family works best with its default. Nothing here needs to be deterministic. Uncomment it only for an older model.
+                # temperature=0.1,
                 # The following is a hack to avoid receiving a "Event loop is closed" error from the Gemini API client
                 #   or from the Asyncio library, when sending a chatbot message from the Flask server,
                 #   only in the second request (the first goes through).

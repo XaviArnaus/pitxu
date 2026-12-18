@@ -23,6 +23,7 @@ chatbot:
   #   The list of the models that your API key can use: curl "https://generativelanguage.googleapis.com/v1beta/models?key=API_KEY"
   #   Without this key (an old config file) the built-in list is used, with the old `model` key as the first one.
   models:
+    - "gemini-3.5-flash-lite"
     - "gemini-3.1-flash-lite"
     - "gemini-2.5-flash"
     - "gemini-2.5-flash-lite"
