@@ -1,7 +1,9 @@
 """The end of the conversation: an empty answer after the tool is not an error, and the app goes idle after its own goodbye."""
 import datetime as datetime_module
+import logging
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -32,7 +34,8 @@ class History:
 
 def parse_error(text, history, allowed):
     Holder = methods_of("pitxu/lib/objects/chatbot_response.py", ["parse_error"],
-                        {"GenerateContentResponse": object, "FinishReason": object, "FunctionCallHistory": object})
+                        {"GenerateContentResponse": object, "FinishReason": object, "FunctionCallHistory": object,
+                         "Text": types.SimpleNamespace(is_wrapped_answer=lambda text: False), "logging": logging})
     response = Obj(text=text, candidates=[Obj(finish_reason="STOP")])
     return Holder.parse_error(response, history, allowed)
 

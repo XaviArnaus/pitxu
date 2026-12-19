@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from pitxu.lib.objects.function_call import FunctionCallHistory, FunctionCallPair
@@ -125,6 +126,11 @@ class ChatbotResponse:
         try:
             # First, check if there is any text at all
             if response.text and len(response.text.strip()) > 0:
+                # An answer that is only a `[content: ...]` tag is a mistake of the model: there is nothing to say in it.
+                # It is the same as no answer at all (the retries and then the "I can't answer" message).
+                if Text.is_wrapped_answer(response.text):
+                    logging.getLogger(__name__).warning(f"The answer is only a tag, it is discarded: {response.text!r}")
+                    return "STOP"
                 return None
 
             # No text. It is fine if the last tool is one that is allowed to leave the answer empty.

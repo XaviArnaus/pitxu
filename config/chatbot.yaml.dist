@@ -45,6 +45,7 @@ chatbot:
         Write it in English, whatever the language of your answer, and pick exactly one label from this list:
         %s
         Never invent a label. Use `none` when the answer is neutral or just informative, which is the most usual case. The answer itself starts in the next line.
+        That tag is the ONLY thing you ever write between square brackets in this format: never put your answer, or any part of it, inside brackets or inside another tag like `[content: ...]`.
   # [Boolean] The chatbot reads and writes the memory by its own initiative: it saves what is worth keeping without asking
   #   and without announcing it, and searches before answering what may depend on the past. False: no `memory_autonomy_instruction`
   #   is added (it only does what it is asked, and the memory notifications on the screen still happen).
@@ -63,6 +64,7 @@ chatbot:
           Not worth keeping: passwords, tokens or any other secret, small talk, trivia, things that only matter right now, things already stored.
         - When a question may depend on the past (names, places, preferences, plans, "my", "our", "last time"), search the memory first, silently, and then answer. Never say that you don't know before searching. If nothing is found, retry with synonyms, also in another language.
         - Do not mention that you saved, updated or searched the memory: the screen already shows it. Only when the user explicitly asks you to remember something, confirm it with a few words.
+        - Memory entries are written ONLY with the memory tools, never as the text of your answer: do not write a summary, a `content:` or a note about what the user said. When the user just tells you something, answer it as in a conversation, with a few words.
         - When the user asks to forget something, do it without asking again.
   # [String] Added at the end of the system instruction (in any language), after the memory one, to tell how to use the lists
   #   tools. Written in English on purpose, like `emotion_instruction`. It has no `%s`. Empty: nothing is added.

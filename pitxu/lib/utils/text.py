@@ -118,6 +118,37 @@ class Text(PyXaviText):
         # The tag usually takes the first line: the answer starts in the next one, without the blanks that were around the tag.
         return Text._EMOTION_TAG.sub("", text).strip(), label
 
+    # A `[key: value]` that is not the emotion tag. The key is a word, like `content` or `resposta`.
+    _OTHER_TAG_START = re.compile(r'\[\s*(?!emotion\b)[^\W\d_][\w-]*\s*[:=]', re.IGNORECASE)
+
+    @staticmethod
+    def is_wrapped_answer(text: str) -> bool:
+        '''
+        Whether the whole answer is one `[key: ...]` tag that is not the emotion one, like `[content: ...]`.
+
+        It is a mistake of the chatbot: it writes its answer (or a memory entry) as if it was the emotion tag, and there is
+        nothing in it that can be shown nor spoken. A valid emotion tag in front of it is ignored. Brackets that are only part of
+        the answer do not count: the tag must open at the start of the text and close exactly at its end.
+        '''
+        if not isinstance(text, str):
+            return False
+
+        rest, _ = Text.extract_emotion_tag(text)
+        rest = rest.strip()
+        if Text._OTHER_TAG_START.match(rest) is None or not rest.endswith("]"):
+            return False
+
+        # The bracket that opens the text has to be the one that closes at the end, not an earlier one.
+        depth = 0
+        for index, char in enumerate(rest):
+            if char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    return index == len(rest) - 1
+        return False
+
     @staticmethod
     def markdown_for_speech(text: str, tables: str = "rows") -> str:
         '''
