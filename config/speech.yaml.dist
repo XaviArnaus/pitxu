@@ -288,15 +288,18 @@ text-to-speech:
     # [Bool] Logs the measured dBFS distribution of every sentence, to tune floor_db and ceil_db. Turn off when tuned.
     log_levels: False
   # Model per language. There has to be always 2 related files: *.onnx and *.onnx.json
+  # Optional `male_speaker` / `female_speaker`: for multi-speaker models, the speaker name from the
+  #   `speaker_id_map` of the model's *.onnx.json. Without it Piper uses the first speaker.
   per_language:
     # Catalan
-    ca: 
+    ca:
       male: ca_ES-upc_pau-x_low
       female: ca_ES-upc_ona-medium
     # Spanish
-    es: 
+    es:
       male: es_ES-davefx-medium
       female: es_ES-sharvard-medium
+      female_speaker: F
     # English
     en: 
       male: en_US-joe-medium

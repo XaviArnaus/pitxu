@@ -2,6 +2,7 @@ import logging, queue, threading, time
 import numpy as np
 import sounddevice
 from piper.voice import PiperVoice
+from piper import SynthesisConfig
 
 from pyxavi import Config
 
@@ -16,6 +17,8 @@ class Piper(Xprocess):
 
     _model = None
     _voice: PiperVoice = None
+    # Only for multi-speaker models: the id of the speaker to use. None lets Piper use its default one.
+    _syn_config: SynthesisConfig = None
     _output_stream: sounddevice.OutputStream = None
     _level_meter: SpeakerLevelMeter = None
     _synthesis_thread: threading.Thread = None
@@ -40,6 +43,14 @@ class Piper(Xprocess):
         self._model = ROOT_DIR + "/" + str(self._xconfig.get("storage.path")) + str(self.MODELS_PATH) + str(model_name) + ".onnx"
         self._xlog.info("Loading TTS model from: " + self._model)
         self._voice = PiperVoice.load(self._model)
+
+        # Multi-speaker models (e.g. es_ES-sharvard-medium) need to be told which speaker to use,
+        # otherwise Piper uses the first one. Optional key, named after the model's own speaker_id_map.
+        speaker_name = self._xconfig.get("text-to-speech.per_language." + language + "." + gender + "_speaker", None)
+        speaker_id = self._resolve_speaker_id(speaker_name, self._voice.config.speaker_id_map)
+        if speaker_id is not None:
+            self._xlog.info("Using speaker " + str(speaker_name) + " (id " + str(speaker_id) + ")")
+            self._syn_config = SynthesisConfig(speaker_id=speaker_id)
 
         # Set the log levels for the Piper libraries based on the configuration
         self.PIPER_LIB_LOG_LEVEL = self._xconfig.get("libs_logger.piper.loglevel", self.PIPER_LIB_LOG_LEVEL)
@@ -285,9 +296,24 @@ class Piper(Xprocess):
         else:
             self._log_debug("No output queue defined, cannot send audio bytes")
     
+    def _resolve_speaker_id(self, speaker_name, speaker_id_map) -> int | None:
+        """
+        Translates the configured speaker name into the id of the model. None if there is nothing configured
+        or the name is not in the model (it warns, and Piper uses its default speaker).
+        """
+        if speaker_name is None:
+            return None
+        if speaker_name not in (speaker_id_map or {}):
+            self._xlog.warning(
+                "Speaker '" + str(speaker_name) + "' is not in the model. Available: "
+                + str(list((speaker_id_map or {}).keys())) + ". Using the default one."
+            )
+            return None
+        return speaker_id_map[speaker_name]
+
     def generate_audio_chunks(self, text: str):
         # This is a generator that yields audio chunks for the given text, to be used in streaming scenarios
-        for chunk in self._voice.synthesize(text):
+        for chunk in self._voice.synthesize(text, syn_config=self._syn_config):
             int_data = np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16)
             yield int_data
     
