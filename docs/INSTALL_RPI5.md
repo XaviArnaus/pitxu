@@ -325,7 +325,7 @@ The following are the system dependencies that are needed at OS level so that th
 Debian packages can be installed all at once. Just make sure that I did not forget to add in this line anything from the below sections, I'm just putting them all together here.
 
 ```
-sudo apt install python3-dev libjpeg-dev zlib1g-dev libfreetype6-dev libffi-dev portaudio19-dev python3-pyaudio swig liblgpio-dev i2c-tools libasound2-plugins cups-client
+sudo apt install python3-dev libjpeg-dev zlib1g-dev libfreetype6-dev libffi-dev portaudio19-dev python3-pyaudio swig liblgpio-dev i2c-tools libasound2-plugins cups
 ```
 
 #### Ability to build other dependencies: `python3-dev`
@@ -392,10 +392,10 @@ sudo apt install ffmpeg
 
 #### Related to `lp`
 
-This is needed for the printing tool
+This is needed for the printing tool. It will manage the printer locally. If you have an actual printing service in your network you may want to use `cups-client` and set it up in this device differently.
 
 ```
-sudo apt install cups-client
+sudo apt install cups
 ```
 
 ### Packages to support some other operations
@@ -553,4 +553,29 @@ Use the Pitxu binary to create the necessary links from the Pitxu service defini
 It will also place links for the shutdown and reboot that clean properly the system when closing it.
 ```
 pitxu link_service
+```
+
+## 10. Others
+
+These are instructions for some other secondary features.
+
+### 10.1. Add the printer
+
+Set up CUPS properly to gain the ability to print. This assumes you installed the `cups` S.O. package. If you have an actual CUPS service in your network, you may want to set it up properly in this device, which is not described here.
+
+Start the service:
+```
+sudo systemctl enable --now cups
+```
+
+Search for the printer with IPP support:
+```
+ippfind
+```
+
+it will give an address like `ipp://BRN30055C7CEB62.local:631/ipp/print`
+
+Then set up the queue using this address and giving a name, for example:
+```
+sudo lpadmin -p Brother_MFC_L2700DW_series -E -v ipp://BRN30055C7CEB62.local:631/ipp/print -m everywhere
 ```
