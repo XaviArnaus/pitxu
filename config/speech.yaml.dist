@@ -291,10 +291,13 @@ text-to-speech:
   # Optional `male_speaker` / `female_speaker`: for multi-speaker models, the speaker name from the
   #   `speaker_id_map` of the model's *.onnx.json. Without it Piper uses the first speaker.
   per_language:
-    # Catalan
+    # Catalan. A single multi-speaker model (Aina, 840 speakers): see docs/tts_catalan_model.md
+    # The previous ones, still in storage/tts_models: ca_ES-upc_pau-x_low (male), ca_ES-upc_ona-medium (female)
     ca:
-      male: ca_ES-upc_pau-x_low
-      female: ca_ES-upc_ona-medium
+      male: vits_ca
+      male_speaker: pau
+      female: vits_ca
+      female_speaker: mar
     # Spanish
     es:
       male: es_ES-davefx-medium

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+Builds the Piper `*.onnx.json` of the Catalan multi-speaker model of Projecte Aina (Coqui VITS, exported to ONNX),
+so Piper can load `vits_ca.onnx`. See docs/tts_catalan_model.md.
+
+The model comes without it: its metadata is in the Coqui `config.json` and `speakers.pth`. The ONNX has the very same inputs
+as a Piper one (input, input_lengths, scales, sid), so the JSON is all that is missing. It takes from the Coqui files:
+
+  - The vocabulary. Coqui numbers it as [pad] + punctuations + characters (graphemes + phonemes, NOT sorted) + [blank]:
+    179 ids, the `num_chars` of the model. The values are those of its config.json, kept here so the script needs one file less.
+  - BOS, EOS and the padding. Piper writes BOS + (phoneme + PAD)* + EOS, Coqui (BLANK + phoneme)* + BLANK without BOS/EOS.
+    So BOS and PAD become the blank, and EOS becomes nothing: the sequence is exactly the one that the model was trained with.
+  - The speakers, from `speakers.pth` (a name -> id dict). The names that are a hash (Common Voice) become `cv_<id>`.
+
+Download `speakers.pth` from https://huggingface.co/projecte-aina/tts-ca-coqui-vits-multispeaker/tree/main/model, and run it
+from the folder of the project:
+
+    python3 bin/make_piper_json_from_coqui                                     writes storage/tts_models/vits_ca.onnx.json
+    python3 bin/make_piper_json_from_coqui --speakers /tmp/speakers.pth        another place for speakers.pth
+    python3 bin/make_piper_json_from_coqui --models-dir other/ --name my_model
+
+It needs no dependencies. `speakers.pth` is read with a restricted unpickler that refuses any class, so it can not run code.
+"""
+import argparse
+import io
+import json
+import os
+import pickle
+import zipfile
+
+PAD = "_"
+BLANK = "<BLNK>"
+PUNCTUATIONS = ";:,.!?\u00a1\u00bf\u2014\u2026\"\u00ab\u00bb\u201c\u201d "
+GRAPHEMES = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+PHONEMES = ("\u0251\u0250\u0252\u00e6\u0253\u0299\u03b2\u0254\u0255\u00e7\u0257\u0256\u00f0\u02a4\u0259\u0258\u025a"
+            "\u025b\u025c\u025d\u025e\u025f\u0284\u0261\u0260\u0262\u029b\u0266\u0267\u0127\u0265\u029c\u0268\u026a"
+            "\u029d\u026d\u026c\u026b\u026e\u029f\u0271\u026f\u0270\u014b\u0273\u0272\u0274\u00f8\u0275\u0278\u03b8"
+            "\u0153\u0276\u0298\u0279\u027a\u027e\u027b\u0280\u0281\u027d\u0282\u0283\u0288\u02a7\u0289\u028a\u028b"
+            "\u2c71\u028c\u0263\u0264\u028d\u03c7\u028e\u028f\u0291\u0290\u0292\u0294\u02a1\u0295\u02a2\u01c0\u01c1"
+            "\u01c2\u01c3\u02c8\u02cc\u02d0\u02d1\u02bc\u02b4\u02b0\u02b1\u02b2\u02b7\u02e0\u02e4\u02de\u2193\u2191"
+            "\u2192\u2197\u2198'\u0329'\u1d7b")
+NUM_CHARS = 179  # num_chars of the model: the ONNX has an embedding of this many rows
+
+# Of the config.json of the model
+SAMPLE_RATE = 16000
+NOISE_SCALE = 0.667
+LENGTH_SCALE = 0.8333
+NOISE_W = 0.8
+
+
+class _NoClassesUnpickler(pickle.Unpickler):
+    """ speakers.pth is a plain dict: any class in it is not expected, so none is allowed. """
+    def find_class(self, module, name):
+        raise pickle.UnpicklingError(f"Unexpected class in speakers.pth: {module}.{name}")
+
+
+def read_speakers(path: str) -> dict:
+    with zipfile.ZipFile(path) as archive:
+        pickle_name = [name for name in archive.namelist() if name.endswith("data.pkl")][0]
+        return _NoClassesUnpickler(io.BytesIO(archive.read(pickle_name))).load()
+
+
+def is_hash(name: str) -> bool:
+    return len(name) == 128 and all(char in "0123456789abcdef" for char in name)
+
+
+def build_vocabulary() -> list:
+    vocabulary = [PAD] + list(PUNCTUATIONS) + list(GRAPHEMES + PHONEMES) + [BLANK]
+    assert len(vocabulary) == NUM_CHARS, f"The vocabulary has {len(vocabulary)} ids, the model {NUM_CHARS}"
+    return vocabulary
+
+
+def build_config(vocabulary: list, speakers: dict) -> dict:
+    blank_id = vocabulary.index(BLANK)
+    phoneme_id_map = {"_": [blank_id], "^": [blank_id], "$": []}
+    for index, char in enumerate(vocabulary):
+        if char not in (PAD, BLANK):
+            phoneme_id_map[char] = [index]  # a duplicated char (the apostrophe) keeps the last id, like Coqui's dict
+    speaker_id_map = {(f"cv_{i}" if is_hash(name) else name): i for name, i in sorted(speakers.items(), key=lambda item: item[1])}
+    return {
+        "audio": {"sample_rate": SAMPLE_RATE, "quality": "low"},
+        "espeak": {"voice": "ca"},
+        "inference": {"noise_scale": NOISE_SCALE, "length_scale": LENGTH_SCALE, "noise_w": NOISE_W},
+        "phoneme_type": "espeak",
+        "phoneme_map": {},
+        "phoneme_id_map": phoneme_id_map,
+        "num_symbols": len(vocabulary),
+        "num_speakers": len(speakers),
+        "speaker_id_map": speaker_id_map,
+        "piper_version": "1.0.0",
+        "language": {"code": "ca_ES", "family": "ca", "region": "ES", "name_native": "Catal\u00e0",
+                     "name_english": "Catalan", "country_english": "Spain"},
+        "dataset": "aina_coqui_vits_multispeaker",
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Builds the Piper JSON of the Aina Catalan Coqui VITS model.")
+    parser.add_argument("--models-dir", default="storage/tts_models", help="Where the .onnx is, and where the JSON goes.")
+    parser.add_argument("--name", default="vits_ca", help="Name of the model, without extension.")
+    parser.add_argument("--speakers", default=None, help="Path to speakers.pth. By default it is in the models dir.")
+    args = parser.parse_args()
+
+    speakers_path = args.speakers or os.path.join(args.models_dir, "speakers.pth")
+    speakers = read_speakers(speakers_path)
+    config = build_config(build_vocabulary(), speakers)
+
+    output_path = os.path.join(args.models_dir, f"{args.name}.onnx.json")
+    with open(output_path, "w", encoding="utf-8") as file:
+        json.dump(config, file, ensure_ascii=False, indent=2)
+    print(f"Written {output_path}: {config['num_symbols']} symbols, {config['num_speakers']} speakers.")
+
+
+if __name__ == "__main__":
+    main()

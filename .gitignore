@@ -42,6 +42,9 @@ storage/whisper/*.pt
 # No Faster Whisper models
 storage/faster_whisper/**
 
+# No Catalan TTS model: 139 MB, over the 100 MB per file of GitHub. See docs/tts_catalan_model.md
+storage/tts_models/vits_ca.onnx
+
 # No user config files
 config.yaml
 config/*.yaml
