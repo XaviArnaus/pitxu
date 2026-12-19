@@ -325,7 +325,7 @@ The following are the system dependencies that are needed at OS level so that th
 Debian packages can be installed all at once. Just make sure that I did not forget to add in this line anything from the below sections, I'm just putting them all together here.
 
 ```
-sudo apt install python3-dev libjpeg-dev zlib1g-dev libfreetype6-dev libffi-dev portaudio19-dev python3-pyaudio swig liblgpio-dev i2c-tools libasound2-plugins
+sudo apt install python3-dev libjpeg-dev zlib1g-dev libfreetype6-dev libffi-dev portaudio19-dev python3-pyaudio swig liblgpio-dev i2c-tools libasound2-plugins cups-client
 ```
 
 #### Ability to build other dependencies: `python3-dev`
@@ -388,6 +388,14 @@ This is needed for the Whisper Speech-To-Text transcription
 
 ```
 sudo apt install ffmpeg
+```
+
+#### Related to `lp`
+
+This is needed for the printing tool
+
+```
+sudo apt install cups-client
 ```
 
 ### Packages to support some other operations
