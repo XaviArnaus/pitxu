@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import *  # noqa: F401,F403
 
 LANGUAGES = ["ca", "es", "en", "de"]
-TOOLS = ["get_lists", "create_list", "update_list", "delete_list", "add_items", "update_item", "check_items", "remove_items", "restore"]
+TOOLS = ["get_lists", "create_list", "update_list", "delete_list", "add_items", "update_item", "set_items_done", "remove_items", "restore_removed"]
 
 
 class PromptTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class PromptTests(unittest.TestCase):
 
     def test_every_tool_the_instruction_names_exists(self):
         names = set(re.findall(r"`(\w+)", self.instruction())) & set(re.findall(r"\b[a-z]+_[a-z_]+\b", self.instruction()))
-        self.assertTrue({"add_items", "create_list", "check_items", "get_lists"} <= names)
+        self.assertTrue({"add_items", "create_list", "set_items_done", "get_lists"} <= names)
         self.assertTrue(names <= set(TOOLS) | {"done"}, names - set(TOOLS))
 
     def test_it_can_be_emptied(self):

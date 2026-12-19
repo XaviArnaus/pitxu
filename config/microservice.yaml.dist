@@ -41,7 +41,7 @@ client:
   tools:
     - shutdown_local_machine
     - reboot_local_machine
-    - restart_system
+    - restart_application
     - get_battery_level
     - is_power_cable_connected
     - get_power_consumption

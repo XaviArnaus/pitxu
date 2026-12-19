@@ -58,9 +58,9 @@ class StatefulMemory(PyXavi, Command):
             self._xlog.debug(full_stack())
             return self._xconfig.get("language.memory.entry_creation_error." + self._xparams.get("language"))
 
-    def get_memory_entries_by_summary(self, keywords: str) -> list[dict] | str:
+    def get_memory_entries_by_keywords(self, keywords: str) -> list[dict] | str:
         '''
-        Search the memory by keywords. It looks in the title and in the content of the entries, in the short term
+        `get_memory_entries_by_keywords`: Search the memory by keywords. It looks in the title and in the content of the entries, in the short term
         (recent) and in the long term (consolidated, older) memories, and returns the best matches.
         The short term entries come first, and they are the most recent information.
         Use one to three short keywords, like "motorbike" or "Montesa", not a whole sentence. If nothing is found,
@@ -326,7 +326,7 @@ class StatefulMemory(PyXavi, Command):
         It is used by ChatbotSessionManager to register the tools and link functions with callbacks.
         """
         return [self.create_memory_entry,
-                self.get_memory_entries_by_summary,
+                self.get_memory_entries_by_keywords,
                 self.get_memory_entries_by_date,
                 self.get_memory_entry_by_id,
                 self.get_last_five_memory_entries,
@@ -342,7 +342,7 @@ class StatefulMemory(PyXavi, Command):
         """
         return {
             "create_memory_entry": ToolRole.BACKGROUND,
-            "get_memory_entries_by_summary": ToolRole.BACKGROUND,
+            "get_memory_entries_by_keywords": ToolRole.BACKGROUND,
             "get_memory_entries_by_date": ToolRole.BACKGROUND,
             "get_memory_entry_by_id": ToolRole.BACKGROUND,
             "get_last_five_memory_entries": ToolRole.BACKGROUND,

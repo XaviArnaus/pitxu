@@ -22,9 +22,9 @@ class GoogleCode(PyXavi, Command):
         else:
             raise ValueError("Missing 'status_shortcuts' parameter in GoogleCode initialization.")
 
-    def get_generate_code(self, prompt: str) -> str:
+    def generate_code(self, prompt: str) -> str:
         '''
-        Generate a code block related to the given prompt using Google Gemini.
+        `generate_code`: Generate a code block related to the given prompt using Google Gemini.
 
         Args:
             prompt (str): The prompt to generate the code block from.
@@ -79,14 +79,14 @@ class GoogleCode(PyXavi, Command):
                     dd(part.code_execution_result.output)
         return response.executable_code if response.executable_code is not None else response.text
     
-    def callback_get_generate_code(self, log: logging, interaction: Interaction, value: any, args: dict = None) -> None:
+    def callback_generate_code(self, log: logging, interaction: Interaction, value: any, args: dict = None) -> None:
         """
-        Callback for `get_generate_code` that gets called AFTER chatbot from `main`.
+        Callback for `generate_code` that gets called AFTER chatbot from `main`.
 
         Args:
             log: The logger to use for logging.
             interaction: The interaction instance to use for showing the code.
-            value: The value returned from the Chatbot AFTER it ran `get_generate_code`. It is expected to be a code block in string format.
+            value: The value returned from the Chatbot AFTER it ran `generate_code`. It is expected to be a code block in string format.
             args: The arguments passed to the function that this callback is linked to. It may contain useful information like the prompt that generated the code,
 
         """
@@ -146,7 +146,7 @@ class GoogleCode(PyXavi, Command):
 
         It is used by ChatbotSessionManager to register the tools and link functions with callbacks.
         """
-        return [self.get_generate_code]
+        return [self.generate_code]
 
     def get_callback_by_given_function_name(self, function_name: str) -> callable:
         """
@@ -157,6 +157,6 @@ class GoogleCode(PyXavi, Command):
         Args:
             function_name: The name of the function to get the callback for.
         """
-        if function_name == "get_generate_code":
-            return self.callback_get_generate_code
+        if function_name == "generate_code":
+            return self.callback_generate_code
         return self.default_empty_callback

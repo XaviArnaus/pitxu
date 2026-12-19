@@ -188,7 +188,7 @@ class StatefulLists(PyXavi, Command):
 
     def delete_list(self, list_name: str) -> dict | str:
         '''
-        Delete a list (it can be brought back with `restore`).
+        Delete a list (it can be brought back with `restore_removed`).
 
         Args:
             list_name (str): The exact name of the list.
@@ -251,9 +251,9 @@ class StatefulLists(PyXavi, Command):
             self._xlog.debug(full_stack())
             return self._message("list_items_error")
 
-    def check_items(self, done: bool, item_ids: list[int] = None, list_name: str = None) -> dict | str:
+    def set_items_done(self, done: bool, item_ids: list[int] = None, list_name: str = None) -> dict | str:
         '''
-        Mark items as done, or open again with done=false. Give item ids, or a list name for ALL its items (to reset a list). Not both.
+        `set_items_done`: Mark items as done, or open again with done=false. Give item ids, or a list name for ALL its items (to reset a list). Not both.
 
         Args:
             done (bool): True for done, False for open.
@@ -286,7 +286,7 @@ class StatefulLists(PyXavi, Command):
 
     def remove_items(self, item_ids: list[int]) -> dict | str:
         '''
-        Remove items by id (they can be brought back with `restore`).
+        Remove items by id (they can be brought back with `restore_removed`).
 
         Args:
             item_ids (list[int]): The ids of the items.
@@ -305,9 +305,9 @@ class StatefulLists(PyXavi, Command):
             self._xlog.debug(full_stack())
             return self._message("list_items_error")
 
-    def restore(self, item_ids: list[int] = None, list_name: str = None) -> dict | str:
+    def restore_removed(self, item_ids: list[int] = None, list_name: str = None) -> dict | str:
         '''
-        Bring back removed items by id, or a deleted list by name. With the name of an existing list and no ids it only
+        `restore_removed`: Bring back removed items by id, or a deleted list by name. With the name of an existing list and no ids it only
         gives its `removed` items as [id, text], to ask which one.
 
         Args:
@@ -361,9 +361,9 @@ class StatefulLists(PyXavi, Command):
                 self.delete_list,
                 self.add_items,
                 self.update_item,
-                self.check_items,
+                self.set_items_done,
                 self.remove_items,
-                self.restore]
+                self.restore_removed]
 
     # ----- The screen -----
 
@@ -443,7 +443,7 @@ class StatefulLists(PyXavi, Command):
             if not isinstance(value, dict):
                 return self._show_text(log, interaction, str(value))
 
-            # The removed items of a list, to choose from (`restore` with a name): they are what is shown.
+            # The removed items of a list, to choose from (`restore_removed` with a name): they are what is shown.
             if "removed" in value and "list" in value and "list_id" not in value:
                 lines = [f"🗑 {text}" for _, text in value["removed"]]
                 return self._show_text(log, interaction, "\n".join(lines) if lines else self._message("list_trash_empty"),
@@ -489,6 +489,6 @@ class StatefulLists(PyXavi, Command):
             return self.show_lists
         elif function_name == "delete_list":
             return self.show_deleted_list
-        elif function_name in ("create_list", "update_list", "add_items", "update_item", "check_items", "remove_items", "restore"):
+        elif function_name in ("create_list", "update_list", "add_items", "update_item", "set_items_done", "remove_items", "restore_removed"):
             return self.show_list
         return self.default_empty_callback

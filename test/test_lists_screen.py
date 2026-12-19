@@ -62,9 +62,9 @@ class ScreenTests(unittest.TestCase):
     def test_04_checking_shows_the_status_and_marks_the_changed(self):
         self.run_tool("create_list", "Shopping list", items=["milk", "bread", "eggs"])
         milk = self.tools.get_lists("shopping")["items"][0][0]
-        self.run_tool("check_items", True, item_ids=[milk])
+        self.run_tool("set_items_done", True, item_ids=[milk])
         self.assertEqual(self.last["text"], "⬜ bread\n⬜ eggs\n✅ milk 👈")  # Open first, done at the end.
-        self.run_tool("check_items", False, list_name="shopping")
+        self.run_tool("set_items_done", False, list_name="shopping")
         self.assertEqual(self.last["text"], "⬜ milk 👈\n⬜ bread\n⬜ eggs")
 
     def test_05_updating_an_item_marks_it_and_a_refused_one_marks_the_duplicate(self):
@@ -117,13 +117,13 @@ class ScreenTests(unittest.TestCase):
         self.run_tool("create_list", "Shopping list", items=["milk", "bread"])
         self.run_tool("delete_list", "Shopping list")
         self.assertEqual((self.last["text"], self.last["icon"]), ("List deleted: Shopping list", "🗑"))
-        self.run_tool("restore", list_name="shopping list")
+        self.run_tool("restore_removed", list_name="shopping list")
         self.assertEqual(self.last["text"], "⬜ milk\n⬜ bread")
         milk = self.tools.get_lists("shopping")["items"][0][0]
         self.run_tool("remove_items", [milk])
-        self.run_tool("restore", list_name="shopping")  # Only to see the trash.
+        self.run_tool("restore_removed", list_name="shopping")  # Only to see the trash.
         self.assertEqual((self.last["header"], self.last["text"]), ("Shopping list", "🗑 milk"))
-        self.run_tool("restore", item_ids=[milk])
+        self.run_tool("restore_removed", item_ids=[milk])
         self.assertEqual(self.last["text"], "⬜ milk 👈\n⬜ bread")
 
     def test_14_an_error_is_shown_as_it_is(self):
@@ -138,7 +138,7 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.last["text"].splitlines()[-1], "… +12")
         self.assertEqual(len(self.last["text"].splitlines()), 9)
         item = self.tools.get_lists("long")["items"][9][0]
-        self.run_tool("check_items", True, item_ids=[item])  # Moves to the end: the window follows it.
+        self.run_tool("set_items_done", True, item_ids=[item])  # Moves to the end: the window follows it.
         lines = self.last["text"].splitlines()
         self.assertEqual(lines[0], "… +12")
         self.assertEqual(lines[-1], "✅ item 10 👈")

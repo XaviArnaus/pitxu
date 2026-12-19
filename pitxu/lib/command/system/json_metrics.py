@@ -18,8 +18,8 @@ class SystemJsonMetrics(PyXavi, Command):
         super(SystemJsonMetrics, self).init_pyxavi(config=config, params=params)
 
     def get_log_metrics_between_datetime(self, start_datetime: str, end_datetime: str) -> str:
-        f'''
-        Get the system log metrics between the specified start and end date times.
+        '''
+        `get_log_metrics_between_datetime`: Get the system log metrics between the specified start and end date times.
 
         Args:
             start_datetime (str): The start datetime for the metrics in YYYY-MM-DD HH:MM:SS format.

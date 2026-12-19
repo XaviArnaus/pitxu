@@ -28,7 +28,7 @@ def make():
     holder = methods_of(SOURCE, ["react_on_function_call", "_power_request_confirmed"], {
         "FunctionCallPair": Pair, "SystemConversationFlow": types.SimpleNamespace(END_OF_CONVERSATION_TOOL_NAME="end"),
         "full_stack": lambda: ""})()
-    holder.POWER_TOOLS = ("shutdown_local_machine", "reboot_local_machine", "restart_system")
+    holder.POWER_TOOLS = ("shutdown_local_machine", "reboot_local_machine", "restart_application")
     holder._xlog, holder.client_callbacks, holder.done = Log(), {}, []
     holder.handle_shutdown_request = lambda: holder.done.append("shutdown")
     holder.handle_reboot_request = lambda: holder.done.append("reboot")
@@ -40,14 +40,14 @@ class PowerTests(unittest.TestCase):
 
     def test_a_tool_that_answered_true_acts(self):
         holder = make()
-        for name in ("shutdown_local_machine", "reboot_local_machine", "restart_system"):
+        for name in ("shutdown_local_machine", "reboot_local_machine", "restart_application"):
             self.assertTrue(holder.react_on_function_call(Pair(name, True)))
         self.assertEqual(holder.done, ["shutdown", "reboot", "restart"])
 
     def test_anything_else_does_not_touch_the_machine(self):
         holder = make()
         for result in ("Error: this action is not available from this device.", "Error: the device did not answer.", False, None, 1, "True"):
-            for name in ("shutdown_local_machine", "reboot_local_machine", "restart_system"):
+            for name in ("shutdown_local_machine", "reboot_local_machine", "restart_application"):
                 self.assertFalse(holder.react_on_function_call(Pair(name, result)), f"{name} {result!r}")
         self.assertEqual(holder.done, [])
 

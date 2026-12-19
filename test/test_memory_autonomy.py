@@ -55,13 +55,13 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual((where, shown["header"], shown["text"]), ("top_right", "Memory updated", "New dog: Rex"))
 
     def test_the_correction_of_a_long_term_entry_says_it_is_pending(self):
-        long_id = [x for x in self.tools.get_memory_entries_by_summary("vehicles") if x["id"].startswith("L:")][0]["id"]
+        long_id = [x for x in self.tools.get_memory_entries_by_keywords("vehicles") if x["id"].startswith("L:")][0]["id"]
         correction = self.tools.update_memory_entry_by_id(long_id, summary="Vehicles: sold the moto", content="The moto was sold.")
         where, shown = self._react("update_memory_entry_by_id", correction)[0]
         self.assertEqual((where, shown["header"], shown["text"]), ("top_right", "Correction pending", "Vehicles: sold the moto"))
 
     def test_forgetting(self):
-        long_id = [x for x in self.tools.get_memory_entries_by_summary("vehicles") if x["id"].startswith("L:")][0]["id"]
+        long_id = [x for x in self.tools.get_memory_entries_by_keywords("vehicles") if x["id"].startswith("L:")][0]["id"]
         registered = self.tools.forget_memory_entry(long_id)
         where, shown = self._react("forget_memory_entry", registered)[0]
         self.assertEqual(shown["header"], "Forget request registered")
@@ -81,8 +81,8 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(calls, [("error", {"text": "I'm sorry, there was an error creating the memory entry."})])
 
     def test_reading_still_uses_the_overall_screen(self):
-        entries = self.tools.get_memory_entries_by_summary("vehicles")
-        for function_name in ("get_memory_entries_by_summary", "get_memory_entries_by_date", "get_memory_entry_by_id",
+        entries = self.tools.get_memory_entries_by_keywords("vehicles")
+        for function_name in ("get_memory_entries_by_keywords", "get_memory_entries_by_date", "get_memory_entry_by_id",
                               "get_last_five_memory_entries"):
             calls = self._react(function_name, entries)
             self.assertEqual([where for where, _ in calls], ["overall"], function_name)

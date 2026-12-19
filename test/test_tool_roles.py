@@ -19,7 +19,7 @@ from pitxu.lib.tooling.pending_requests import PendingRequests
 
 ROLES = {
     "get_local_system_clock_time": ToolRole.LOOKUP,
-    "get_memory_entries_by_summary": ToolRole.BACKGROUND,
+    "get_memory_entries_by_keywords": ToolRole.BACKGROUND,
     "create_memory_entry": ToolRole.BACKGROUND,
     "user_intends_to_end_conversation": ToolRole.CRITICAL,
     "remember_this_conversation": ToolRole.PRIORITY,
@@ -45,9 +45,9 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(winner("create_reminder", "get_local_system_clock_time"), "create_reminder")
 
     def test_the_background_calls_never_win_but_are_reported(self):
-        plan = plan_tool_calls([pair("get_memory_entries_by_summary"), pair("create_memory_entry")], ROLES)
+        plan = plan_tool_calls([pair("get_memory_entries_by_keywords"), pair("create_memory_entry")], ROLES)
         self.assertIsNone(plan.presentation)
-        self.assertEqual([p.function_name for p in plan.background], ["get_memory_entries_by_summary", "create_memory_entry"])
+        self.assertEqual([p.function_name for p in plan.background], ["get_memory_entries_by_keywords", "create_memory_entry"])
 
     def test_a_primary_before_a_background_call_still_wins(self):
         plan = plan_tool_calls([pair("get_weather_forecast_for_today"), pair("create_memory_entry")], ROLES)
@@ -197,9 +197,9 @@ class ReactionsTests(unittest.TestCase):
 
     def test_a_hidden_memory_search_does_not_take_the_screen_from_the_table(self):
         reactions = Reactions(ROLES)
-        reactions.react_on_answer(answer("A is a SUV.\n" + TABLE, "get_memory_entries_by_summary"))
+        reactions.react_on_answer(answer("A is a SUV.\n" + TABLE, "get_memory_entries_by_keywords"))
         self.assertEqual(reactions.interaction.blocks, [{"text": TABLE}])
-        self.assertEqual(reactions.reacted, ["get_memory_entries_by_summary"])   # its callback still ran (a memory write shows its notice)
+        self.assertEqual(reactions.reacted, ["get_memory_entries_by_keywords"])   # its callback still ran (a memory write shows its notice)
 
     def test_a_helper_before_the_goal_does_not_take_the_screen(self):
         reactions = Reactions(ROLES)
@@ -220,7 +220,7 @@ class ReactionsTests(unittest.TestCase):
         for path, expected in [
                 ("pitxu/lib/command/system/time.py", '"get_local_system_clock_time": ToolRole.LOOKUP'),
                 ("pitxu/lib/command/system/date.py", '"get_local_system_date": ToolRole.LOOKUP'),
-                ("pitxu/lib/command/stateful/memory.py", '"get_memory_entries_by_summary": ToolRole.BACKGROUND'),
+                ("pitxu/lib/command/stateful/memory.py", '"get_memory_entries_by_keywords": ToolRole.BACKGROUND'),
                 ("pitxu/lib/command/stateful/memory.py", '"create_memory_entry": ToolRole.BACKGROUND'),
                 ("pitxu/lib/command/system/conversation_flow.py", '"user_intends_to_end_conversation": ToolRole.CRITICAL'),
                 ("pitxu/lib/command/stateful/memory.py", '"remember_this_conversation": ToolRole.PRIORITY')]:

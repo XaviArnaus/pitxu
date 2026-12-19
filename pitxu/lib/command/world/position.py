@@ -22,7 +22,7 @@ class WorldPosition(PyXavi, Command):
 
     def get_latitude_and_longitude_from_location(self, location: str) -> dict | bool:
         '''
-        Get the geographical coordinates (latitude and longitude) from the given location string.
+        `get_latitude_and_longitude_from_location`: Get the geographical coordinates (latitude and longitude) of a place by its name or description (a city, a landmark, a business...). For a street address use `get_latitude_and_longitude_from_address`.
 
         Args:
             location (str): The location string to get the coordinates for.
@@ -58,7 +58,7 @@ class WorldPosition(PyXavi, Command):
 
     def get_latitude_and_longitude_from_current_location(self) -> dict | str:
         '''
-        Get the geographical coordinates (latitude and longitude) from the current location of the local system.
+        `get_latitude_and_longitude_from_current_location`: Get the geographical coordinates (latitude and longitude) from the current location of the local system.
 
         Returns:
             dict | str: The latitude and longitude in JSON format, or an error message.
@@ -105,7 +105,7 @@ class WorldPosition(PyXavi, Command):
 
     def get_latitude_and_longitude_from_address(self, address: str) -> dict | str:
         '''
-        Get the geographical coordinates (latitude and longitude) from a given address.
+        `get_latitude_and_longitude_from_address`: Get the geographical coordinates (latitude and longitude) of a street address. For the name of a place use `get_latitude_and_longitude_from_location`.
 
         Args:
             address (str): The address to get the coordinates for.

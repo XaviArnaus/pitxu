@@ -337,7 +337,7 @@ class Reactions(PyXavi):
                 # We got a reboot request.
                 self.handle_reboot_request()
 
-            elif function_call_pair.function_name == "restart_system":
+            elif function_call_pair.function_name == "restart_application":
 
                 # We got a restart request.
                 self.handle_restart_request()
@@ -377,7 +377,7 @@ class Reactions(PyXavi):
             return False
 
     # The tools whose reaction acts on the machine. Their body only answers True: the action is here.
-    POWER_TOOLS = ("shutdown_local_machine", "reboot_local_machine", "restart_system")
+    POWER_TOOLS = ("shutdown_local_machine", "reboot_local_machine", "restart_application")
     # The name of the tool in SystemLanguage. It has to be the same one: this reaction never ran with another name.
     LANGUAGE_TOOL = "change_system_language"
 
@@ -462,7 +462,7 @@ class Reactions(PyXavi):
         handlers = {
             "shutdown_local_machine": self.handle_shutdown_request,
             "reboot_local_machine": self.handle_reboot_request,
-            "restart_system": self.handle_restart_request,
+            "restart_application": self.handle_restart_request,
         }
         self._xlog.info(f"⚡️ A tool left a pending request: [{kind}]. It is done whatever the last call of the answer is.")
         try:

@@ -51,7 +51,7 @@ class SystemVolume(PyXavi, Command):
 
     def get_local_system_speaker_volume_level(self) -> int:
         '''
-        Get the local system speaker volume level.
+        `get_local_system_speaker_volume_level`: Get the local system speaker volume level.
 
         Returns:
             int: The local system speaker volume level as a percentage (0-100). -1 if it can't be read.
@@ -61,7 +61,7 @@ class SystemVolume(PyXavi, Command):
 
     def get_local_system_speaker_mute_status(self) -> bool:
         '''
-        Get the local system speaker mute status.
+        `get_local_system_speaker_mute_status`: Get the local system speaker mute status.
 
         Returns:
             bool | int: True if the local system speaker is muted, False otherwise, -1 if unknown
@@ -71,7 +71,7 @@ class SystemVolume(PyXavi, Command):
 
     def set_local_system_speaker_volume_level(self, volume: int) -> int:
         '''
-        Set the local system speaker volume level.
+        `set_local_system_speaker_volume_level`: Set the local system speaker volume level.
 
         Args:
             volume (int): The desired volume level as a percentage (0-100)
@@ -83,7 +83,7 @@ class SystemVolume(PyXavi, Command):
 
     def set_local_system_speaker_mute_status(self, mute: bool) -> str:
         '''
-        Set the local system speaker mute status.
+        `set_local_system_speaker_mute_status`: Set the local system speaker mute status.
 
         Args:
             mute (bool): True to mute the system, False to unmute
@@ -144,7 +144,7 @@ class SystemVolume(PyXavi, Command):
 
     def get_local_system_microphone_volume_level(self) -> int:
         '''
-        Get the local system microphone volume level.
+        `get_local_system_microphone_volume_level`: Get the local system microphone volume level.
 
         Returns:
             int: The local system microphone volume level as a percentage (0-100). -1 if it can't be read.
@@ -154,7 +154,7 @@ class SystemVolume(PyXavi, Command):
 
     def get_local_system_microphone_mute_status(self) -> bool:
         '''
-        Get the local system microphone mute status.
+        `get_local_system_microphone_mute_status`: Get the local system microphone mute status.
 
         Returns:
             bool | int: True if the local system microphone is muted, False otherwise, -1 if unknown
@@ -164,7 +164,7 @@ class SystemVolume(PyXavi, Command):
 
     def set_local_system_microphone_volume_level(self, volume: int) -> int:
         '''
-        Set the local system microphone volume level.
+        `set_local_system_microphone_volume_level`: Set the local system microphone volume level.
 
         Args:
             volume (int): The desired volume level as a percentage (0-100)
@@ -176,7 +176,7 @@ class SystemVolume(PyXavi, Command):
 
     def set_local_system_microphone_mute_status(self, mute: bool) -> str:
         '''
-        Set the local system microphone mute status.
+        `set_local_system_microphone_mute_status`: Set the local system microphone mute status.
 
         Args:
             mute (bool): True to mute the system, False to unmute

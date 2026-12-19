@@ -17,7 +17,7 @@ class PendingRequests:
     MAX_AGE_SECONDS = 120.0
 
     # The power requests, from the most to the least drastic: when the chatbot asks for several, the first one is done.
-    POWER = ("shutdown_local_machine", "reboot_local_machine", "restart_system")
+    POWER = ("shutdown_local_machine", "reboot_local_machine", "restart_application")
     LANGUAGE = "language"
 
     _lock = threading.Lock()

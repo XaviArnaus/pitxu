@@ -142,7 +142,7 @@ remote:
   #  - set_local_system_microphone_mute_status
   #  - shutdown_local_machine
   #  - reboot_local_machine
-  #  - restart_system
+  #  - restart_application
     - turn_off_screen
     - turn_on_screen
     - is_screen_on
@@ -154,7 +154,7 @@ remote:
   device_tools:
     - shutdown_local_machine
     - reboot_local_machine
-    - restart_system
+    - restart_application
     - get_battery_level
     - is_power_cable_connected
     - get_power_consumption

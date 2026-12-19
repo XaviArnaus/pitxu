@@ -29,12 +29,12 @@ class RegistryTests(unittest.TestCase):
     def tearDown(self): PendingRequests.clear()
 
     def test_a_request_is_taken_once(self):
-        PendingRequests.set("restart_system")
-        self.assertTrue(PendingRequests.take("restart_system"))
-        self.assertIsNone(PendingRequests.take("restart_system"))
+        PendingRequests.set("restart_application")
+        self.assertTrue(PendingRequests.take("restart_application"))
+        self.assertIsNone(PendingRequests.take("restart_application"))
 
     def test_the_most_drastic_power_request_wins_and_the_others_are_forgotten(self):
-        PendingRequests.set("restart_system")
+        PendingRequests.set("restart_application")
         PendingRequests.set("shutdown_local_machine")
         self.assertEqual(PendingRequests.take_first(PendingRequests.POWER), "shutdown_local_machine")
         self.assertIsNone(PendingRequests.take_first(PendingRequests.POWER))
@@ -43,13 +43,13 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNone(PendingRequests.take_first(PendingRequests.POWER))
 
     def test_an_old_request_is_not_of_this_answer(self):
-        PendingRequests._requests["restart_system"] = (True, time.monotonic() - PendingRequests.MAX_AGE_SECONDS - 1)
+        PendingRequests._requests["restart_application"] = (True, time.monotonic() - PendingRequests.MAX_AGE_SECONDS - 1)
         self.assertIsNone(PendingRequests.take_first(PendingRequests.POWER))
 
     def test_clear_forgets_everything(self):
-        PendingRequests.set("restart_system"); PendingRequests.set("language", "ca")
+        PendingRequests.set("restart_application"); PendingRequests.set("language", "ca")
         PendingRequests.clear()
-        self.assertIsNone(PendingRequests.take("restart_system"))
+        self.assertIsNone(PendingRequests.take("restart_application"))
         self.assertIsNone(PendingRequests.take("language"))
 
 
@@ -60,7 +60,7 @@ class PowerToolsTests(unittest.TestCase):
     def tearDown(self): PendingRequests.clear()
 
     def test_each_power_tool_leaves_its_request(self):
-        for tool, kind in (("restart_system", "restart_system"), ("reboot_local_machine", "reboot_local_machine"),
+        for tool, kind in (("restart_application", "restart_application"), ("reboot_local_machine", "reboot_local_machine"),
                            ("shutdown_local_machine", "shutdown_local_machine")):
             holder = methods_of(POWER, [tool], {"PendingRequests": PendingRequests})()
             self.assertIs(getattr(holder, tool)(), True)
@@ -104,7 +104,7 @@ class ReactionTests(unittest.TestCase):
         return holder
 
     def test_the_restart_is_done_although_the_last_call_was_another_tool(self):
-        holder = self.react(["restart_system"])
+        holder = self.react(["restart_application"])
         self.assertEqual(holder.done, ["restart"])
         self.assertEqual(holder.reacted, [])
 
@@ -113,7 +113,7 @@ class ReactionTests(unittest.TestCase):
         self.assertEqual(self.react(["shutdown_local_machine"]).done, ["shutdown"])
 
     def test_with_several_requests_only_the_most_drastic_is_done(self):
-        self.assertEqual(self.react(["restart_system", "reboot_local_machine"]).done, ["reboot"])
+        self.assertEqual(self.react(["restart_application", "reboot_local_machine"]).done, ["reboot"])
 
     def test_without_a_request_the_answer_is_reacted_to_as_usual(self):
         holder = self.react()
@@ -121,7 +121,7 @@ class ReactionTests(unittest.TestCase):
         self.assertEqual(holder.reacted, ["text", "emotion"])
 
     def test_a_request_that_could_not_be_done_goes_on_as_usual(self):
-        holder = self.react(["restart_system"], fails=True)
+        holder = self.react(["restart_application"], fails=True)
         self.assertEqual(holder.done, ["restart"])
         self.assertEqual(holder.reacted, ["text", "emotion"])
 

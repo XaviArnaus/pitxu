@@ -35,7 +35,7 @@ class ChatbotSessionManager(PyXavi):
         "set_local_system_microphone_mute_status",
         "shutdown_local_machine",
         "reboot_local_machine",
-        "restart_system",
+        "restart_application",
         "turn_off_screen",
         "turn_on_screen",
         "is_screen_on",

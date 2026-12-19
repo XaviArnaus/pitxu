@@ -317,12 +317,12 @@ class StepsTests(unittest.TestCase):
         # A restart that a tool left in a turn that failed afterwards must not be done with the next answer.
         for step in (lambda holder: holder.turn_started(), lambda holder: holder.turn_failed("timeout", {})):
             holder = make()
-            PendingRequests.set("restart_system")
+            PendingRequests.set("restart_application")
             try:
                 step(holder)
             except Exception:
                 pass
-            self.assertIsNone(PendingRequests.take("restart_system"))
+            self.assertIsNone(PendingRequests.take("restart_application"))
 
     def test_the_flags_go_down_even_if_the_reaction_fails(self):
         holder = make()

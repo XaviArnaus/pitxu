@@ -29,7 +29,7 @@ class ToolsTests(unittest.TestCase):
     def test_01_the_nine_tools_are_the_ones_of_the_plan(self):
         names = [tool.__name__ for tool in self.tools.get_tool_definition()]
         self.assertEqual(names, ["get_lists", "create_list", "update_list", "delete_list", "add_items", "update_item",
-                                 "check_items", "remove_items", "restore"])
+                                 "set_items_done", "remove_items", "restore_removed"])
         for tool in self.tools.get_tool_definition():
             self.assertTrue(inspect.getdoc(tool), tool.__name__)
 
@@ -47,7 +47,7 @@ class ToolsTests(unittest.TestCase):
 
     def test_04_copy_from_names_the_source_and_resets(self):
         self.shopping()
-        self.tools.check_items(True, list_name="shopping")
+        self.tools.set_items_done(True, list_name="shopping")
         copy = self.tools.create_list("Next week", copy_from="shopping")
         self.assertEqual(copy["copied"], 2)
         self.assertEqual([i[2] for i in self.tools.get_lists("Next week")["items"]], [False, False])
@@ -76,7 +76,7 @@ class ToolsTests(unittest.TestCase):
     def test_07_adding_items_answers_with_ids_duplicates_and_the_count(self):
         self.shopping()
         milk = self.ids()[0]
-        self.tools.check_items(True, item_ids=[milk])
+        self.tools.set_items_done(True, item_ids=[milk])
         result = self.tools.add_items("shopping", ["Milk", "eggs"])
         self.assertEqual((result["list"], result["count"]), ("Shopping list", 3))
         self.assertEqual([text for _, text in result["added"]], ["eggs"])
@@ -86,7 +86,7 @@ class ToolsTests(unittest.TestCase):
         self.shopping(items=())
         self.assertEqual(self.tools.add_items("shopping", "tea")["added"][0][1], "tea")
         item = self.ids()[0]
-        self.assertEqual(self.tools.check_items(True, item_ids=str(item))["changed"], [item])
+        self.assertEqual(self.tools.set_items_done(True, item_ids=str(item))["changed"], [item])
         self.assertEqual(self.tools.update_item(str(item), "green tea")["text"], "green tea")
 
     def test_09_updating_an_item(self):
@@ -100,27 +100,27 @@ class ToolsTests(unittest.TestCase):
     def test_10_check_by_ids_or_by_list_never_both_never_none(self):
         self.shopping()
         milk, bread = self.ids()
-        done = self.tools.check_items(True, item_ids=[milk, 999])
+        done = self.tools.set_items_done(True, item_ids=[milk, 999])
         self.assertEqual((done["changed"], done["missing"]), ([milk], [999]))
         self.assertNotIn("unchanged", done)
-        reset = self.tools.check_items(False, list_name="shopping")
+        reset = self.tools.set_items_done(False, list_name="shopping")
         self.assertEqual(reset["changed"], [milk])
         self.assertEqual(reset["unchanged"], [bread])
         needs = self.message("list_check_needs_target")
-        self.assertEqual(self.tools.check_items(True), needs)
-        self.assertEqual(self.tools.check_items(True, item_ids=[milk], list_name="shopping"), needs)
+        self.assertEqual(self.tools.set_items_done(True), needs)
+        self.assertEqual(self.tools.set_items_done(True, item_ids=[milk], list_name="shopping"), needs)
 
     def test_11_remove_and_restore_items(self):
         self.shopping()
         milk, bread = self.ids()
         removed = self.tools.remove_items([milk, 999])
         self.assertEqual((removed["removed"], removed["missing"]), ([[milk, "milk"]], [999]))
-        self.assertEqual(self.tools.restore(list_name="shopping")["removed"], [[milk, "milk"]])  # To choose from.
-        self.assertEqual(self.tools.restore(item_ids=[milk])["restored"], [[milk, "milk"]])
+        self.assertEqual(self.tools.restore_removed(list_name="shopping")["removed"], [[milk, "milk"]])  # To choose from.
+        self.assertEqual(self.tools.restore_removed(item_ids=[milk])["restored"], [[milk, "milk"]])
         self.assertEqual(len(self.ids()), 2)
 
     def test_12_restoring_with_nothing_to_go_by_is_a_message(self):
-        self.assertEqual(self.tools.restore(), self.message("list_restore_needs_target"))
+        self.assertEqual(self.tools.restore_removed(), self.message("list_restore_needs_target"))
 
     def test_13_delete_needs_the_exact_name_and_restore_brings_it_back(self):
         self.shopping()
@@ -130,7 +130,7 @@ class ToolsTests(unittest.TestCase):
         self.assertIn("Shopping list", too_loose)  # It says which exist.
         deleted = self.tools.delete_list("Shopping list")
         self.assertEqual((deleted["name"], deleted["items"]), ("Shopping list", 2))
-        self.assertEqual(self.tools.restore(list_name="shopping list")["restored"], "Shopping list")
+        self.assertEqual(self.tools.restore_removed(list_name="shopping list")["restored"], "Shopping list")
         self.assertEqual(len(self.ids()), 2)
 
     def test_14_an_ambiguous_name_is_not_acted_on(self):

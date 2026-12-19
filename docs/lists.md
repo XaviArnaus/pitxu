@@ -13,7 +13,7 @@ The chatbot keeps lists (shopping, to do...) and their items. They are in the SQ
 
 - **Lists are told by name, items by id**, like the reminders and the memory entries. The chatbot gets the ids from `get_lists`.
 - **A name, or an item text, can't be twice** (among what is not deleted), compared without accents, capitals or extra spaces, **in every language it is stored in**. For an item, being done or not does not matter: it is the same item.
-- **Deletes are soft** (`deleted_at`): a deleted list or a removed item is in the trash, and `restore` brings it back. A deleted list hides its items but does not touch them. See [the night cleanup](#the-night-cleanup).
+- **Deletes are soft** (`deleted_at`): a deleted list or a removed item is in the trash, and `restore_removed` brings it back. A deleted list hides its items but does not touch them. See [the night cleanup](#the-night-cleanup).
 - **Items come open first, then done**, each group by creation order. The screen and the answers use that same order.
 
 ## What the chatbot can do
@@ -28,9 +28,9 @@ The answers are compact, to cost few tokens: an item is `[id, text, done]` (`[id
 | `delete_list(list_name)` | Deletes it (to the trash). It needs an exact, or really similar, name. |
 | `add_items(list_name, items)` | Adds several items at once. An item that is already there is not added: it comes in `duplicates` as `[id, text, done]`, and the chatbot tells the user and, if it is done, offers to mark it open again. Nothing is reopened by itself. |
 | `update_item(item_id, new_text)` | Changes a text. If another item has it, nothing changes and it comes as `duplicate`. |
-| `check_items(done, item_ids=None, list_name=None)` | Marks items as done, or open again. Either some ids or a list name for all its items (to reset it), never both. |
+| `set_items_done(done, item_ids=None, list_name=None)` | Marks items as done, or open again. Either some ids or a list name for all its items (to reset it), never both. |
 | `remove_items(item_ids)` | Removes items (to the trash). |
-| `restore(item_ids=None, list_name=None)` | Brings back removed items by id, or a deleted list by name. With the name of a list that exists and no ids it only gives its removed items, so the chatbot can ask which one. |
+| `restore_removed(item_ids=None, list_name=None)` | Brings back removed items by id, or a deleted list by name. With the name of a list that exists and no ids it only gives its removed items, so the chatbot can ask which one. |
 
 A list that does not exist is **not created by an add**: the answer lists the lists that exist and tells the chatbot to use `create_list` (it does it without asking, see [the prompt](#the-prompt)).
 
@@ -93,5 +93,5 @@ At startup, right after the migrations, if `storage/lists.yaml` exists its lists
 
 - A list in another language is shown untranslated: the night translation did not run yet, or failed (see the log: "Lists translation"). `poetry run util -u translate_lists` runs it.
 - The chatbot says it cannot find a list: the answer lists the ones that exist. A name that matches several lists is an ambiguity, and the chatbot asks.
-- Something is missing from a list: look in the trash, `restore(list_name=...)` shows what was removed.
+- Something is missing from a list: look in the trash, `restore_removed(list_name=...)` shows what was removed.
 - `poetry run util -u migrate_db` applies the migrations by hand.

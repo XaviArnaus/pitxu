@@ -230,12 +230,12 @@ class SystemPowerManagement(PyXavi, Command):
         PendingRequests.set("reboot_local_machine")
         return True
     
-    def restart_system(self):
+    def restart_application(self):
         '''
-        Restart the system services without rebooting the machine.
+        `restart_application`: Restart the Pitxu application (its service) without rebooting the machine. It is not a reboot: for that use `reboot_local_machine`.
         '''
         # We fake this command, so that the `main` can handle the actual restart (see the shutdown for the request).
-        PendingRequests.set("restart_system")
+        PendingRequests.set("restart_application")
         return True
     
     def callback_battery_level(self, log: logging, interaction: Interaction, value: any, args: dict = None) -> None:
@@ -356,7 +356,7 @@ class SystemPowerManagement(PyXavi, Command):
                 self.is_power_cable_connected,
                 self.shutdown_local_machine,
                 self.reboot_local_machine,
-                self.restart_system,
+                self.restart_application,
                 self.get_system_temperature_and_fan_speed,
                 self.get_power_consumption,
                 self.get_total_charging_estimation_time,
@@ -371,7 +371,7 @@ class SystemPowerManagement(PyXavi, Command):
         return {
             "shutdown_local_machine": ToolRole.PRIORITY,
             "reboot_local_machine": ToolRole.PRIORITY,
-            "restart_system": ToolRole.PRIORITY,
+            "restart_application": ToolRole.PRIORITY,
         }
 
     def get_callback_by_given_function_name(self, function_name: str) -> callable:

@@ -309,6 +309,29 @@ class GeminiChatbot(PyXavi):
         )
         self._xlog.info("🧠 GeminiChatbot initialized successfully with the model: " + self._chat._model)
     
+    @staticmethod
+    def _unknown_tool_name(error: Exception) -> str | None:
+        """
+        The name of the tool that the model asked for if that is what the error is: the automatic function calling of the SDK
+        looks it up in its map of tools and raises a KeyError with the name when it is not there (the model invented it).
+        None for any other error. It is told by where the KeyError was raised, so a KeyError of our own code is not mistaken for it.
+        """
+        if not isinstance(error, KeyError):
+            return None
+        frame = error.__traceback__
+        while frame is not None:
+            if frame.tb_frame.f_code.co_filename.replace("\\", "/").endswith("genai/_extra_utils.py"):
+                return str(error.args[0]) if error.args else "?"
+            frame = frame.tb_next
+        return None
+
+    def _known_tool_names(self) -> list[str]:
+        """ The names of the tools of the session, best effort, only to tell in the log what the model could have called. """
+        try:
+            return sorted(getattr(tool, "__name__", None) or str(tool) for tool in self.get_session_manager().tools)
+        except Exception:
+            return []
+
     async def ask_async(self, question: str) -> ChatbotResponse:
 
             self._xlog.info("❓ Question in Chatbot: \n\n>> " + TerminalColor.RED_BRIGHT + question + TerminalColor.END + "\n")
@@ -468,9 +491,16 @@ class GeminiChatbot(PyXavi):
                         )
                         retries += 1
                     except Exception as e:
-                        self._xlog.error("🛑 Unexpected exception when asking question to Gemini (" + str(retries) + "/" + str(max_retries) + "): " + str(e))
-                        print(full_stack())
-                        outcome = ChatbotResponse(text=self._xconfig.get("language.general_error." + self._xparams.get("language")) + " " + str(e))
+                        unknown_tool = self._unknown_tool_name(e)
+                        if unknown_tool is not None:
+                            # The model asked for a tool that does not exist. Asking again costs the tokens of the whole request
+                            #   and the model usually makes the same call, so it is answered right away, like an answer that is not usable.
+                            self._xlog.error(f"🛑 The model asked for a tool that does not exist [{unknown_tool}], not retrying. Known tools: {self._known_tool_names()}")
+                            outcome = ChatbotResponse(text=self._xconfig.get("language.empty_answer." + self._xparams.get("language")))
+                        else:
+                            self._xlog.error("🛑 Unexpected exception when asking question to Gemini (" + str(retries) + "/" + str(max_retries) + "): " + str(e))
+                            print(full_stack())
+                            outcome = ChatbotResponse(text=self._xconfig.get("language.general_error." + self._xparams.get("language")) + " " + str(e))
                         self._shared_memory.write_shared_memory_flag(SHARED_CHATBOT_ANSWER_IS_ERROR, True)
                         # Make him remember that he couldn't answer
                         self._chat.record_history(
@@ -479,5 +509,5 @@ class GeminiChatbot(PyXavi):
                             automatic_function_calling_history=[],
                             is_valid=False
                         )
-                        retries += 1
+                        retries = max_retries if unknown_tool is not None else retries + 1
                 return outcome
