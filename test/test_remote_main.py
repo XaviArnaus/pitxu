@@ -282,7 +282,7 @@ class DeviceContextTests(unittest.IsolatedAsyncioTestCase):
         await holder.ask_chatbot("hi", "zero-1")
         await holder.ask_chatbot("and the battery?", "zero-1")
         first, second = self.asked(holder)
-        self.assertTrue(first.startswith("[Context:"))
+        self.assertTrue(first.startswith("(System note"))
         self.assertIn('"zero-1"', first)
         self.assertTrue(first.endswith("\nhi"))
         self.assertEqual(second, "and the battery?")
@@ -339,7 +339,7 @@ class DeviceContextTests(unittest.IsolatedAsyncioTestCase):
             await holder.ask_chatbot("hi", "zero-1")
         holder._chatbot.ask_async = good
         await holder.ask_chatbot("hi again", "zero-1")
-        self.assertTrue(self.asked(holder)[-1].startswith("[Context:"))
+        self.assertTrue(self.asked(holder)[-1].startswith("(System note"))
 
     def test_a_new_session_tells_the_device_again(self):
         source = read_file(os.path.join(REPO, "pitxu/main.py"))

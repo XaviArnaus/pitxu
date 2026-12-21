@@ -178,6 +178,12 @@ class ChatbotResponse:
         if tag_emotion is not None:
             self.emotion = tag_emotion
 
+        # Any other tag at the start (the model imitating the tags that it reads) is not for the user either.
+        without_stray_tags = Text.strip_stray_tags(self.text)
+        if without_stray_tags != self.text:
+            logging.getLogger(__name__).warning(f"A tag at the start of the answer is removed: {self.text!r}")
+            self.text = without_stray_tags
+
         if Code.text_includes_code(self.text):
             # Initialize the code list
             self.code = []

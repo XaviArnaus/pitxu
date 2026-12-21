@@ -322,8 +322,9 @@ session the tools run in Main, and the Client only receives `function_calls`. Tw
 ### Which device the model thinks it is on
 
 When the turns of the clients are available, Main puts a line at the start of the question (plain text, no provider
-involved): `[Context: the user is now speaking through the separate device "zero-1", not the main one...]`, or the same for
-the main device. It is added only when the device is not the one that the model was told about last (so a conversation costs
+involved): `(System note, not said by the user: the user is now speaking through the separate device "zero-1", not the main
+one...)`, or the same for the main device. It is in parentheses on purpose: with square brackets the model copied the look
+of the line and answered with `[content: ...]` tags. It is added only when the device is not the one that the model was told about last (so a conversation costs
 it once), again after the end of a conversation (new session), and not when the question failed. `remote.device_context:
 false` switches it off; without the turns of clients nothing is added.
 

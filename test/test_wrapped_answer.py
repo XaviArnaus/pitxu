@@ -51,6 +51,49 @@ class IsWrappedAnswerTests(unittest.TestCase):
         self.assertFalse(Text.is_wrapped_answer(""))
 
 
+class StripStrayTagsTests(unittest.TestCase):
+
+    def test_the_tag_in_front_is_taken_out_and_the_answer_stays(self):
+        self.assertEqual(Text.strip_stray_tags("[content: The user set the microphone volume of the main device to 0%.] Done."), "Done.")
+
+    def test_several_tags_in_front_are_all_taken_out(self):
+        self.assertEqual(Text.strip_stray_tags("[context: a] [content: b]\nHola!"), "Hola!")
+
+    def test_a_valid_emotion_tag_is_not_a_stray_one(self):
+        self.assertEqual(Text.strip_stray_tags("[emotion: happy]\nHola!"), "[emotion: happy]\nHola!")
+
+    def test_brackets_inside_the_answer_stay(self):
+        for text in ("Hola [content: a] adéu", "Aquí tens [un enllaç](https://exemple.cat) i res més", "Res a treure."):
+            self.assertEqual(Text.strip_stray_tags(text), text)
+
+    def test_nested_brackets_inside_the_tag_do_not_end_it_early(self):
+        self.assertEqual(Text.strip_stray_tags("[content: a [b] c] Fet."), "Fet.")
+
+    def test_a_tag_that_never_closes_is_left_alone(self):
+        self.assertEqual(Text.strip_stray_tags("[content: no closing bracket"), "[content: no closing bracket")
+
+    def test_when_the_tag_is_all_there_is_the_text_comes_back_as_it_was(self):
+        self.assertEqual(Text.strip_stray_tags("[content: només això]"), "[content: només això]")
+
+    def test_not_a_string_comes_back_as_it_was(self):
+        self.assertIsNone(Text.strip_stray_tags(None))
+
+    def test_the_response_uses_it_after_the_emotion_tag(self):
+        source = read_file(os.path.join(REPO, "pitxu/lib/objects/chatbot_response.py"))
+        self.assertLess(source.index("Text.extract_emotion_tag(self.text)"), source.index("Text.strip_stray_tags(self.text)"))
+
+
+class DeviceContextTests(unittest.TestCase):
+
+    def test_the_context_line_has_no_square_brackets_to_be_copied(self):
+        source = read_file(os.path.join(REPO, "pitxu/main.py"))
+        body = source[source.index("def _device_context("):source.index("def _device_label(")]
+        code = body.split('"""')[2]  # what is after the docstring, that tells about the old brackets
+        self.assertEqual(code.count("(System note"), 2)
+        self.assertNotIn("[Context", code)
+        self.assertNotIn("]\\n", code)
+
+
 class ParseErrorTests(unittest.TestCase):
 
     def test_a_wrapped_answer_is_an_error_like_no_answer(self):

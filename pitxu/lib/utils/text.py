@@ -150,6 +150,38 @@ class Text(PyXaviText):
         return False
 
     @staticmethod
+    def strip_stray_tags(text: str) -> str:
+        '''
+        Takes out the `[key: ...]` tags (not the emotion one) that the chatbot writes at the start of its answer, like
+        `[content: The user set the volume.] Done.`, and keeps the answer that follows: nobody should hear them.
+
+        The model copies the look of the tags that it sees (the emotion one, or the context line of the question). Only tags that
+        open at the very start of the text count, and each one has to close with its own bracket, so brackets that are part of
+        the answer are left alone. If the tags are all there is (nothing follows), the text is returned as it came: that is an
+        answer that is not usable, and it is `is_wrapped_answer` who tells it.
+        '''
+        if not isinstance(text, str):
+            return text
+
+        rest = text.lstrip()
+        while Text._OTHER_TAG_START.match(rest) is not None:
+            depth = 0
+            end = None
+            for index, char in enumerate(rest):
+                if char == "[":
+                    depth += 1
+                elif char == "]":
+                    depth -= 1
+                    if depth == 0:
+                        end = index
+                        break
+            if end is None:
+                break
+            rest = rest[end + 1:].lstrip()
+
+        return rest if rest != "" else text
+
+    @staticmethod
     def markdown_for_speech(text: str, tables: str = "rows") -> str:
         '''
         The text without the markdown syntax, ready to be spoken: no line breaks, and a pause (a full stop)

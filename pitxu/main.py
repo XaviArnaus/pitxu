@@ -1809,6 +1809,8 @@ class Main(BaseMain):
         added when the device is not the one that the model was told about last, so a conversation costs it once. Without the
         turns of clients (nobody else can speak) or with `remote.device_context: false` it is empty and nothing changes.
         It is plain text in the question: no provider is involved.
+        It is in parentheses, not in square brackets: the model copies what it sees, and a `[Context: ...]` line made it answer with
+        `[content: ...]` tags, that look like the emotion tag and were spoken.
         """
         if self._remote_turns is None or not self._xconfig.get("remote.device_context", True):
             return ""
@@ -1816,9 +1818,9 @@ class Main(BaseMain):
         if getattr(self, "_told_device", None) == label:
             return ""
         if client_id is None:
-            return "[Context: the user is now speaking directly to the main device, the one that runs the assistant.]\n"
-        return (f"[Context: the user is now speaking through the separate device \"{label}\", not the main one. "
-                f"What the tools read or change on it is that device, when they are available there.]\n")
+            return "(System note, not said by the user: the user is now speaking directly to the main device, the one that runs the assistant.)\n"
+        return (f"(System note, not said by the user: the user is now speaking through the separate device \"{label}\", not the main one. "
+                f"What the tools read or change on it is that device, when they are available there.)\n")
 
     def _device_label(self, client_id: str | None) -> str:
         """ How the model calls the device: the name that the client gave to it (`client.name`), or its id. "" is Main. """
